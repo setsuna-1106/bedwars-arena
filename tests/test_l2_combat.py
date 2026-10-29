@@ -93,6 +93,11 @@ class L2CombatPhaseTests(unittest.TestCase):
         self.assertEqual(by_id['blue_1']['resources']['diamond']['destroyed'],3)
         self.assertFalse(state['entities'])
         self.assertEqual(state['players']['red_1']['progression']['axe_tier'],1)
+        state=enter_phase(state,2,50)
+        plan=ChangeSet.from_state(state)
+        team=deepcopy(state['teams']['red'])
+        team['bed_state']={'status':'destroyed','destroyed_at':2}; plan.teams['red']=team
+        state,_=commit(state,self.defs,plan)
         state=enter_phase(state,61,10)
         task=task_for(state,'respawn','red_1')
         state,_=commit(state,self.defs,respawn(state,self.defs,task))
@@ -117,6 +122,17 @@ class L2CombatPhaseTests(unittest.TestCase):
         for key,amount in (('diamond',3),('gold',4),('iron',5)):
             self.assertEqual(death['resources'][key]['dropped'],amount)
         self.assertEqual(sum(e['quantity'] for e in state['entities'].values()),12)
+
+    def test_sword_bonus_and_combined_armor_cap(self):
+        for held,expected in (('iron_sword',17),('shears',19.5)):
+            with self.subTest(held=held):
+                state=self.world(red={'inventory':{'iron_sword':1,'shears':1},'held_item':held},
+                                 blue={'armor_tier':2})
+                state['teams']['red']['upgrades']['sharpened_swords']=1
+                state['teams']['blue']['upgrades']['reinforced_armor']=2
+                attack(state,'red_1'); state=enter_phase(state,1,60)
+                state,_=commit(state,self.defs,resolve_melee_and_deaths(state,self.defs,1))
+                self.assertEqual(state['players']['blue_1']['life']['vitality']['health'],expected)
 
     def test_void_intent_uses_recent_attacker_and_unsafe_drop(self):
         state=self.world(blue={'inventory':{'wooden_sword':1,'shears':1,'gold':5}})

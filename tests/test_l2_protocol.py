@@ -35,7 +35,7 @@ class L2ProtocolTests(unittest.TestCase):
         examples = [('turn',{'x':1,'z':0}),('select_item',{'item':None}),('move',{'x':1,'z':0}),
                     ('attack',{}),('break_block',{'reference':'red-r0000000000000001'}),
                     ('break_bed',{'team_id':'blue'}),('place_block',{'x':0,'z':1,'layer':'wall'}),
-                    ('buy',{'product':'diamond_sword'}),('buy_upgrade',{'upgrade':'forge'}),
+                    ('buy',{'product':'diamond_sword'}),('buy_upgrade',{'upgrade':'forge','target_level':1}),
                     ('buy_trap',{'trap_type':'reveal','max_cost':4}),
                     ('drop_resource',{'resource':'emerald','quantity':1}),
                     ('chest_transfer',{'team_id':'red','direction':'deposit','item':'wood','quantity':1}),
@@ -44,6 +44,7 @@ class L2ProtocolTests(unittest.TestCase):
         for kind,payload in examples:
             with self.subTest(kind=kind): self.assertIsNone(request_error(self.request(kind,payload)))
         invalid = [('attack',{'player_id':'blue_1'}),('turn',{'x':0,'z':0}),
+                   ('buy_upgrade',{'upgrade':'forge'}),('buy_upgrade',{'upgrade':'forge','target_level':0}),
                    ('buy_trap',{'trap_type':'reveal','max_cost':-1}),
                    ('move',{'x':float('nan'),'z':0}),
                    ('drop_resource',{'resource':'wool','quantity':1}),

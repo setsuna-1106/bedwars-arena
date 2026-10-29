@@ -49,8 +49,10 @@ def _feedback(state,player_id,round_id):
     errors=[{'reason':public_reason(error['reason']),'decision_round_id':error.get('decision_round_id')}
             for error in execution['packet_errors'].get(player_id,[])
             if isinstance(error,dict) and error.get('decision_round_id') != round_id and isinstance(error.get('reason'),str)]
-    # No L2 action-outcome handler exists yet; raw internal events must not be copied.
-    return {'request_results':results,'packet_errors':errors,'action_outcomes':[]}
+    outcomes=[{'request_id':item['request_id'],'at_tick':item['at_tick'],
+               'status':item['status'],'reason':public_reason(item['reason'])}
+              for item in execution['action_outcomes'].get(player_id,[])]
+    return {'request_results':results,'packet_errors':errors,'action_outcomes':outcomes}
 
 
 class L2ObservationFrame:

@@ -1,0 +1,81 @@
+"""S3 subset of phase-20 control requests, using L2's sealed ledger.
+
+Movement, building, chest, shooting and TNT still require their respective
+later/predecessor processors. This subset explicitly fails such requests rather
+than treating accepted input as an applied action.
+"""
+from copy import deepcopy
+
+from .controls import _outcome
+from .geometry import Vec2
+from .l2_life import _require_phase, remove_effects
+from .transactions import ChangeSet
+
+
+def process_controls(state, definitions, tick):
+    _require_phase(state,tick,20)
+    due=[r for r in state['execution']['pending_requests'] if r['tick']==tick and r['phase']==20]
+    if not due: return None
+    work=deepcopy(state); execution=work['execution']; plan=ChangeSet.from_state(state)
+    roster={row['player_id']:index for index,row in enumerate(definitions.scenario.data['players'])}
+    priority={'turn':0,'select_item':1,'movement':2,'interaction':3}
+    due.sort(key=lambda r:(priority[r['group']],roster[r['player_id']],r['request_id']))
+    for request in due:
+        pid=request['player_id']; rid=request['request_id']; kind=request['kind']; payload=request['payload']
+        player=work['players'][pid]; result=execution['request_records'][pid][rid]['result']
+        reason='OK'; action_id=None
+        if player['life']['kind']!='alive' or player['life_index']!=request['life_index']:
+            reason='WRONG_LIFE'
+        else:
+            life=player['life']
+            if kind=='turn':
+                facing=Vec2(payload['x'],payload['z']).normalized()
+                if (life['spatial']['facing_x'],life['spatial']['facing_z'])==(facing.x,facing.z):
+                    reason='NO_CHANGE'
+                else:
+                    life['spatial']['facing_x']=facing.x; life['spatial']['facing_z']=facing.z
+            elif kind=='select_item':
+                item=payload['item']
+                if item is not None and item not in life['inventory']:
+                    reason='ITEM_NOT_HELD'
+                elif item==life['held_item']:
+                    reason='NO_CHANGE'
+                else:
+                    _outcome(execution,pid,life['interaction'],tick,'HELD_ITEM_CHANGED')
+                    life['interaction']=None; life['held_item']=item
+            elif kind=='cancel':
+                channel=payload['channel']; old=life[channel]
+                if old is None: reason='NO_CHANGE'
+                else:
+                    _outcome(execution,pid,old,tick,'CANCELLED'); life[channel]=None
+            elif kind in ('attack','consume'):
+                held=life['held_item']
+                if kind=='attack':
+                    if held is not None and definitions.profile.data['inventory']['items'][held]['melee_damage'] is None:
+                        reason='ITEM_NOT_HELD'
+                elif held!=payload['item'] or life['inventory'].get(payload['item'],0)<1:
+                    reason='ITEM_NOT_HELD'
+                if reason=='OK':
+                    old=life['interaction']
+                    if old is not None and old['kind']==kind and old['params']==payload:
+                        reason='NO_CHANGE'
+                    else:
+                        _outcome(execution,pid,old,tick,'REPLACED')
+                        action_id=plan.allocate()
+                        life['interaction']={'action_id':action_id,'kind':kind,'target':deepcopy(payload),
+                                             'params':deepcopy(payload),'started_at':tick,
+                                             'progress':0,'phase':'active'}
+                        if kind=='attack' and remove_effects(player,'spawn_protection'):
+                            plan.emit(kind='protection_removed',tick=tick,phase=20,
+                                      payload={'player_id':pid,'life_index':player['life_index']})
+            else:
+                reason='FEATURE_UNAVAILABLE'
+        result.update(status='applied' if reason in ('OK','NO_CHANGE') else 'failed',
+                      reason=reason,processed_tick=tick,action_id=action_id)
+        plan.players[pid]=player
+    consumed={(r['player_id'],r['request_id']) for r in due}
+    execution['pending_requests']=[r for r in execution['pending_requests']
+                                   if (r['player_id'],r['request_id']) not in consumed]
+    for key in ('request_records','pending_requests','action_outcomes'):
+        plan.execution_updates[key]=execution[key]
+    return plan

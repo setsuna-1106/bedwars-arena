@@ -2,7 +2,7 @@
 
 ## 开始工作
 
-L2 S0 和 S1 已完成基线、固定定义、可恢复初始状态、请求封口及授权观测骨架；见 `docs/l2/s0-baseline.md`、`docs/l2/s1-definitions.md`、`docs/l2/s1-state.md` 和 `docs/l2/s1-protocol.md`。下方早期进度记载以此条为准；L2 tick 推进、玩法处理器、正式工程容量与 S2–S7 仍未实现或确定。
+L2 S0–S1 已完成；S3 已实现部分生命、近战、升级和资源生成的阶段事务及受控验证，但尚未完成阶段验收，见 `docs/l2/s3-status.md`。S2 的玩法/世界推进、正式工程容量以及 S3 与实际运动/破床联调仍未完成，L2 对局入口保持关闭。下方早期进度记载以此条为准。
 
 最新范围（2026-10-27）：用户已采用四层目标与 L1 清单，见 `docs/decisions/0016-four-level-platform-and-l1.md`。L1 为二维 2v2、单资源/三类商品、基地＋中央资源点、桥面/墙体、近战、全局观测，最终含最小训练闭环和二维回放。L1-05 改为对应工具拆除材料返还，L1-19 先提出完整实验参数表，其余推荐项采用。`docs/rules/l1-experiment-parameters-v0.1.md` 的数值、免费剪刀、回收去向和保护等新增细则随后已整表采用。`docs/l1-implementation-plan.md` 已编制 P0–P9 实现规划；P0 已完成版本化规则/地图/初始场景校验、协议规格及验收场景，见 `docs/l1/p0-definitions.md`；P1 已完成世界状态、原子提交、调度及基础快照，见 `docs/l1/p1-world-foundation.md`；P2 已完成二维几何/运动和虚空候选，后者已由 P5 结算，见 `docs/l1/p2-physics.md`；P3 已完成动作接收、控制和观测基础，见 `docs/l1/p3-actions.md`；P4 已完成资源、购物、拆建与回收，见 `docs/l1/p4-economy.md`；P5 已完成近战、死亡复活及自然终局，见 `docs/l1/p5-combat.md`；P6 已完成 Runner、脚本策略和受控完整 2v2，见 `docs/l1/p6-runner.md`；P7 已完成逐 tick 输入重放、完整边界索引与离线二维回放，见 `docs/l1/p7-replay.md`；用户选择共享参数 PPO、固定脚本对手和最小 CPU 验收，P8 已实现并验证，见 `docs/l1/p8-training.md` 与 `docs/decisions/0017-l1-ppo-training.md`；P9 已完成标准 40 局和端到端验收，用户选择每局上限 1100 tick，40 局均截断、无故障或备用动作，详见 `docs/l1/p9-delivery.md`。标准新局自然胜负、训练强度和真实浏览器视觉验收仍未验证；L2–L4 不在本次完成范围。后文既有通用规则保留，分享/陷阱/容器等关闭机制不作为 L1 的实现前置；参数已采用，但不要把实现规划或四层详细架构建议视为已实现。
 

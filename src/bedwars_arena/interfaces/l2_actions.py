@@ -62,7 +62,8 @@ def request_error(request):
         elif kind == 'buy':
             if set(payload) != {'product'} or payload['product'] not in PRODUCTS: return 'MALFORMED'
         elif kind == 'buy_upgrade':
-            if set(payload) != {'upgrade'} or payload['upgrade'] not in UPGRADES: return 'MALFORMED'
+            if set(payload) != {'upgrade','target_level'} or payload['upgrade'] not in UPGRADES: return 'MALFORMED'
+            integer(payload['target_level'],'target_level',1)
         elif kind == 'buy_trap':
             if set(payload) != {'trap_type','max_cost'} or payload['trap_type'] not in TRAPS: return 'MALFORMED'
             integer(payload['max_cost'],'max_cost')

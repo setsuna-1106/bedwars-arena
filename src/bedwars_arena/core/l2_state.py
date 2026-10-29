@@ -556,6 +556,21 @@ def validate_l2_state(state, definitions, *, boundary=False):
     from bedwars_arena.interfaces import l2_actions
     from bedwars_arena.interfaces.actions import validate_execution_requests
     validate_execution_requests(execution,state,profile,action_spec=l2_actions,budget=limits)
+    for pid, outcomes in execution['action_outcomes'].items():
+        completed = set()
+        for outcome in outcomes:
+            _fields(outcome,('request_id','action_id','at_tick','status','reason'),'action outcome')
+            identifier(outcome['request_id'],'outcome request id')
+            identifier(outcome['reason'],'outcome reason')
+            integer(outcome['at_tick'],'outcome tick')
+            entry = execution['request_records'].get(pid,{}).get(outcome['request_id'])
+            action_id = outcome['action_id']
+            if (entry is None or entry['result']['action_id'] != action_id or
+                    not isinstance(action_id,str) or not ID_PATTERN.fullmatch(action_id) or
+                    int(action_id[1:],16) >= next_id or outcome['at_tick'] > now or
+                    outcome['status'] not in ('completed','interrupted') or action_id in completed):
+                raise ValueError('Invalid L2 action outcome')
+            completed.add(action_id)
     current = execution['round']
     if current is not None and current['sealed'] and current['observed_tick'] == state['tick']:
         required = {pid for pid,p in state['players'].items() if p['life']['kind'] == 'alive'}
@@ -771,14 +786,14 @@ class L2Boundary:
 
     def snapshot(self):
         return {'kind':'bedwars-l2-world-boundary','schema_version':1,'runtime':runtime_info(),
-                'boundary_revision':'l2-s1-1','definition_ref':l2_definition_ref(self.definitions),
+                'boundary_revision':'l2-s3-1','definition_ref':l2_definition_ref(self.definitions),
                 'state':self.state}
 
     @classmethod
     def restore(cls,snapshot,definitions):
         _fields(snapshot,('kind','schema_version','runtime','boundary_revision','definition_ref','state'),'L2 snapshot')
         if (snapshot['kind'] != 'bedwars-l2-world-boundary' or type(snapshot['schema_version']) is not int or
-                snapshot['schema_version'] != 1 or snapshot['boundary_revision'] != 'l2-s1-1'):
+                snapshot['schema_version'] != 1 or snapshot['boundary_revision'] != 'l2-s3-1'):
             raise ValueError('Unsupported L2 snapshot')
         if snapshot['runtime'] != runtime_info() or snapshot['definition_ref'] != l2_definition_ref(definitions):
             raise ValueError('L2 snapshot runtime or definitions mismatch')
