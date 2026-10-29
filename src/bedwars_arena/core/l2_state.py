@@ -255,7 +255,17 @@ def _unique_instance(value, instances, next_id):
     instances.add(value)
 
 
-def _validate_player(player, profile, tick, instances, next_id):
+def _past_due(due, phase, cursor):
+    """At a phase boundary, peers due in that phase may still be processed.
+
+    The engine must finish the phase before advancing its cursor. At a complete
+    tick boundary, tasks due in that tick can no longer remain pending.
+    """
+    return (due, phase) < (cursor['tick'], cursor['phase'])
+
+
+def _validate_player(player, profile, cursor, instances, next_id):
+    tick = cursor['tick']
     _fields(player, ('player_id','team_id','life_index','stats','progression','cooldowns','life'), 'player')
     identifier(player['player_id'], 'player_id'); identifier(player['team_id'], 'team_id')
     integer(player['life_index'], 'life_index', 1)
@@ -277,7 +287,8 @@ def _validate_player(player, profile, tick, instances, next_id):
     if life['kind'] == 'respawning':
         _fields(life,('kind','died_at','respawn_at'),'respawning')
         integer(life['died_at'],'died_at'); integer(life['respawn_at'],'respawn_at',1)
-        if life['died_at'] > tick or life['respawn_at'] <= life['died_at']:
+        if (life['died_at'] > tick or life['respawn_at'] <= life['died_at'] or
+                _past_due(life['respawn_at'],10,cursor)):
             raise ValueError('Invalid respawn interval')
         return
     if life['kind'] == 'eliminated':
@@ -331,13 +342,13 @@ def _validate_player(player, profile, tick, instances, next_id):
         if type(effect['level']) is not type(expected_level) or effect['level'] != expected_level or effect['next_trigger_at'] is not None:
             raise ValueError('Invalid L2 effect metadata')
         integer(effect['expires_at'],'effect expiry',1)
-        if effect['expires_at'] <= tick: raise ValueError('Expired effect remains active')
+        if _past_due(effect['expires_at'], 0, cursor): raise ValueError('Expired effect remains active')
     if vitality['absorption'] > 0 and 'absorption' not in kinds:
         raise ValueError('Absorption must have an active effect')
     regen = life['regeneration']
     _fields(regen,('next_trigger_at','schedule_id'),'regeneration')
     integer(regen['next_trigger_at'],'next regeneration',1)
-    if regen['next_trigger_at'] <= tick: raise ValueError('Regeneration schedule has expired')
+    if _past_due(regen['next_trigger_at'], 55, cursor): raise ValueError('Regeneration schedule has expired')
     _unique_instance(regen['schedule_id'],instances,next_id)
     for channel in ('movement','interaction'):
         action = life[channel]
@@ -396,7 +407,7 @@ def validate_l2_state(state, definitions, *, boundary=False):
     if boundary and cursor != {'tick':state['tick'],'phase':90}: raise ValueError('Not a completed boundary')
     now = cursor['tick']; instances = set()
     for pid, player in state['players'].items():
-        _validate_player(player,profile,now,instances,next_id)
+        _validate_player(player,profile,cursor,instances,next_id)
         if player['player_id'] != pid or player['team_id'] != entries[pid]: raise ValueError('Player roster mismatch')
         attacker = player['life'].get('last_attacker')
         if attacker is not None and attacker['player_id'] not in entries: raise ValueError('Unknown attacker')
@@ -463,7 +474,7 @@ def validate_l2_state(state, definitions, *, boundary=False):
         _fields(gen,('generator_id','next_spawn_at','schedule_id'),'generator')
         if gen['generator_id'] != gid: raise ValueError('Generator ID mismatch')
         integer(gen['next_spawn_at'],'next spawn',1)
-        if gen['next_spawn_at'] <= now: raise ValueError('Generator schedule expired')
+        if _past_due(gen['next_spawn_at'],25,cursor): raise ValueError('Generator schedule expired')
         _unique_instance(gen['schedule_id'],instances,next_id)
     ground_count = sum(e.get('kind') == 'ground_item' for e in state['entities'].values())
     if ground_count > limits['ground_entities'] or len(state['entities']) - ground_count > limits['other_entities']:
@@ -497,7 +508,7 @@ def validate_l2_state(state, definitions, *, boundary=False):
                                     profile['arrow']['speed_per_tick'],rel_tol=1e-9,abs_tol=1e-9):
                     raise ValueError('Invalid arrow speed')
                 integer(entity['expires_at'],'arrow expiry',1)
-                if entity['expires_at'] != entity['created_at'] + profile['arrow']['expires_after_ticks'] or entity['expires_at'] <= now:
+                if entity['expires_at'] != entity['created_at'] + profile['arrow']['expires_after_ticks'] or _past_due(entity['expires_at'],0,cursor):
                     raise ValueError('Invalid arrow lifetime')
             else:
                 cell = entity['cell']; _fields(cell,('x','z'),'TNT cell')
@@ -510,7 +521,7 @@ def validate_l2_state(state, definitions, *, boundary=False):
                 if key in tnt_cells: raise ValueError('Duplicate TNT cell')
                 tnt_cells.add(key)
                 integer(entity['detonate_at'],'TNT detonation',1)
-                if entity['detonate_at'] != entity['created_at'] + profile['tnt']['fuse_ticks'] or entity['detonate_at'] <= now:
+                if entity['detonate_at'] != entity['created_at'] + profile['tnt']['fuse_ticks'] or _past_due(entity['detonate_at'],45,cursor):
                     raise ValueError('Invalid TNT fuse')
             continue
         if kind != 'ground_item': raise ValueError('Unknown entity type')
@@ -526,7 +537,7 @@ def validate_l2_state(state, definitions, *, boundary=False):
             raise ValueError('Invalid ground entity position')
         if not any(_overlap(body,box) for box in ground): raise ValueError('Ground entity is unsupported')
         for key in ('created_at','pickup_ready_at','expires_at'): integer(entity[key],key)
-        if entity['created_at'] > now or entity['pickup_ready_at'] < entity['created_at'] or entity['expires_at'] <= now:
+        if entity['created_at'] > now or entity['pickup_ready_at'] < entity['created_at'] or _past_due(entity['expires_at'],0,cursor):
             raise ValueError('Invalid ground entity timing')
         _fields(entity['source'],('kind','source_id'),'ground source')
         if entity['source']['kind'] not in ('preset','generator','player_drop','death','recovery'):
@@ -588,7 +599,9 @@ def validate_l2_state(state, definitions, *, boundary=False):
                    'natural_regeneration':55,'expire_l2_effect':0,'expire_ground_item':0,
                    'expire_arrow':0,'explode_tnt':45,'respawn':10}
     for task in tasks:
-        if (task.execute_at,task.phase) <= (cursor['tick'],cursor['phase']) or execution['seen_messages'].get(task.task_id) != _json(task.to_dict()):
+        if (_past_due(task.execute_at,task.phase,cursor) or
+                boundary and (task.execute_at,task.phase) == (cursor['tick'],cursor['phase']) or
+                execution['seen_messages'].get(task.task_id) != _json(task.to_dict())):
             raise ValueError('Invalid task time or ledger')
         if task.kind not in task_phases or task.phase != task_phases[task.kind]:
             raise ValueError('Unsupported L2 task or phase')
@@ -622,9 +635,12 @@ def validate_l2_state(state, definitions, *, boundary=False):
     for intent in intents:
         if intent.created_at != cursor['tick'] or intent.target_phase <= cursor['phase'] or execution['seen_messages'].get(intent.intent_id) != _json(intent.to_dict()):
             raise ValueError('Invalid pending intent')
-        if intent.kind != 'damage_candidate' or intent.target_phase != 60:
+        if intent.kind not in ('damage_candidate','void_death_candidate') or intent.target_phase != 60:
             raise ValueError('Unsupported L2 intent')
-        validate_damage_candidate(intent.to_dict()['payload'],state)
+        if intent.kind == 'damage_candidate':
+            validate_damage_candidate(intent.to_dict()['payload'],state)
+        else:
+            validate_void_candidate(intent.to_dict()['payload'],state)
     if set(execution['attributed_beds']) != team_ids: raise ValueError('Invalid bed counters')
     for count in execution['attributed_beds'].values(): integer(count,'bed counter')
     if (not isinstance(execution['rng_seed_hex'],str) or not re.fullmatch(r'[0-9a-f]{16}',execution['rng_seed_hex']) or
@@ -636,6 +652,17 @@ def validate_l2_state(state, definitions, *, boundary=False):
             random.Random().setstate((value[0],tuple(value[1]),value[2]))
         except (TypeError,ValueError) as error:
             raise ValueError('Invalid RNG state') from error
+
+
+def validate_void_candidate(payload, state):
+    _fields(payload,('player_id','life_index','position'),'void candidate')
+    if payload['player_id'] not in state['players']:
+        raise ValueError('Unknown void candidate player')
+    integer(payload['life_index'],'void life index',1)
+    if payload['life_index'] > state['players'][payload['player_id']]['life_index']:
+        raise ValueError('Void candidate references a future life')
+    _fields(payload['position'],('x','z'),'void position')
+    for value in payload['position'].values(): _number(value,'void position')
 
 
 def validate_damage_candidate(payload, state):
