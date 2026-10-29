@@ -42,13 +42,13 @@ class L2S3ControlTests(unittest.TestCase):
     def test_control_order_failed_feature_and_protection(self):
         state=self.start({'green_1':[self.req('turn','turn',{'x':-1,'z':0}),
                                      self.req('attack','attack',{})],
-                          'red_1':[self.req('move','move',{'x':1,'z':0})]})
+                          'red_1':[self.req('place','place_block',{'x':1,'z':0,'layer':'wall'})]})
         state=self.commit(state,process_controls(state,self.defs,1))
         green=state['players']['green_1']['life']
         self.assertFalse(any(e['effect_type']=='spawn_protection' for e in green['effects']))
         self.assertEqual(green['interaction']['kind'],'attack')
-        self.assertEqual(state['execution']['request_records']['red_1']['move']['result']['reason'],'FEATURE_UNAVAILABLE')
-        self.assertIsNone(state['players']['red_1']['life']['movement'])
+        self.assertEqual(state['execution']['request_records']['red_1']['place']['result']['reason'],'FEATURE_UNAVAILABLE')
+        self.assertIsNone(state['players']['red_1']['life']['interaction'])
 
     def test_damage_interrupts_unfinished_apple_without_consuming(self):
         state=self.start({'red_1':[self.req('select','select_item',{'item':'golden_apple'}),

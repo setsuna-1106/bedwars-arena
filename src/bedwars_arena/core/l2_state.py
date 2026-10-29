@@ -405,6 +405,7 @@ def validate_l2_state(state, definitions, *, boundary=False):
     if type(cursor['phase']) is not int or cursor['phase'] not in PHASES or cursor['tick'] not in (state['tick'],state['tick']+1):
         raise ValueError('Invalid phase cursor')
     if boundary and cursor != {'tick':state['tick'],'phase':90}: raise ValueError('Not a completed boundary')
+    if not isinstance(execution['pending_intents'],list): raise ValueError('Invalid execution collection')
     now = cursor['tick']; instances = set()
     for pid, player in state['players'].items():
         _validate_player(player,profile,cursor,instances,next_id)
@@ -467,7 +468,13 @@ def validate_l2_state(state, definitions, *, boundary=False):
         body = _center_box(spatial,profile['physics']['player_width'],profile['physics']['player_depth'])
         if not _inside(body,bounds) or any(_overlap(body,obstacle) for obstacle in obstacles):
             raise ValueError('Player body is outside map or intersects an obstacle')
-        if not any(_overlap(body,box) for box in ground): raise ValueError('Alive player has no ground support')
+        pending_void = any(isinstance(intent,dict) and intent.get('kind')=='void_death_candidate' and
+                           isinstance(intent.get('payload'),dict) and
+                           intent['payload'].get('player_id')==player['player_id'] and
+                           intent['payload'].get('life_index')==player['life_index']
+                           for intent in execution['pending_intents'])
+        if not any(_overlap(body,box) for box in ground) and not pending_void:
+            raise ValueError('Alive player has no ground support')
     generator_defs = {g['generator_id']:g for g in map_data['generators']}
     if set(state['generators']) != set(generator_defs): raise ValueError('Generator set mismatch')
     for gid,gen in state['generators'].items():

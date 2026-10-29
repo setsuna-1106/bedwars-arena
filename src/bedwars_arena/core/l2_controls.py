@@ -1,6 +1,6 @@
 """S3 subset of phase-20 control requests, using L2's sealed ledger.
 
-Movement, ordinary building, chest, shooting and TNT still require their respective
+Ordinary building, chest, shooting and TNT still require their respective
 later/predecessor processors. This subset explicitly fails such requests rather
 than treating accepted input as an applied action.
 """
@@ -48,6 +48,15 @@ def process_controls(state, definitions, tick):
                 if old is None: reason='NO_CHANGE'
                 else:
                     _outcome(execution,pid,old,tick,'CANCELLED'); life[channel]=None
+            elif kind=='move':
+                direction=Vec2(payload['x'],payload['z']).normalized()
+                params={'x':direction.x,'z':direction.z}; old=life['movement']
+                if old is not None and old['kind']=='move' and old['params']==params:
+                    reason='NO_CHANGE'
+                else:
+                    _outcome(execution,pid,old,tick,'REPLACED'); action_id=plan.allocate()
+                    life['movement']={'action_id':action_id,'kind':'move','target':None,
+                                      'params':params,'started_at':tick,'progress':0,'phase':'active'}
             elif kind in ('attack','consume','break_bed'):
                 held=life['held_item']
                 if kind=='attack':

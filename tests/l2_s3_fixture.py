@@ -11,13 +11,12 @@ from bedwars_arena.core.l2_combat import resolve_melee_and_deaths
 from bedwars_arena.core.l2_bed import check_bed_action, complete_bed_break
 from bedwars_arena.core.l2_controls import process_controls
 from bedwars_arena.core.l2_generators import expire_ground, generator_attempt
-from bedwars_arena.core.l2_life import complete_consumption, effective_physics, expire_effect, natural_regeneration, respawn
+from bedwars_arena.core.l2_life import complete_consumption, expire_effect, natural_regeneration, respawn
+from bedwars_arena.core.l2_motion import process_motion
 from bedwars_arena.core.l2_state import L2Boundary, validate_l2_state
 from bedwars_arena.core.l2_upgrades import buy_upgrade
 from bedwars_arena.core.messages import PHASES, ScheduledTask
-from bedwars_arena.core.physics import move_player
-from bedwars_arena.core.terrain import Terrain
-from bedwars_arena.core.transactions import ChangeSet, apply_plan
+from bedwars_arena.core.transactions import apply_plan
 
 
 def submit(state, definitions, round_id, requests):
@@ -50,23 +49,7 @@ def step(initial,definitions):
     for phase in PHASES:
         execution=state['execution']; execution['cursor']={'tick':tick,'phase':phase}; execution['revision']+=1
         if phase==20: commit(process_controls(state,definitions,tick))
-        if phase==30:
-            terrain=Terrain.from_world(state,definitions.map.data); plan=ChangeSet.from_state(state)
-            for pid,player in state['players'].items():
-                if player['life']['kind']!='alive': continue
-                life=player['life']; spatial=life['spatial']
-                if life['movement'] is not None: raise ValueError('Fixture does not implement S2 movement inputs')
-                if not spatial['knockback_x'] and not spatial['knockback_z']: continue
-                motion=move_player(position=Vec2(spatial['x'],spatial['z']),direction=Vec2(0,0),
-                    knockback=Vec2(spatial['knockback_x'],spatial['knockback_z']),terrain=terrain,
-                    physics=effective_physics(definitions.profile.data,player))
-                if motion.void_candidate: raise ValueError('Fixture does not simulate void motion')
-                updated=deepcopy(player); dest=updated['life']['spatial']
-                dest.update(x=motion.position.x,z=motion.position.z,
-                            velocity_x=motion.position.x-spatial['x'],velocity_z=motion.position.z-spatial['z'],
-                            knockback_x=motion.knockback.x,knockback_z=motion.knockback.z)
-                plan.players[pid]=updated
-            if plan.players: commit(plan)
+        if phase==30: commit(process_motion(state,definitions,tick))
         if phase==32:
             profile=definitions.profile.data; physics=profile['physics']; ground=profile['ground_items']
             for player in state['players'].values():
