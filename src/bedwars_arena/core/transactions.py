@@ -17,6 +17,7 @@ class ChangeSet:
     teams: dict = field(default_factory=dict)
     terrain: dict = field(default_factory=dict)
     generators: dict = field(default_factory=dict)
+    containers: dict = field(default_factory=dict)
     entities: dict = field(default_factory=dict)
     add_tasks: list = field(default_factory=list)
     consume_tasks: list = field(default_factory=list)
@@ -108,7 +109,7 @@ def apply_plan(state: dict, plan: ChangeSet, *, budget: dict, validate) -> tuple
         raise ValueError('Invalid execution updates')
     for key,value in plan.execution_updates.items():
         execution[key] = deepcopy(value)
-    for field_name in ('players','teams','generators','entities'):
+    for field_name in ('players','teams','generators','containers','entities'):
         updates = getattr(plan, field_name)
         if not isinstance(updates, dict):
             raise ValueError('Invalid state updates')
@@ -200,11 +201,15 @@ def apply_plan(state: dict, plan: ChangeSet, *, budget: dict, validate) -> tuple
         ids = {block['instance_id'] for block in value['terrain'].values()}
         ids.update(gen['schedule_id'] for gen in value['generators'].values())
         ids.update(value['entities'].keys())
+        for team in value['teams'].values():
+            ids.update(trap['trap_id'] for trap in team['trap_queue'])
         for player in value['players'].values():
             life = player['life']
             if life['kind'] == 'alive':
                 ids.update(effect['effect_id'] for effect in life['effects'])
                 ids.update(life[ch]['action_id'] for ch in ('movement','interaction') if life[ch] is not None)
+                if 'regeneration' in life:
+                    ids.add(life['regeneration']['schedule_id'])
         return ids
     old_ids, new_ids = instance_ids(state), instance_ids(candidate)
     if not new_ids - old_ids <= allocated:

@@ -1,0 +1,686 @@
+"""L2 initial and recoverable boundaries, without a gameplay tick processor.
+
+The existing ChangeSet/scheduler provide atomic plans and ordering. This module
+only constructs and validates boundaries; it never exposes a runnable L2 world.
+"""
+from copy import deepcopy
+from functools import lru_cache
+import json
+import math
+import random
+import re
+from uuid import uuid4
+
+from .definitions import _center_box, _inside, _overlap, _rect, _supported
+from .l2_definitions import L2Definitions, validate_l2_definitions
+from .messages import FactEvent, Intent, PHASES, ScheduledTask, fact_from_dict
+from .player import _fields, _number
+from .scheduler import _json
+from .team import BedState, BedStatus, TeamState
+from .time import identifier, integer
+from .transactions import ChangeSet, apply_plan, schedule
+from .world_state import RNG_STREAMS, _id, _seed_states, _terrain_key, runtime_info
+
+LIMIT_KEYS = {'schema_version', 'purpose', 'active_scheduled_tasks', 'pending_intents',
+              'ground_entities', 'other_entities', 'seen_messages_and_requests',
+              'work_items_per_tick', 'input_bytes_per_player_per_round',
+              'public_references_per_team', 'pending_feedback_per_player'}
+ID_PATTERN = re.compile(r'i[0-9a-f]{16}')
+
+
+def validate_limits(limits):
+    if not isinstance(limits, dict) or set(limits) != LIMIT_KEYS:
+        raise ValueError('Explicit L2 execution limits are required')
+    if limits['schema_version'] != 1 or type(limits['schema_version']) is not int or limits['purpose'] != 'temporary_test':
+        raise ValueError('Only explicitly marked temporary_test limits are supported')
+    for key in LIMIT_KEYS - {'schema_version', 'purpose'}:
+        integer(limits[key], key, 1)
+    return deepcopy(limits)
+
+
+@lru_cache(maxsize=32)
+def _verified_reference(definitions):
+    if not isinstance(definitions, L2Definitions):
+        raise ValueError('Expected L2Definitions')
+    checked = validate_l2_definitions(definitions.profile.data, definitions.map.data,
+                                      definitions.scenario.data, expected_hashes=definitions.hashes)
+    if checked != definitions:
+        raise ValueError('Inconsistent L2 definitions')
+    return _json({kind: {'id': getattr(definitions, kind).id, 'version': getattr(definitions, kind).version,
+                         'sha256': getattr(definitions, kind).sha256}
+                  for kind in ('profile', 'map', 'scenario')})
+
+
+def l2_definition_ref(definitions):
+    return json.loads(_verified_reference(definitions))
+
+
+def _task(state, kind, due, phase, order, payload, limits):
+    task = ScheduledTask.create(task_id=_id(state['execution']), kind=kind, created_at=0,
+                                execute_at=due, phase=phase, source_order=order, payload=payload)
+    schedule(state, task, limits)
+
+
+def _effect(state, pid, life_index, kind, duration, order, limits, *, source):
+    integer(duration, 'effect duration', 1)
+    effect_id = _id(state['execution'])
+    effect = {'effect_id':effect_id, 'effect_type':kind, 'source':source,
+              'level':1 if kind in ('speed','mining_fatigue') else None,
+              'expires_at':duration, 'next_trigger_at':None}
+    _task(state, 'expire_l2_effect', duration, 0, order,
+          {'player_id':pid, 'life_index':life_index, 'effect_id':effect_id}, limits)
+    return effect
+
+
+def create_l2_state(definitions, *, seed, limits, match_id=None, preset=None):
+    """Create a validated tick-zero L2 boundary using explicit temporary limits."""
+    reference = l2_definition_ref(definitions)
+    limits = validate_limits(limits)
+    profile, map_data, scenario = definitions.profile.data, definitions.map.data, definitions.scenario.data
+    match_id = uuid4().hex if match_id is None else identifier(match_id, 'match_id')
+    preset = {} if preset is None else deepcopy(preset)
+    if not isinstance(preset, dict) or preset.keys() - {'source','players','beds','containers','ground_items','entities'}:
+        raise ValueError('Unknown L2 preset field')
+    for key in ('players', 'beds', 'containers'):
+        if not isinstance(preset.get(key, {}), dict):
+            raise ValueError(f'Invalid preset {key}')
+    for key in ('ground_items', 'entities'):
+        if not isinstance(preset.get(key, []), list):
+            raise ValueError(f'Invalid preset {key}')
+    if preset.get('source') is not None:
+        identifier(preset['source'], 'preset source')
+    entries = {row['player_id']:row['team_id'] for row in scenario['players']}
+    team_defs = {team['team_id']:team for team in map_data['teams']}
+    if preset.get('players', {}).keys() - entries.keys() or preset.get('beds', {}).keys() - team_defs.keys() or preset.get('containers', {}).keys() - team_defs.keys():
+        raise ValueError('Unknown player or team in preset')
+    execution = {'version':3, 'next_id':1, 'revision':0, 'cursor':{'tick':0,'phase':90},
+                 'pending_tasks':[], 'pending_intents':[], 'seen_messages':{}, 'cancelled':[],
+                 'pending_requests':[], 'request_records':{}, 'round':None, 'round_history':{},
+                 'action_outcomes':{}, 'packet_errors':{}, 'pending_deaths':[], 'diagnostics':[],
+                 'rng_seed_hex':f'{seed:016x}' if type(seed) is int and 0 <= seed < 2**64 else '',
+                 'rng_states':_seed_states(seed), 'log_cursor':0,
+                 'attributed_beds':{team:0 for team in team_defs}}
+    state = {'match_id':match_id, 'definition_ref':reference, 'tick':0, 'players':{}, 'teams':{},
+             'terrain':{}, 'generators':{}, 'containers':{}, 'entities':{}, 'execution':execution,
+             'execution_limits':limits, 'result':None, 'preset_source':preset.get('source')}
+    for island in map_data['terrain']['islands']:
+        bounds = island['bounds']
+        for x in range(bounds['min_x'], bounds['max_x']):
+            for z in range(bounds['min_z'], bounds['max_z']):
+                state['terrain'][_terrain_key(x,-1,z)] = {'instance_id':_id(execution), 'kind':'original'}
+    for team_id in team_defs:
+        present = preset.get('beds', {}).get(team_id, True)
+        if type(present) is not bool:
+            raise ValueError('Preset bed must be boolean')
+        team = TeamState.initial(team_id, t0=0)
+        if not present:
+            team = TeamState(team_id, BedState(BedStatus.DESTROYED, 0))
+        state['teams'][team_id] = team.to_dict()
+        state['containers'][team_id] = {'team_id':team_id, 'inventory':deepcopy(preset.get('containers', {}).get(team_id, {}))}
+    initial_facts = []
+    commit_id = _id(execution)
+    for order, entry in enumerate(scenario['players']):
+        pid, team_id = entry['player_id'], entry['team_id']
+        override = preset.get('players', {}).get(pid, {})
+        allowed = {'x','z','facing_x','facing_z','inventory','held_item','health','absorption',
+                   'armor_tier','axe_tier','pickaxe_tier','protection_ticks','effects'}
+        if not isinstance(override, dict) or override.keys() - allowed:
+            raise ValueError('Invalid L2 player preset')
+        team = team_defs[team_id]
+        position = {'x':override.get('x',team['spawn']['x']), 'z':override.get('z',team['spawn']['z']),
+                    'facing_x':override.get('facing_x',team['facing']['x']),
+                    'facing_z':override.get('facing_z',team['facing']['z']),
+                    'velocity_x':0.0, 'velocity_z':0.0, 'knockback_x':0.0, 'knockback_z':0.0}
+        inventory = deepcopy(override.get('inventory',profile['inventory']['initial_items']))
+        protection = override.get('protection_ticks',profile['life']['protection_duration_ticks'])
+        integer(protection, 'protection_ticks')
+        effects = []
+        if protection:
+            effects.append(_effect(state,pid,1,'spawn_protection',protection,order,limits,
+                                   source={'kind':'system','source_id':'spawn'}))
+        extra = override.get('effects', [])
+        if not isinstance(extra, list):
+            raise ValueError('Preset effects must be an array')
+        for spec in extra:
+            if not isinstance(spec,dict) or set(spec) != {'kind','duration_ticks'} or spec['kind'] not in ('speed','invisibility','absorption','mining_fatigue'):
+                raise ValueError('Invalid preset effect')
+            effects.append(_effect(state,pid,1,spec['kind'],spec['duration_ticks'],order,limits,
+                                   source={'kind':'preset','source_id':'training'}))
+        regen_id = _id(execution)
+        regen_at = profile['life']['regeneration_interval_ticks']
+        _task(state,'natural_regeneration',regen_at,55,order,
+              {'player_id':pid,'life_index':1,'schedule_id':regen_id},limits)
+        state['players'][pid] = {
+            'player_id':pid, 'team_id':team_id, 'life_index':1,
+            'stats':{'kills':0,'deaths':0,'final_kills':0,'final_deaths':0},
+            'progression':{'armor_tier':override.get('armor_tier',0), 'shears_unlocked':True,
+                           'axe_tier':override.get('axe_tier'), 'pickaxe_tier':override.get('pickaxe_tier')},
+            'cooldowns':{},
+            'life':{'kind':'alive', 'born_at':0, 'spatial':position,
+                    'vitality':{'health':override.get('health',profile['combat']['max_hp']),
+                                'absorption':override.get('absorption',0)},
+                    'inventory':inventory, 'held_item':override.get('held_item',profile['inventory']['initial_held_item']),
+                    'effects':effects, 'regeneration':{'next_trigger_at':regen_at,'schedule_id':regen_id},
+                    'movement':None, 'interaction':None, 'last_attacker':None}}
+        fact = FactEvent.create(fact_id=_id(execution),commit_id=commit_id,kind='player_spawned',
+                                happened_at=0,phase=0,payload={'player_id':pid,'life_index':1}).to_dict()
+        execution['seen_messages'][fact['id']] = _json(fact)
+        initial_facts.append(fact)
+    for order, definition in enumerate(map_data['generators']):
+        gid = definition['generator_id']
+        due = profile['generators'][definition['kind']]['first_spawn_ticks']
+        schedule_id = _id(execution)
+        state['generators'][gid] = {'generator_id':gid,'next_spawn_at':due,'schedule_id':schedule_id}
+        _task(state,'generator_spawn',due,25,order,{'generator_id':gid,'schedule_id':schedule_id},limits)
+    for kind, due, phase in (('global_bed_destruction',profile['schedule']['global_bed_destruction_tick'],50),
+                             ('game_end',profile['schedule']['game_end_tick'],90)):
+        _task(state,kind,due,phase,0,{},limits)
+    for spec in preset.get('ground_items', []):
+        if not isinstance(spec,dict) or set(spec) != {'item_key','quantity','x','z'}:
+            raise ValueError('Invalid preset ground item')
+        item, quantity = spec['item_key'], integer(spec['quantity'], 'quantity', 1)
+        if item not in profile['container']['allowed_items']:
+            raise ValueError('Invalid preset ground item type')
+        while quantity:
+            count = min(quantity,profile['ground_items']['entity_limit']); quantity -= count
+            entity_id = _id(execution)
+            due = profile['ground_items']['lifetime_ticks']
+            state['entities'][entity_id] = {'entity_id':entity_id,'kind':'ground_item','item_key':item,
+                'quantity':count,'spatial':{'x':spec['x'],'z':spec['z'],'y':profile['ground_items']['center_y']},
+                'created_at':0,'pickup_ready_at':0,'expires_at':due,
+                'source':{'kind':'preset','source_id':'training'}}
+            _task(state,'expire_ground_item',due,0,0,{'entity_id':entity_id},limits)
+            fact = FactEvent.create(fact_id=_id(execution),commit_id=commit_id,kind='ground_item_preset',
+                happened_at=0,phase=0,payload={'entity_id':entity_id,'item':item,'quantity':count}).to_dict()
+            execution['seen_messages'][fact['id']] = _json(fact)
+            initial_facts.append(fact)
+    for spec in preset.get('entities', []):
+        if not isinstance(spec,dict) or spec.get('kind') not in ('arrow','tnt') or spec.get('player_id') not in entries:
+            raise ValueError('Invalid preset independent entity')
+        kind = spec['kind']
+        required = {'kind','player_id','x','z'} | ({'direction_x','direction_z'} if kind == 'arrow' else set())
+        if set(spec) != required:
+            raise ValueError('Invalid preset entity fields')
+        entity_id = _id(execution)
+        source = {'player_id':spec['player_id'],'life_index':1,'team_id':entries[spec['player_id']]}
+        if kind == 'arrow':
+            dx,dz = _number(spec['direction_x'],'direction_x'),_number(spec['direction_z'],'direction_z')
+            length = math.hypot(dx,dz)
+            if not math.isfinite(length) or length == 0:
+                raise ValueError('Arrow direction must be nonzero')
+            due = profile['arrow']['expires_after_ticks']
+            speed = profile['arrow']['speed_per_tick']
+            state['entities'][entity_id] = {'entity_id':entity_id,'kind':kind,'created_at':0,'expires_at':due,
+                'spatial':{'x':spec['x'],'z':spec['z'],'velocity_x':dx/length*speed,'velocity_z':dz/length*speed},
+                'source':source}
+            _task(state,'expire_arrow',due,0,0,{'entity_id':entity_id},limits)
+        else:
+            if type(spec['x']) is not int or type(spec['z']) is not int:
+                raise ValueError('TNT target must be an integer grid cell')
+            due = profile['tnt']['fuse_ticks']
+            state['entities'][entity_id] = {'entity_id':entity_id,'kind':kind,'created_at':0,
+                'detonate_at':due,'cell':{'x':spec['x'],'z':spec['z']},'source':source}
+            _task(state,'explode_tnt',due,45,0,{'entity_id':entity_id},limits)
+        fact = FactEvent.create(fact_id=_id(execution),commit_id=commit_id,kind=f'{kind}_preset',
+            happened_at=0,phase=0,payload={'entity_id':entity_id,'source':source}).to_dict()
+        execution['seen_messages'][fact['id']] = _json(fact)
+        initial_facts.append(fact)
+    execution['log_cursor'] = len(initial_facts)
+    validate_l2_state(state,definitions,boundary=True)
+    return state, tuple(deepcopy(initial_facts))
+
+
+def _inventory(inventory, profile, capacity, *, chest=False):
+    if not isinstance(inventory,dict):
+        raise ValueError('Invalid inventory')
+    catalog = profile['inventory']['items']
+    if inventory.keys() - catalog.keys():
+        raise ValueError('Unknown inventory item')
+    slots = 0
+    for item,count in inventory.items():
+        integer(count, 'item quantity', 1)
+        if chest and not catalog[item]['store_in_team_chest']:
+            raise ValueError('Item cannot be stored in team chest')
+        limit = catalog[item]['stack_limit']
+        slots += (count + limit - 1) // limit
+    if slots > capacity:
+        raise ValueError('Inventory exceeds capacity')
+    return slots
+
+
+def _unique_instance(value, instances, next_id):
+    identifier(value, 'instance id')
+    if not ID_PATTERN.fullmatch(value) or int(value[1:],16) >= next_id or value in instances:
+        raise ValueError('Duplicate or unallocated instance ID')
+    instances.add(value)
+
+
+def _validate_player(player, profile, tick, instances, next_id):
+    _fields(player, ('player_id','team_id','life_index','stats','progression','cooldowns','life'), 'player')
+    identifier(player['player_id'], 'player_id'); identifier(player['team_id'], 'team_id')
+    integer(player['life_index'], 'life_index', 1)
+    _fields(player['stats'], ('kills','deaths','final_kills','final_deaths'), 'stats')
+    for value in player['stats'].values(): integer(value, 'statistic')
+    progress = player['progression']
+    _fields(progress, ('armor_tier','shears_unlocked','axe_tier','pickaxe_tier'), 'progression')
+    if type(progress['armor_tier']) is not int or progress['armor_tier'] not in (0,1,2) or progress['shears_unlocked'] is not True:
+        raise ValueError('Invalid L2 equipment progression')
+    for key in ('axe_tier','pickaxe_tier'):
+        if progress[key] is not None and (type(progress[key]) is not int or progress[key] not in (1,2)):
+            raise ValueError('Invalid L2 tool progression')
+    if not isinstance(player['cooldowns'],dict) or player['cooldowns'].keys() - {'attack','hurt'}:
+        raise ValueError('Invalid cooldowns')
+    for value in player['cooldowns'].values(): integer(value, 'cooldown')
+    life = player['life']
+    if not isinstance(life,dict) or life.get('kind') not in ('alive','respawning','eliminated'):
+        raise ValueError('Invalid life branch')
+    if life['kind'] == 'respawning':
+        _fields(life,('kind','died_at','respawn_at'),'respawning')
+        integer(life['died_at'],'died_at'); integer(life['respawn_at'],'respawn_at',1)
+        if life['died_at'] > tick or life['respawn_at'] <= life['died_at']:
+            raise ValueError('Invalid respawn interval')
+        return
+    if life['kind'] == 'eliminated':
+        _fields(life,('kind','eliminated_at','reason'),'eliminated')
+        integer(life['eliminated_at'],'eliminated_at')
+        if life['eliminated_at'] > tick or life['reason'] != 'final_death':
+            raise ValueError('Invalid elimination')
+        return
+    _fields(life,('kind','born_at','spatial','vitality','inventory','held_item','effects',
+                  'regeneration','movement','interaction','last_attacker'),'alive')
+    integer(life['born_at'],'born_at')
+    if life['born_at'] > tick: raise ValueError('Birth lies in future')
+    spatial = life['spatial']
+    _fields(spatial,('x','z','facing_x','facing_z','velocity_x','velocity_z','knockback_x','knockback_z'),'spatial')
+    for key,value in spatial.items(): _number(value,key)
+    if not math.isclose(math.hypot(spatial['facing_x'],spatial['facing_z']),1,rel_tol=1e-9,abs_tol=1e-9):
+        raise ValueError('Facing must be a unit vector')
+    if math.hypot(spatial['knockback_x'],spatial['knockback_z']) > profile['physics']['knockback_speed_cap'] + 1e-9:
+        raise ValueError('Knockback exceeds cap')
+    vitality = life['vitality']
+    _fields(vitality,('health','absorption'),'vitality')
+    _number(vitality['health'],'health',minimum=0,maximum=profile['combat']['max_hp'])
+    _number(vitality['absorption'],'absorption',minimum=0,maximum=profile['consumables']['golden_apple_absorption'])
+    if vitality['health'] <= 0: raise ValueError('Alive health must be positive')
+    inventory = life['inventory']
+    _inventory(inventory,profile,profile['inventory']['stack_capacity'])
+    if life['held_item'] is not None and life['held_item'] not in inventory:
+        raise ValueError('Held item missing from inventory')
+    if sum(inventory.get(sword,0) for sword in ('wooden_sword','iron_sword','diamond_sword')) != 1 or inventory.get('shears') != 1 or inventory.get('bow',0) > 1:
+        raise ValueError('Invalid owned equipment')
+    for kind in ('axe','pickaxe'):
+        owned = [tier for tier in (1,2) if inventory.get(f'{kind}_{tier}',0)]
+        expected = [] if progress[f'{kind}_tier'] is None else [progress[f'{kind}_tier']]
+        if owned != expected or any(inventory.get(f'{kind}_{tier}',0) != 1 for tier in owned):
+            raise ValueError('Tool item disagrees with progression')
+    if not isinstance(life['effects'],list): raise ValueError('Invalid effects')
+    kinds = set(); source_keys = set()
+    for effect in life['effects']:
+        _fields(effect,('effect_id','effect_type','source','level','expires_at','next_trigger_at'),'effect')
+        _unique_instance(effect['effect_id'],instances,next_id)
+        kind = effect['effect_type']
+        if kind not in ('spawn_protection','speed','invisibility','absorption','mining_fatigue'):
+            raise ValueError('Invalid L2 effect')
+        _fields(effect['source'],('kind','source_id'),'effect source')
+        identifier(effect['source']['kind'],'effect source kind'); identifier(effect['source']['source_id'],'effect source id')
+        source_key = (kind,effect['source']['kind'],effect['source']['source_id'])
+        if source_key in source_keys or kind == 'absorption' and kind in kinds:
+            raise ValueError('Duplicate L2 effect source')
+        source_keys.add(source_key); kinds.add(kind)
+        expected_level = 1 if kind in ('speed','mining_fatigue') else None
+        if type(effect['level']) is not type(expected_level) or effect['level'] != expected_level or effect['next_trigger_at'] is not None:
+            raise ValueError('Invalid L2 effect metadata')
+        integer(effect['expires_at'],'effect expiry',1)
+        if effect['expires_at'] <= tick: raise ValueError('Expired effect remains active')
+    if vitality['absorption'] > 0 and 'absorption' not in kinds:
+        raise ValueError('Absorption must have an active effect')
+    regen = life['regeneration']
+    _fields(regen,('next_trigger_at','schedule_id'),'regeneration')
+    integer(regen['next_trigger_at'],'next regeneration',1)
+    if regen['next_trigger_at'] <= tick: raise ValueError('Regeneration schedule has expired')
+    _unique_instance(regen['schedule_id'],instances,next_id)
+    for channel in ('movement','interaction'):
+        action = life[channel]
+        if action is None: continue
+        _fields(action,('action_id','kind','target','params','started_at','progress','phase'),'action')
+        _unique_instance(action['action_id'],instances,next_id)
+        identifier(action['kind'],'action kind'); identifier(action['phase'],'action phase')
+        integer(action['started_at'],'action start')
+        _number(action['progress'],'action progress',minimum=0)
+        if action['started_at'] > tick or not isinstance(action['params'],dict):
+            raise ValueError('Invalid action state')
+    if life['last_attacker'] is not None:
+        _fields(life['last_attacker'],('player_id','attacked_at'),'last attacker')
+        identifier(life['last_attacker']['player_id'],'attacker')
+        integer(life['last_attacker']['attacked_at'],'attacked_at')
+        if life['last_attacker']['attacked_at'] > tick: raise ValueError('Future attacker')
+
+
+def validate_l2_state(state, definitions, *, boundary=False):
+    """Validate L2 values and references before a boundary or transaction is published."""
+    _fields(state,('match_id','definition_ref','tick','players','teams','terrain','generators',
+                   'containers','entities','execution','execution_limits','result','preset_source'),'L2 world')
+    _json(state)
+    identifier(state['match_id'],'match_id'); integer(state['tick'],'tick')
+    if state['definition_ref'] != l2_definition_ref(definitions): raise ValueError('L2 definition reference mismatch')
+    limits = validate_limits(state['execution_limits'])
+    if state['preset_source'] is not None: identifier(state['preset_source'],'preset source')
+    if state['result'] is not None: raise ValueError('L2 result handling is not implemented')
+    if not all(isinstance(state[k],dict) for k in ('players','teams','terrain','generators','containers','entities','execution')):
+        raise ValueError('Invalid world collections')
+    profile, map_data, scenario = definitions.profile.data, definitions.map.data, definitions.scenario.data
+    entries = {row['player_id']:row['team_id'] for row in scenario['players']}
+    team_ids = {team['team_id'] for team in map_data['teams']}
+    if set(state['players']) != set(entries) or set(state['teams']) != team_ids or set(state['containers']) != team_ids:
+        raise ValueError('L2 roster or container mismatch')
+    execution = state['execution']
+    _fields(execution,('version','next_id','revision','cursor','pending_tasks','pending_intents','seen_messages',
+                       'cancelled','pending_requests','request_records','round','round_history','action_outcomes',
+                       'packet_errors','pending_deaths','diagnostics','rng_seed_hex','rng_states','log_cursor',
+                       'attributed_beds'),'execution')
+    if type(execution['version']) is not int or execution['version'] != 3: raise ValueError('Invalid L2 execution version')
+    next_id = integer(execution['next_id'],'next_id',1)
+    integer(execution['revision'],'revision'); integer(execution['log_cursor'],'log cursor')
+    cursor = execution['cursor']; _fields(cursor,('tick','phase'),'cursor')
+    integer(cursor['tick'],'cursor tick')
+    if type(cursor['phase']) is not int or cursor['phase'] not in PHASES or cursor['tick'] not in (state['tick'],state['tick']+1):
+        raise ValueError('Invalid phase cursor')
+    if boundary and cursor != {'tick':state['tick'],'phase':90}: raise ValueError('Not a completed boundary')
+    now = cursor['tick']; instances = set()
+    for pid, player in state['players'].items():
+        _validate_player(player,profile,now,instances,next_id)
+        if player['player_id'] != pid or player['team_id'] != entries[pid]: raise ValueError('Player roster mismatch')
+        attacker = player['life'].get('last_attacker')
+        if attacker is not None and attacker['player_id'] not in entries: raise ValueError('Unknown attacker')
+    allowed_upgrades = {'sharpened_swords':1,'reinforced_armor':2,'maniac_miner':2,'forge':2}
+    for team_id, raw in state['teams'].items():
+        team = TeamState.from_dict(raw)
+        if team.team_id != team_id or any(key.value not in allowed_upgrades or level > allowed_upgrades[key.value]
+                                           for key,level in team.upgrades.items()):
+            raise ValueError('Unsupported team upgrade')
+        if team.bed_state.destroyed_at is not None and team.bed_state.destroyed_at > now:
+            raise ValueError('Future bed destruction')
+        if len(team.trap_queue) > profile['traps']['capacity']:
+            raise ValueError('Trap queue exceeds capacity')
+        for trap in team.trap_queue:
+            _unique_instance(trap.trap_id,instances,next_id)
+            if trap.trap_type.value not in ('miner_fatigue','reveal') or entries.get(trap.purchased_by) != team_id or trap.purchased_at > now:
+                raise ValueError('Invalid trap')
+        box = state['containers'][team_id]
+        _fields(box,('team_id','inventory'),'team chest')
+        if box['team_id'] != team_id: raise ValueError('Team chest identity mismatch')
+        _inventory(box['inventory'],profile,profile['container']['team_chest_capacity'],chest=True)
+    original = {(x,-1,z) for island in map_data['terrain']['islands']
+                for x in range(island['bounds']['min_x'],island['bounds']['max_x'])
+                for z in range(island['bounds']['min_z'],island['bounds']['max_z'])}
+    present = set(); placed = []; walls = []
+    bounds = _rect(map_data['bounds'],'bounds')
+    for key,block in state['terrain'].items():
+        if not isinstance(key,str) or not re.fullmatch(r'-?(0|[1-9][0-9]*),-?(0|[1-9][0-9]*),-?(0|[1-9][0-9]*)',key):
+            raise ValueError('Invalid terrain coordinate')
+        x,y,z = map(int,key.split(','))
+        if key != _terrain_key(x,y,z) or y not in (-1,0) or not _inside((x,x+1,z,z+1),bounds):
+            raise ValueError('Terrain outside L2 map')
+        _fields(block,('instance_id','kind'),'block')
+        _unique_instance(block['instance_id'],instances,next_id)
+        if block['kind'] == 'original' and y == -1: present.add((x,y,z))
+        elif block['kind'] in ('wool','wood','end_stone'):
+            placed.append((x,y,z));
+            if y == 0: walls.append((x,x+1,z,z+1))
+        else: raise ValueError('Invalid terrain material')
+    if present != original: raise ValueError('Original island terrain must remain intact')
+    regions = [_rect(region['bounds'],region['id']) for region in map_data['protected_regions']]
+    beds = [(team['bed']['x'],team['bed']['x']+1,team['bed']['z'],team['bed']['z']+1)
+            for team in map_data['teams'] if state['teams'][team['team_id']]['bed_state']['status'] == 'present']
+    for x,y,z in placed:
+        box = (x,x+1,z,z+1)
+        if any(_overlap(box,region) for region in regions) or any(_overlap(box,bed) for bed in beds):
+            raise ValueError('Placed block intersects protected region or bed')
+        if y == 0 and _terrain_key(x,-1,z) not in state['terrain']:
+            raise ValueError('Wall has no supporting ground')
+    obstacles = walls + beds
+    ground = [(x,x+1,z,z+1) for x,y,z in original if y == -1]
+    ground.extend((x,x+1,z,z+1) for x,y,z in placed if y == -1)
+    for player in state['players'].values():
+        life = player['life']
+        if life['kind'] != 'alive': continue
+        spatial = life['spatial']
+        body = _center_box(spatial,profile['physics']['player_width'],profile['physics']['player_depth'])
+        if not _inside(body,bounds) or any(_overlap(body,obstacle) for obstacle in obstacles):
+            raise ValueError('Player body is outside map or intersects an obstacle')
+        if not any(_overlap(body,box) for box in ground): raise ValueError('Alive player has no ground support')
+    generator_defs = {g['generator_id']:g for g in map_data['generators']}
+    if set(state['generators']) != set(generator_defs): raise ValueError('Generator set mismatch')
+    for gid,gen in state['generators'].items():
+        _fields(gen,('generator_id','next_spawn_at','schedule_id'),'generator')
+        if gen['generator_id'] != gid: raise ValueError('Generator ID mismatch')
+        integer(gen['next_spawn_at'],'next spawn',1)
+        if gen['next_spawn_at'] <= now: raise ValueError('Generator schedule expired')
+        _unique_instance(gen['schedule_id'],instances,next_id)
+    ground_count = sum(e.get('kind') == 'ground_item' for e in state['entities'].values())
+    if ground_count > limits['ground_entities'] or len(state['entities']) - ground_count > limits['other_entities']:
+        raise ValueError('L2 entity budget exceeded')
+    tnt_cells = set()
+    for entity_id,entity in state['entities'].items():
+        if not isinstance(entity,dict) or entity.get('entity_id') != entity_id: raise ValueError('Invalid entity identity')
+        _unique_instance(entity_id,instances,next_id)
+        kind = entity.get('kind')
+        if kind in ('arrow','tnt'):
+            fields = ('entity_id','kind','created_at','source')
+            fields += ('expires_at','spatial') if kind == 'arrow' else ('detonate_at','cell')
+            _fields(entity,fields,'independent entity')
+            source = entity['source']
+            _fields(source,('player_id','life_index','team_id'),'entity source')
+            if entries.get(source['player_id']) != source['team_id']:
+                raise ValueError('Independent entity source mismatch')
+            integer(source['life_index'],'source life index',1)
+            if source['life_index'] > state['players'][source['player_id']]['life_index']:
+                raise ValueError('Entity source life is in the future')
+            integer(entity['created_at'],'created_at')
+            if entity['created_at'] > now: raise ValueError('Entity created in future')
+            if kind == 'arrow':
+                spatial = entity['spatial']
+                _fields(spatial,('x','z','velocity_x','velocity_z'),'arrow spatial')
+                for coordinate in spatial.values(): _number(coordinate,'arrow coordinate')
+                if not (bounds[0] <= spatial['x'] < bounds[1] and bounds[2] <= spatial['z'] < bounds[3]) or any(
+                    ob[0] < spatial['x'] < ob[1] and ob[2] < spatial['z'] < ob[3] for ob in obstacles):
+                    raise ValueError('Arrow is outside map or inside obstacle')
+                if not math.isclose(math.hypot(spatial['velocity_x'],spatial['velocity_z']),
+                                    profile['arrow']['speed_per_tick'],rel_tol=1e-9,abs_tol=1e-9):
+                    raise ValueError('Invalid arrow speed')
+                integer(entity['expires_at'],'arrow expiry',1)
+                if entity['expires_at'] != entity['created_at'] + profile['arrow']['expires_after_ticks'] or entity['expires_at'] <= now:
+                    raise ValueError('Invalid arrow lifetime')
+            else:
+                cell = entity['cell']; _fields(cell,('x','z'),'TNT cell')
+                if type(cell['x']) is not int or type(cell['z']) is not int:
+                    raise ValueError('Invalid TNT cell')
+                target = (cell['x'],cell['x']+1,cell['z'],cell['z']+1)
+                if not _inside(target,bounds) or not _supported(target,ground) or any(_overlap(target,ob) for ob in obstacles+regions):
+                    raise ValueError('Invalid TNT position')
+                key = (cell['x'],cell['z'])
+                if key in tnt_cells: raise ValueError('Duplicate TNT cell')
+                tnt_cells.add(key)
+                integer(entity['detonate_at'],'TNT detonation',1)
+                if entity['detonate_at'] != entity['created_at'] + profile['tnt']['fuse_ticks'] or entity['detonate_at'] <= now:
+                    raise ValueError('Invalid TNT fuse')
+            continue
+        if kind != 'ground_item': raise ValueError('Unknown entity type')
+        _fields(entity,('entity_id','kind','item_key','quantity','spatial','created_at','pickup_ready_at',
+                        'expires_at','source'),'ground entity')
+        if entity['item_key'] not in profile['container']['allowed_items']: raise ValueError('Invalid ground item')
+        integer(entity['quantity'],'ground quantity',1)
+        if entity['quantity'] > profile['ground_items']['entity_limit']: raise ValueError('Ground stack too large')
+        _fields(entity['spatial'],('x','y','z'),'ground spatial')
+        for coordinate in entity['spatial'].values(): _number(coordinate,'ground coordinate')
+        body = _center_box(entity['spatial'],profile['ground_items']['width'],profile['ground_items']['depth'])
+        if entity['spatial']['y'] != profile['ground_items']['center_y'] or not _inside(body,bounds) or any(_overlap(body,ob) for ob in obstacles):
+            raise ValueError('Invalid ground entity position')
+        if not any(_overlap(body,box) for box in ground): raise ValueError('Ground entity is unsupported')
+        for key in ('created_at','pickup_ready_at','expires_at'): integer(entity[key],key)
+        if entity['created_at'] > now or entity['pickup_ready_at'] < entity['created_at'] or entity['expires_at'] <= now:
+            raise ValueError('Invalid ground entity timing')
+        _fields(entity['source'],('kind','source_id'),'ground source')
+        if entity['source']['kind'] not in ('preset','generator','player_drop','death','recovery'):
+            raise ValueError('Invalid ground source')
+        identifier(entity['source']['source_id'],'ground source ID')
+        if entity['source']['kind'] == 'generator' and entity['source']['source_id'] not in generator_defs:
+            raise ValueError('Unknown generator source')
+        if entity['source']['kind'] in ('player_drop','death','recovery') and entity['source']['source_id'] not in entries:
+            raise ValueError('Unknown ground player source')
+    for key in ('pending_tasks','pending_intents','cancelled','pending_requests','pending_deaths','diagnostics'):
+        if not isinstance(execution[key],list): raise ValueError('Invalid execution collection')
+    for key in ('seen_messages','request_records','round_history','action_outcomes','packet_errors','attributed_beds'):
+        if not isinstance(execution[key],dict): raise ValueError('Invalid execution ledger')
+    if execution['round'] is not None or execution['pending_requests'] or execution['request_records'] or execution['round_history'] or execution['action_outcomes'] or execution['packet_errors'] or execution['pending_deaths']:
+        raise ValueError('L2 request/feedback persistence is not yet supported')
+    if len(execution['pending_tasks']) > limits['active_scheduled_tasks'] or len(execution['pending_intents']) > limits['pending_intents'] or len(execution['seen_messages']) > limits['seen_messages_and_requests']:
+        raise ValueError('L2 execution budget exceeded')
+    facts = 0; commit_ids = set()
+    for msg_id, encoded in execution['seen_messages'].items():
+        if not isinstance(encoded,str): raise ValueError('Invalid message fingerprint')
+        raw = json.loads(encoded)
+        if not isinstance(raw,dict) or _json(raw) != encoded or raw.get('id') != msg_id or not ID_PATTERN.fullmatch(msg_id) or int(msg_id[1:],16) >= next_id:
+            raise ValueError('Invalid message ledger')
+        if raw['category'] == 'task': ScheduledTask.from_dict(raw)
+        elif raw['category'] == 'intent': Intent.from_dict(raw)
+        elif raw['category'] == 'fact':
+            fact_from_dict(raw); facts += 1
+            if not ID_PATTERN.fullmatch(raw['commit_id']) or int(raw['commit_id'][1:],16) >= next_id:
+                raise ValueError('Invalid commit ID')
+            commit_ids.add(raw['commit_id'])
+        else: raise ValueError('Invalid message category')
+        if raw.get('caused_by') is not None and raw['caused_by']['id'] not in execution['seen_messages']:
+            raise ValueError('Unknown message cause')
+    if (execution['log_cursor'] != facts or instances & execution['seen_messages'].keys() or
+            commit_ids & (instances | execution['seen_messages'].keys())):
+        raise ValueError('Invalid fact count or ID collision')
+    tasks = [ScheduledTask.from_dict(value) for value in execution['pending_tasks']]
+    if [t.key for t in tasks] != sorted(t.key for t in tasks) or len({t.task_id for t in tasks}) != len(tasks):
+        raise ValueError('Invalid pending task order')
+    if len(set(execution['cancelled'])) != len(execution['cancelled']) or any(
+        value not in execution['seen_messages'] or json.loads(execution['seen_messages'][value])['category'] != 'task'
+        for value in execution['cancelled']): raise ValueError('Invalid cancelled task')
+    task_phases = {'generator_spawn':25,'global_bed_destruction':50,'game_end':90,
+                   'natural_regeneration':55,'expire_l2_effect':0,'expire_ground_item':0,
+                   'expire_arrow':0,'explode_tnt':45,'respawn':10}
+    for task in tasks:
+        if (task.execute_at,task.phase) <= (cursor['tick'],cursor['phase']) or execution['seen_messages'].get(task.task_id) != _json(task.to_dict()):
+            raise ValueError('Invalid task time or ledger')
+        if task.kind not in task_phases or task.phase != task_phases[task.kind]:
+            raise ValueError('Unsupported L2 task or phase')
+    def has_task(kind,due,payload):
+        return any(task.kind == kind and task.execute_at == due and task.payload == payload and task.task_id not in execution['cancelled'] for task in tasks)
+    for gid,gen in state['generators'].items():
+        if not has_task('generator_spawn',gen['next_spawn_at'],{'generator_id':gid,'schedule_id':gen['schedule_id']}):
+            raise ValueError('Generator missing schedule')
+    for pid,player in state['players'].items():
+        life = player['life']; index = player['life_index']
+        if life['kind'] == 'respawning':
+            if not has_task('respawn',life['respawn_at'],{'player_id':pid,'life_index':index,'respawn_at':life['respawn_at']}):
+                raise ValueError('Respawn missing schedule')
+        if life['kind'] != 'alive': continue
+        regen = life['regeneration']
+        if not has_task('natural_regeneration',regen['next_trigger_at'],{'player_id':pid,'life_index':index,'schedule_id':regen['schedule_id']}):
+            raise ValueError('Regeneration missing schedule')
+        for effect in life['effects']:
+            if not has_task('expire_l2_effect',effect['expires_at'],{'player_id':pid,'life_index':index,'effect_id':effect['effect_id']}):
+                raise ValueError('Effect missing expiry schedule')
+    for entity_id,entity in state['entities'].items():
+        kind = entity['kind']
+        task_kind,due = (('expire_ground_item',entity['expires_at']) if kind == 'ground_item' else
+                         ('expire_arrow',entity['expires_at']) if kind == 'arrow' else
+                         ('explode_tnt',entity['detonate_at']))
+        if not has_task(task_kind,due,{'entity_id':entity_id}):
+            raise ValueError('Entity missing matching schedule')
+    intents = [Intent.from_dict(value) for value in execution['pending_intents']]
+    if boundary and intents: raise ValueError('Complete L2 boundary cannot have pending intents')
+    if len({intent.intent_id for intent in intents}) != len(intents): raise ValueError('Duplicate intents')
+    for intent in intents:
+        if intent.created_at != cursor['tick'] or intent.target_phase <= cursor['phase'] or execution['seen_messages'].get(intent.intent_id) != _json(intent.to_dict()):
+            raise ValueError('Invalid pending intent')
+        if intent.kind != 'damage_candidate' or intent.target_phase != 60:
+            raise ValueError('Unsupported L2 intent')
+        validate_damage_candidate(intent.to_dict()['payload'],state)
+    if set(execution['attributed_beds']) != team_ids: raise ValueError('Invalid bed counters')
+    for count in execution['attributed_beds'].values(): integer(count,'bed counter')
+    if not isinstance(execution['rng_seed_hex'],str) or not re.fullmatch(r'[0-9a-f]{16}',execution['rng_seed_hex']) or set(execution['rng_states']) != set(RNG_STREAMS):
+        raise ValueError('Invalid L2 RNG streams')
+    for value in execution['rng_states'].values():
+        if not isinstance(value,list) or len(value) != 3 or not isinstance(value[1],list): raise ValueError('Invalid RNG state')
+        random.Random().setstate((value[0],tuple(value[1]),value[2]))
+
+
+def validate_damage_candidate(payload, state):
+    """Validate lineage without requiring the original attacker or entity to survive."""
+    _fields(payload,('source','target','mechanism','amount','knockback_x','knockback_z'),'damage candidate')
+    source,target = payload['source'],payload['target']
+    _fields(source,('player_id','life_index','team_id','entity_id'),'damage source')
+    _fields(target,('player_id','life_index'),'damage target')
+    players = state['players']
+    if source['player_id'] not in players or target['player_id'] not in players or players[source['player_id']]['team_id'] != source['team_id']:
+        raise ValueError('Unknown damage source or target')
+    for reference in (source,target):
+        integer(reference['life_index'],'damage life index',1)
+        if reference['life_index'] > players[reference['player_id']]['life_index']:
+            raise ValueError('Damage references a future life')
+    if payload['mechanism'] not in ('melee','arrow','tnt'):
+        raise ValueError('Invalid damage mechanism')
+    if source['entity_id'] is not None:
+        identifier(source['entity_id'],'damage source entity')
+        if not ID_PATTERN.fullmatch(source['entity_id']) or int(source['entity_id'][1:],16) >= state['execution']['next_id']:
+            raise ValueError('Unknown damage source entity')
+    if payload['mechanism'] == 'melee' and source['entity_id'] is not None or payload['mechanism'] != 'melee' and source['entity_id'] is None:
+        raise ValueError('Damage mechanism/source mismatch')
+    _number(payload['amount'],'damage',minimum=0)
+    _number(payload['knockback_x'],'knockback_x'); _number(payload['knockback_z'],'knockback_z')
+
+
+def live_damage_target(payload, state):
+    """A stale target life is not the player's later life, even if the ID is the same."""
+    validate_damage_candidate(payload,state)
+    target = state['players'][payload['target']['player_id']]
+    if target['life_index'] != payload['target']['life_index'] or target['life']['kind'] != 'alive':
+        return None
+    return target['player_id']
+
+
+class L2Boundary:
+    """Validated state and atomic commits; no tick or policy-facing API yet."""
+    def __init__(self,definitions,state,*,initial_facts=()):
+        validate_l2_state(state,definitions,boundary=True)
+        self.definitions = definitions
+        self._state = deepcopy(state)
+        self._initial_facts = tuple(deepcopy(initial_facts))
+
+    @classmethod
+    def create(cls,definitions,*,seed,limits,match_id=None,preset=None):
+        state,facts = create_l2_state(definitions,seed=seed,limits=limits,match_id=match_id,preset=preset)
+        return cls(definitions,state,initial_facts=facts)
+
+    @property
+    def state(self): return deepcopy(self._state)
+
+    @property
+    def initial_facts(self): return tuple(deepcopy(self._initial_facts))
+
+    def commit(self,plan):
+        candidate,facts = apply_plan(self._state,plan,budget=self._state['execution_limits'],
+                                     validate=lambda value:validate_l2_state(value,self.definitions,boundary=True))
+        self._state = candidate
+        return tuple(fact.to_dict() for fact in facts)
+
+    def snapshot(self):
+        return {'kind':'bedwars-l2-world-boundary','schema_version':1,'runtime':runtime_info(),
+                'boundary_revision':'l2-s1-1','definition_ref':l2_definition_ref(self.definitions),
+                'state':self.state}
+
+    @classmethod
+    def restore(cls,snapshot,definitions):
+        _fields(snapshot,('kind','schema_version','runtime','boundary_revision','definition_ref','state'),'L2 snapshot')
+        if (snapshot['kind'] != 'bedwars-l2-world-boundary' or type(snapshot['schema_version']) is not int or
+                snapshot['schema_version'] != 1 or snapshot['boundary_revision'] != 'l2-s1-1'):
+            raise ValueError('Unsupported L2 snapshot')
+        if snapshot['runtime'] != runtime_info() or snapshot['definition_ref'] != l2_definition_ref(definitions):
+            raise ValueError('L2 snapshot runtime or definitions mismatch')
+        return cls(definitions,deepcopy(snapshot['state']))
