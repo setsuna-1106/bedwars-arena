@@ -133,6 +133,8 @@ def complete_consumption(state, definitions, tick, player_id):
     _require_phase(state,tick,45)
     player=state['players'][player_id]
     if player['life']['kind']!='alive': return None
+    from .legality import _pending_void
+    if _pending_void(state,player): return None
     action=player['life']['interaction']
     if action is None or action['kind']!='consume': return None
     item=action['params'].get('item')

@@ -8,6 +8,7 @@ from copy import deepcopy
 
 from bedwars_arena.core.geometry import AABB, Vec2
 from bedwars_arena.core.l2_combat import resolve_melee_and_deaths
+from bedwars_arena.core.l2_bed import check_bed_action, complete_bed_break
 from bedwars_arena.core.l2_controls import process_controls
 from bedwars_arena.core.l2_generators import expire_ground, generator_attempt
 from bedwars_arena.core.l2_life import complete_consumption, effective_physics, expire_effect, natural_regeneration, respawn
@@ -76,6 +77,9 @@ def step(initial,definitions):
                     if (entity['kind']=='ground_item' and entity['pickup_ready_at']<=tick<entity['expires_at'] and
                             box.contains_closed(Vec2(entity['spatial']['x'],entity['spatial']['z']))):
                         raise ValueError('Fixture does not implement S2 pickup')
+        if phase==35:
+            for pid in state['players']:
+                commit(check_bed_action(state,definitions,tick,pid))
         if phase==40:
             for request in list(state['execution']['pending_requests']):
                 if request['tick']!=tick or request['phase']!=40: continue
@@ -86,6 +90,9 @@ def step(initial,definitions):
                 raise ValueError('Fixture does not implement S2 item transfers')
             for pid in state['players']:
                 commit(complete_consumption(state,definitions,tick,pid))
+        if phase==50:
+            for pid in state['players']:
+                commit(complete_bed_break(state,definitions,tick,pid))
         if phase==60: commit(resolve_melee_and_deaths(state,definitions,tick))
         while state['execution']['pending_tasks']:
             task=ScheduledTask.from_dict(state['execution']['pending_tasks'][0])

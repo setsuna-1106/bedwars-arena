@@ -7,6 +7,9 @@ from bedwars_arena.core.l2_life import (complete_consumption, effective_physics,
                                         natural_regeneration, reset_regeneration, respawn)
 from bedwars_arena.core.l2_state import L2Boundary, validate_l2_state
 from bedwars_arena.core.messages import ScheduledTask
+from bedwars_arena.core.geometry import Vec2
+from bedwars_arena.core.physics import move_player
+from bedwars_arena.core.terrain import Terrain
 from bedwars_arena.core.scheduler import _json
 from bedwars_arena.core.transactions import ChangeSet, apply_plan
 from bedwars_arena.core.world_state import _id
@@ -153,6 +156,20 @@ class L2LifePhaseTests(unittest.TestCase):
         self.assertAlmostEqual(physics['speed_blocks_per_tick'],0.24)
         self.assertEqual(physics['knockback_decay'],profile['physics']['knockback_decay'])
         self.assertEqual(profile['physics']['speed_blocks_per_tick'],0.2)
+        terrain=Terrain.from_world(state,self.defs.map.data)
+        origin=Vec2(0,49)
+        normal=move_player(position=origin,direction=Vec2(1,0),knockback=Vec2(0,0),
+                           terrain=terrain,physics=profile['physics'])
+        sped=move_player(position=origin,direction=Vec2(1,0),knockback=Vec2(0,0),
+                         terrain=terrain,physics=physics)
+        self.assertAlmostEqual(normal.position.x,0.2)
+        self.assertAlmostEqual(sped.position.x,0.24)
+        normal_kb=move_player(position=origin,direction=Vec2(0,0),knockback=Vec2(0.3,0),
+                              terrain=terrain,physics=profile['physics'])
+        sped_kb=move_player(position=origin,direction=Vec2(0,0),knockback=Vec2(0.3,0),
+                            terrain=terrain,physics=physics)
+        self.assertEqual(normal_kb.position,sped_kb.position)
+        self.assertEqual(normal_kb.knockback,sped_kb.knockback)
 
 
 if __name__=='__main__': unittest.main()

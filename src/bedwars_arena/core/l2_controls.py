@@ -1,6 +1,6 @@
 """S3 subset of phase-20 control requests, using L2's sealed ledger.
 
-Movement, building, chest, shooting and TNT still require their respective
+Movement, ordinary building, chest, shooting and TNT still require their respective
 later/predecessor processors. This subset explicitly fails such requests rather
 than treating accepted input as an applied action.
 """
@@ -48,13 +48,17 @@ def process_controls(state, definitions, tick):
                 if old is None: reason='NO_CHANGE'
                 else:
                     _outcome(execution,pid,old,tick,'CANCELLED'); life[channel]=None
-            elif kind in ('attack','consume'):
+            elif kind in ('attack','consume','break_bed'):
                 held=life['held_item']
                 if kind=='attack':
                     if held is not None and definitions.profile.data['inventory']['items'][held]['melee_damage'] is None:
                         reason='ITEM_NOT_HELD'
-                elif held!=payload['item'] or life['inventory'].get(payload['item'],0)<1:
-                    reason='ITEM_NOT_HELD'
+                elif kind=='consume':
+                    if held!=payload['item'] or life['inventory'].get(payload['item'],0)<1:
+                        reason='ITEM_NOT_HELD'
+                else:
+                    from .l2_bed import bed_error
+                    reason=bed_error(work,definitions,pid,payload['team_id']) or 'OK'
                 if reason=='OK':
                     old=life['interaction']
                     if old is not None and old['kind']==kind and old['params']==payload:
@@ -65,7 +69,7 @@ def process_controls(state, definitions, tick):
                         life['interaction']={'action_id':action_id,'kind':kind,'target':deepcopy(payload),
                                              'params':deepcopy(payload),'started_at':tick,
                                              'progress':0,'phase':'active'}
-                        if kind=='attack' and remove_effects(player,'spawn_protection'):
+                        if kind in ('attack','break_bed') and remove_effects(player,'spawn_protection'):
                             plan.emit(kind='protection_removed',tick=tick,phase=20,
                                       payload={'player_id':pid,'life_index':player['life_index']})
             else:

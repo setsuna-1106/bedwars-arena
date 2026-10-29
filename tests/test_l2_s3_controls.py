@@ -6,7 +6,8 @@ from bedwars_arena.core.l2_controls import process_controls
 from bedwars_arena.core.l2_definitions import load_l2_definitions
 from bedwars_arena.core.l2_life import complete_consumption
 from bedwars_arena.core.l2_state import L2Boundary, validate_l2_state
-from bedwars_arena.core.transactions import apply_plan
+from bedwars_arena.core.messages import Intent
+from bedwars_arena.core.transactions import ChangeSet, apply_plan
 from bedwars_arena.interfaces.l2_observations import L2ObservationFrame
 from bedwars_arena.interfaces.l2_public_refs import PublicReferenceState
 from test_l2_life import LIMITS, enter_phase
@@ -82,6 +83,23 @@ class L2S3ControlTests(unittest.TestCase):
         self.assertNotIn('action_id',feedback[0])
         world=L2Boundary(self.defs,state)
         self.assertEqual(L2Boundary.restore(world.snapshot(),self.defs).state,state)
+
+    def test_void_candidate_prevents_completing_consumption(self):
+        state=self.start({'red_1':[self.req('select','select_item',{'item':'golden_apple'}),
+                                   self.req('eat','consume',{'item':'golden_apple'})]})
+        state=self.commit(state,process_controls(state,self.defs,1))
+        state=enter_phase(state,33,30)
+        plan=ChangeSet.from_state(state)
+        plan.add_intents.append(Intent.create(intent_id=plan.allocate(),kind='void_death_candidate',
+            created_at=33,target_phase=60,payload={'player_id':'red_1','life_index':1,
+                                                  'position':{'x':10,'z':10}}))
+        state=self.commit(state,plan)
+        state['execution']['cursor']['phase']=45
+        self.assertIsNone(complete_consumption(state,self.defs,33,'red_1'))
+        self.assertEqual(state['players']['red_1']['life']['inventory']['golden_apple'],1)
+        state['execution']['cursor']['phase']=60
+        state=self.commit(state,resolve_melee_and_deaths(state,self.defs,33))
+        self.assertEqual(state['players']['red_1']['life']['kind'],'respawning')
 
 
 if __name__=='__main__': unittest.main()
