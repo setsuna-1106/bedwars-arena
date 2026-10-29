@@ -6,13 +6,13 @@ plan validator. This lets S3 timing be exercised before the full L2 runner exist
 """
 from copy import deepcopy
 
-from bedwars_arena.core.geometry import AABB, Vec2
 from bedwars_arena.core.l2_combat import resolve_melee_and_deaths
 from bedwars_arena.core.l2_bed import check_bed_action, complete_bed_break
 from bedwars_arena.core.l2_controls import process_controls
 from bedwars_arena.core.l2_generators import expire_ground, generator_attempt
 from bedwars_arena.core.l2_life import complete_consumption, expire_effect, natural_regeneration, respawn
 from bedwars_arena.core.l2_motion import process_motion
+from bedwars_arena.core.l2_items import pickup
 from bedwars_arena.core.l2_state import L2Boundary, validate_l2_state
 from bedwars_arena.core.l2_upgrades import buy_upgrade
 from bedwars_arena.core.messages import PHASES, ScheduledTask
@@ -51,15 +51,15 @@ def step(initial,definitions):
         if phase==20: commit(process_controls(state,definitions,tick))
         if phase==30: commit(process_motion(state,definitions,tick))
         if phase==32:
-            profile=definitions.profile.data; physics=profile['physics']; ground=profile['ground_items']
-            for player in state['players'].values():
-                if player['life']['kind']!='alive': continue
-                p=player['life']['spatial']; box=AABB.centered(Vec2(p['x'],p['z']),physics['player_width'],
-                    physics['player_depth']).expanded(ground['pickup_horizontal_expansion'],ground['pickup_horizontal_expansion'])
-                for entity in state['entities'].values():
-                    if (entity['kind']=='ground_item' and entity['pickup_ready_at']<=tick<entity['expires_at'] and
-                            box.contains_closed(Vec2(entity['spatial']['x'],entity['spatial']['z']))):
-                        raise ValueError('Fixture does not implement S2 pickup')
+            entity_ids=[item['entity_id'] for item in sorted(
+                (entity for entity in state['entities'].values() if entity['kind']=='ground_item'),
+                key=lambda entity:(entity['created_at'],entity['entity_id']))]
+            work+=len(entity_ids)*len(definitions.scenario.data['players'])
+            if work>state['execution_limits']['work_items_per_tick']:
+                raise ValueError('Fixture work budget exceeded')
+            for row in definitions.scenario.data['players']:
+                for entity_id in entity_ids:
+                    commit(pickup(state,definitions,tick,row['player_id'],entity_id))
         if phase==35:
             for pid in state['players']:
                 commit(check_bed_action(state,definitions,tick,pid))

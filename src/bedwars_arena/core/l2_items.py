@@ -3,6 +3,7 @@ from .geometry import AABB, Vec2
 from .messages import ScheduledTask
 from .terrain import Terrain
 from .time import integer
+from .transactions import ChangeSet
 
 
 def capacity_for(inventory, item, profile):
@@ -44,3 +45,35 @@ def create_ground(plan,state,definitions,*,tick,item,quantity,x,z,delay,source):
             created_at=tick,execute_at=expires,phase=0,source_order=0,payload={'entity_id':entity_id}))
         ids.append(entity_id)
     return ids
+
+
+def pickup(state,definitions,tick,player_id,entity_id):
+    """Attempt one ordinary ground transfer; the caller fixes traversal order."""
+    from .l2_life import _require_phase
+    from .legality import _pending_void
+    _require_phase(state,tick,32)
+    player=state['players'][player_id]; entity=state['entities'].get(entity_id)
+    if player['life']['kind']!='alive' or _pending_void(state,player) or entity is None or entity['kind']!='ground_item':
+        return None
+    if not entity['pickup_ready_at']<=tick<entity['expires_at']:
+        return None
+    profile=definitions.profile.data; physics=profile['physics']; ground=profile['ground_items']
+    position=player['life']['spatial']; item_pos=entity['spatial']
+    box=AABB.centered(Vec2(position['x'],position['z']),physics['player_width'],physics['player_depth']).expanded(
+        ground['pickup_horizontal_expansion'],ground['pickup_horizontal_expansion'])
+    if (not box.contains_closed(Vec2(item_pos['x'],item_pos['z'])) or
+            not -ground['pickup_vertical_expansion']<=item_pos['y']<=physics['player_height']+ground['pickup_vertical_expansion']):
+        return None
+    item=entity['item_key']; quantity=min(entity['quantity'],capacity_for(player['life']['inventory'],item,profile))
+    if quantity<=0: return None
+    from copy import deepcopy
+    plan=ChangeSet.from_state(state); updated=deepcopy(player); inventory=updated['life']['inventory']
+    inventory[item]=inventory.get(item,0)+quantity; plan.players[player_id]=updated
+    remaining=entity['quantity']-quantity
+    if remaining:
+        leftover=deepcopy(entity); leftover['quantity']=remaining; plan.entities[entity_id]=leftover
+    else:
+        plan.entities[entity_id]=None
+    plan.emit(kind='item_picked_up',tick=tick,phase=32,
+              payload={'player_id':player_id,'entity_id':entity_id,'item':item,'quantity':quantity})
+    return plan
