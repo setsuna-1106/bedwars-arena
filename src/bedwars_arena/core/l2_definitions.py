@@ -10,6 +10,7 @@ from pathlib import Path
 from .definitions import (Definition, _canonical, _center_box, _inside, _overlap,
                           _read_json, _rect, _supported, _unique, _validate_schema)
 from .profiles import L1DefinitionError
+from .time import identifier
 
 
 class L2DefinitionError(ValueError):
@@ -278,6 +279,12 @@ def _validate_scenario(profile, map_data, scenario):
         _require(scenario[kind] == {'id': data[f'{kind}_id'], 'version': data[f'{kind}_version']},
                  f'{kind} reference mismatch')
     players = scenario['players']
+    for player in players:
+        try:
+            identifier(player['player_id'], 'player id')
+            identifier(player['team_id'], 'team id')
+        except ValueError as error:
+            raise L2DefinitionError(str(error)) from error
     _unique([p['player_id'] for p in players], 'player id')
     expected = [(team['team_id'], seat) for team in map_data['teams'] for seat in (1, 2, 3)]
     _require([(p['team_id'], p['seat']) for p in players] == expected, 'invalid fixed player/seat order')
@@ -290,6 +297,11 @@ def validate_l2_definitions(profile, map_data, scenario, *, expected_hashes: Map
         for kind, value in values.items():
             schema = _read_json(files('bedwars_arena').joinpath(_DATA, 'schemas', f'{kind}-v1.schema.json'))
             _validate_schema(value, schema)
+            try:
+                identifier(value[f'{kind}_id'], f'{kind} id')
+                identifier(value[f'{kind}_version'], f'{kind} version')
+            except ValueError as error:
+                raise L2DefinitionError(str(error)) from error
         _validate_profile(profile)
         _validate_map(profile, map_data)
         _validate_scenario(profile, map_data, scenario)

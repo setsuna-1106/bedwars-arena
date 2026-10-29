@@ -119,8 +119,12 @@ def validate_envelope(packet, *, match_id, players, max_bytes):
     return None
 
 
-def validate_execution_requests(execution, state, profile):
+def validate_execution_requests(execution, state, profile, *, action_spec=None, budget=None):
     """Check the recoverable external ledger and pending input, not policy visibility."""
+    request_check = request_error if action_spec is None else action_spec.request_error
+    request_group = group if action_spec is None else action_spec.group
+    phases = PHASE if action_spec is None else action_spec.PHASE
+    budget = profile['budget'] if budget is None else budget
     players=state['players']
     records=execution['request_records']
     pending=execution['pending_requests']
@@ -175,7 +179,7 @@ def validate_execution_requests(execution, state, profile):
                 integer(raw['observed_tick'],'observed_tick');integer(raw['life_index'],'life_index',1)
             except (ValueError,TypeError,KeyError) as error:
                 raise ValueError('Invalid request fingerprint') from error
-    if len(execution['seen_messages']) + total > profile['budget']['seen_messages_and_requests']:
+    if len(execution['seen_messages']) + total > budget['seen_messages_and_requests']:
         raise ValueError('Message/request ledger budget exceeded')
     pending_keys=set()
     for item in pending:
@@ -186,14 +190,14 @@ def validate_execution_requests(execution, state, profile):
         if key in pending_keys or pid not in records or rid not in records[pid]:
             raise ValueError('Pending request identity invalid')
         pending_keys.add(key)
-        if records[pid][rid]['result']['status'] != 'accepted' or request_error({'request_id':rid,'kind':item['kind'],'payload':item['payload']}) is not None:
+        if records[pid][rid]['result']['status'] != 'accepted' or request_check({'request_id':rid,'kind':item['kind'],'payload':item['payload']}) is not None:
             raise ValueError('Pending request not accepted/valid')
         raw=json.loads(records[pid][rid]['fingerprint'])
         if (raw['request'] != {'request_id':rid,'kind':item['kind'],'payload':item['payload']}
                 or raw['life_index'] != item['life_index'] or raw['observed_tick']+1 != item['tick']
                 or raw['decision_round_id'] != item['decision_round_id']):
             raise ValueError('Pending request differs from accepted content')
-        if item['group'] != group({'kind':item['kind'],'payload':item['payload']}) or item['phase'] != PHASE[item['group']]:
+        if item['group'] != request_group({'kind':item['kind'],'payload':item['payload']}) or item['phase'] != phases[item['group']]:
             raise ValueError('Pending request phase/group mismatch')
         integer(item['tick'],'request tick',1);integer(item['life_index'],'life_index',1)
         cursor=execution['cursor']

@@ -80,6 +80,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             "team_state_available": True,
             "l1_definitions_available": True,
             "l2_definitions_available": True,
+            "l2_boundary_available": True,
+            "l2_local_observation_available": True,
             "l2_simulation_available": False,
             "simulation_available": True,
             "training_implemented": True,

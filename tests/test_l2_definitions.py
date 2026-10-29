@@ -66,6 +66,7 @@ class L2DefinitionTests(unittest.TestCase):
             lambda: self.profile['schedule'].update({'game_end_tick':12000}),
             lambda: self.scenario['players'][0].update({'team_id':'blue'}),
             lambda: self.scenario['players'][0].update({'player_id':'\ud800'}),
+            lambda: self.scenario['players'][0].update({'player_id':'x'*129}),
             lambda: self.scenario['map'].update({'version':'wrong'}),
             lambda: self.map['teams'][1]['bed'].update({'z':0}),
             lambda: self.map['teams'][0]['spawn'].update({'z':60}),
@@ -91,6 +92,10 @@ class L2DefinitionTests(unittest.TestCase):
             result = subprocess.run([sys.executable, '-m', 'bedwars_arena', 'validate-l2', '--json'],
                                     cwd=directory, capture_output=True, text=True, check=True)
             self.assertFalse(json.loads(result.stdout)['simulation_available'])
+            info = subprocess.run([sys.executable, '-m', 'bedwars_arena', 'info', '--json'],
+                                  cwd=directory, capture_output=True, text=True, check=True)
+            self.assertTrue(json.loads(info.stdout)['l2_local_observation_available'])
+            self.assertFalse(json.loads(info.stdout)['l2_simulation_available'])
             path = Path(directory) / 'bad.json'
             path.write_text('{"schema_version":1,"schema_version":1}', encoding='utf-8')
             result = subprocess.run([sys.executable, '-m', 'bedwars_arena', 'validate-l2', '--profile', str(path)],

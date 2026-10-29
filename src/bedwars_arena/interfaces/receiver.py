@@ -6,10 +6,14 @@ from .actions import ORDER, PHASE, fingerprint, group, packet_error, request_err
 from bedwars_arena.core.time import identifier
 
 
-def receive(state,definitions,packet):
+def receive(state,definitions,packet,*,action_spec=None,max_bytes=None):
     profile=definitions.profile.data
+    check_request=request_error if action_spec is None else action_spec.request_error
+    request_group=group if action_spec is None else action_spec.group
+    phases=PHASE if action_spec is None else action_spec.PHASE
+    order=ORDER if action_spec is None else action_spec.ORDER
     issue=validate_envelope(packet,match_id=state['match_id'],players=state['players'],
-                            max_bytes=profile['budget']['input_bytes_per_player_per_round'])
+                            max_bytes=profile['budget']['input_bytes_per_player_per_round'] if max_bytes is None else max_bytes)
     if issue:
         return state, {'request_results':[], 'packet_errors':[packet_error(issue)]}
     candidate=state.copy()
@@ -69,13 +73,13 @@ def receive(state,definitions,packet):
             reply.append(deepcopy(entry))
             continue
         sig,request=items[0]
-        reason=request_error(request)
+        reason=check_request(request)
         if reason:
             entry=result(rid,round_id,'rejected',reason)
             ledger[rid]={'fingerprint':sig,'result':entry}
             reply.append(deepcopy(entry))
         else:
-            staged.append((rid,sig,request,group(request)))
+            staged.append((rid,sig,request,request_group(request)))
     counts=Counter(item[3] for item in staged)
     for rid,sig,request,request_group in staged:
         if counts[request_group]>1:
@@ -85,7 +89,7 @@ def receive(state,definitions,packet):
             entry=result(rid,round_id,'accepted','OK')
             execution['pending_requests'].append({'player_id':pid,'request_id':rid,
                 'kind':request['kind'],'payload':deepcopy(request['payload']),'group':request_group,
-                'phase':PHASE[request_group],'tick':packet['observed_tick']+1,
+                'phase':phases[request_group],'tick':packet['observed_tick']+1,
                 'life_index':packet['life_index'],'decision_round_id':round_id})
         ledger[rid]={'fingerprint':sig,'result':entry}
         reply.append(deepcopy(entry))
@@ -96,7 +100,7 @@ def receive(state,definitions,packet):
     if errors:
         execution['packet_errors'].setdefault(pid,[]).extend(deepcopy(errors))
     roster_order={p['player_id']:i for i,p in enumerate(definitions.scenario.data['players'])}
-    execution['pending_requests'].sort(key=lambda item:(item['tick'],item['phase'],ORDER[item['group']],
+    execution['pending_requests'].sort(key=lambda item:(item['tick'],item['phase'],order[item['group']],
                                                        roster_order[item['player_id']],item['request_id']))
     if candidate == state:
         candidate = state

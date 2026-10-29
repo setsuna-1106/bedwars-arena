@@ -349,6 +349,14 @@ def _validate_player(player, profile, tick, instances, next_id):
         _number(action['progress'],'action progress',minimum=0)
         if action['started_at'] > tick or not isinstance(action['params'],dict):
             raise ValueError('Invalid action state')
+        if channel == 'movement':
+            if action['kind'] != 'move' or action['target'] is not None or set(action['params']) != {'x','z'}:
+                raise ValueError('Invalid L2 movement action')
+            for value in action['params'].values(): _number(value,'movement direction')
+        elif action['kind'] not in ('attack','break_block','break_bed','place_block','chest_transfer',
+                                     'consume','shoot','place_tnt') or not (
+                                         action['target'] is None or isinstance(action['target'],dict)):
+            raise ValueError('Invalid L2 interaction action')
     if life['last_attacker'] is not None:
         _fields(life['last_attacker'],('player_id','attacked_at'),'last attacker')
         identifier(life['last_attacker']['player_id'],'attacker')
@@ -532,8 +540,23 @@ def validate_l2_state(state, definitions, *, boundary=False):
         if not isinstance(execution[key],list): raise ValueError('Invalid execution collection')
     for key in ('seen_messages','request_records','round_history','action_outcomes','packet_errors','attributed_beds'):
         if not isinstance(execution[key],dict): raise ValueError('Invalid execution ledger')
-    if execution['round'] is not None or execution['pending_requests'] or execution['request_records'] or execution['round_history'] or execution['action_outcomes'] or execution['packet_errors'] or execution['pending_deaths']:
-        raise ValueError('L2 request/feedback persistence is not yet supported')
+    if execution['pending_deaths']:
+        raise ValueError('L2 death processing is not yet supported')
+    from bedwars_arena.interfaces import l2_actions
+    from bedwars_arena.interfaces.actions import validate_execution_requests
+    validate_execution_requests(execution,state,profile,action_spec=l2_actions,budget=limits)
+    current = execution['round']
+    if current is not None and current['sealed'] and current['observed_tick'] == state['tick']:
+        required = {pid for pid,p in state['players'].items() if p['life']['kind'] == 'alive'}
+        if not required.issubset(current['submitted']):
+            raise ValueError('Sealed round is missing required players')
+    roster_order = {row['player_id']:index for index,row in enumerate(scenario['players'])}
+    pending_order = [(item['tick'],item['phase'],l2_actions.ORDER[item['group']],
+                      roster_order[item['player_id']],item['request_id']) for item in execution['pending_requests']]
+    if pending_order != sorted(pending_order): raise ValueError('L2 pending request order mismatch')
+    for pid in entries:
+        if len(execution['packet_errors'].get(pid,[])) + len(execution['action_outcomes'].get(pid,[])) > limits['pending_feedback_per_player']:
+            raise ValueError('L2 feedback budget exceeded')
     if len(execution['pending_tasks']) > limits['active_scheduled_tasks'] or len(execution['pending_intents']) > limits['pending_intents'] or len(execution['seen_messages']) > limits['seen_messages_and_requests']:
         raise ValueError('L2 execution budget exceeded')
     facts = 0; commit_ids = set()
@@ -604,11 +627,15 @@ def validate_l2_state(state, definitions, *, boundary=False):
         validate_damage_candidate(intent.to_dict()['payload'],state)
     if set(execution['attributed_beds']) != team_ids: raise ValueError('Invalid bed counters')
     for count in execution['attributed_beds'].values(): integer(count,'bed counter')
-    if not isinstance(execution['rng_seed_hex'],str) or not re.fullmatch(r'[0-9a-f]{16}',execution['rng_seed_hex']) or set(execution['rng_states']) != set(RNG_STREAMS):
+    if (not isinstance(execution['rng_seed_hex'],str) or not re.fullmatch(r'[0-9a-f]{16}',execution['rng_seed_hex']) or
+            not isinstance(execution['rng_states'],dict) or set(execution['rng_states']) != set(RNG_STREAMS)):
         raise ValueError('Invalid L2 RNG streams')
     for value in execution['rng_states'].values():
         if not isinstance(value,list) or len(value) != 3 or not isinstance(value[1],list): raise ValueError('Invalid RNG state')
-        random.Random().setstate((value[0],tuple(value[1]),value[2]))
+        try:
+            random.Random().setstate((value[0],tuple(value[1]),value[2]))
+        except (TypeError,ValueError) as error:
+            raise ValueError('Invalid RNG state') from error
 
 
 def validate_damage_candidate(payload, state):
@@ -646,7 +673,7 @@ def live_damage_target(payload, state):
 
 
 class L2Boundary:
-    """Validated state and atomic commits; no tick or policy-facing API yet."""
+    """Validated state, request intake and atomic commits; no tick processor."""
     def __init__(self,definitions,state,*,initial_facts=()):
         validate_l2_state(state,definitions,boundary=True)
         self.definitions = definitions
@@ -663,6 +690,51 @@ class L2Boundary:
 
     @property
     def initial_facts(self): return tuple(deepcopy(self._initial_facts))
+
+    def _publish_input(self,candidate):
+        candidate['execution']['revision'] += 1
+        validate_l2_state(candidate,self.definitions,boundary=True)
+        self._state = candidate
+
+    def open_round(self,round_id):
+        identifier(round_id,'decision round id')
+        execution = self._state['execution']; current = execution['round']
+        if current is not None and current['observed_tick'] == self._state['tick']:
+            raise ValueError('A round already exists at this boundary')
+        if round_id in execution['round_history'] or execution['pending_requests']:
+            raise ValueError('Round ID already used or earlier input remains pending')
+        candidate = deepcopy(self._state)
+        candidate['execution']['round'] = {'id':round_id,'observed_tick':candidate['tick'],
+                                           'sealed':False,'submitted':[]}
+        candidate['execution']['round_history'][round_id] = candidate['tick']
+        self._publish_input(candidate)
+
+    def receive_actions_batch(self,packets):
+        from bedwars_arena.interfaces import l2_actions
+        from bedwars_arena.interfaces.l2_feedback import public_receipt
+        from bedwars_arena.interfaces.receiver import receive
+        if not isinstance(packets,list): raise ValueError('Packets must be an array')
+        candidate = self._state; replies = []
+        for packet in packets:
+            candidate,reply = receive(candidate,self.definitions,packet,action_spec=l2_actions,
+                                      max_bytes=self._state['execution_limits']['input_bytes_per_player_per_round'])
+            replies.append(public_receipt(reply))
+        if candidate is not self._state:
+            self._publish_input(candidate)
+        return replies
+
+    def receive_actions(self,packet):
+        return self.receive_actions_batch([packet])[0]
+
+    def seal_round(self):
+        current = self._state['execution']['round']
+        if current is None or current['observed_tick'] != self._state['tick'] or current['sealed']:
+            raise ValueError('No open round at this boundary')
+        required = {pid for pid,p in self._state['players'].items() if p['life']['kind'] == 'alive'}
+        if not required.issubset(current['submitted']): raise ValueError('Required player packets are missing')
+        candidate = deepcopy(self._state)
+        candidate['execution']['round']['sealed'] = True
+        self._publish_input(candidate)
 
     def commit(self,plan):
         candidate,facts = apply_plan(self._state,plan,budget=self._state['execution_limits'],

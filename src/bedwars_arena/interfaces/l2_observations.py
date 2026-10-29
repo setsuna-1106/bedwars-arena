@@ -1,0 +1,212 @@
+"""L2 player projections and complete match-boundary reference persistence."""
+from copy import deepcopy
+import math
+
+from bedwars_arena.core.l2_state import L2Boundary, validate_l2_state
+from bedwars_arena.core.time import identifier, integer
+from .l2_feedback import public_reason, public_result
+from .l2_public_refs import PublicReferenceState
+from .l2_visibility import L2Visibility
+
+
+def _team_member(player):
+    life = player['life']
+    result = {'player_id':player['player_id'],'team_id':player['team_id'],
+              'life_index':player['life_index'],'life':life['kind']}
+    if life['kind'] == 'alive':
+        spatial = life['spatial']
+        result.update(position={'x':spatial['x'],'z':spatial['z']},
+                      facing={'x':spatial['facing_x'],'z':spatial['facing_z']},
+                      health=life['vitality']['health'],absorption=life['vitality']['absorption'],
+                      armor_tier=player['progression']['armor_tier'],held_item=life['held_item'],
+                      inventory=deepcopy(life['inventory']),
+                      effects=[{'kind':effect['effect_type'],'level':effect['level'],
+                                'expires_at':effect['expires_at']} for effect in life['effects']])
+    elif life['kind'] == 'respawning':
+        result['respawn_at'] = life['respawn_at']
+    else:
+        result['eliminated_at'] = life['eliminated_at']
+    return result
+
+
+def _visible_enemy(player):
+    life=player['life']; spatial=life['spatial']
+    return {'player_id':player['player_id'],'team_id':player['team_id'],
+            'position':{'x':spatial['x'],'z':spatial['z']},
+            'facing':{'x':spatial['facing_x'],'z':spatial['facing_z']},
+            'health':life['vitality']['health'],'armor_tier':player['progression']['armor_tier'],
+            'held_item':life['held_item']}
+
+
+def _feedback(state,player_id,round_id):
+    execution=state['execution']
+    results=[]
+    for _,entry in sorted(execution['request_records'].get(player_id,{}).items()):
+        value=entry['result']
+        if value['decision_round_id'] == round_id or value['processed_tick'] is None:
+            continue
+        results.append(public_result(value))
+    errors=[{'reason':public_reason(error['reason']),'decision_round_id':error.get('decision_round_id')}
+            for error in execution['packet_errors'].get(player_id,[])
+            if isinstance(error,dict) and error.get('decision_round_id') != round_id and isinstance(error.get('reason'),str)]
+    # No L2 action-outcome handler exists yet; raw internal events must not be copied.
+    return {'request_results':results,'packet_errors':errors,'action_outcomes':[]}
+
+
+class L2ObservationFrame:
+    """One immutable common boundary projected separately for each player."""
+    def __init__(self,definitions,state,references,round_id):
+        validate_l2_state(state,definitions,boundary=True)
+        identifier(round_id,'decision round id')
+        self._state=deepcopy(state); self._definitions=definitions; self._round_id=round_id
+        self._visibility=L2Visibility(self._state,definitions)
+        self._references=references.update(self._visibility)
+        self._visible_ids={team['team_id']:set(self._visibility.dynamic_instances(team['team_id']))
+                           for team in definitions.map.data['teams']}
+
+    @property
+    def references(self):
+        return PublicReferenceState(self._definitions,self._state,self._references.data)
+
+    def resolve_target(self,team_id,reference):
+        return self._references.resolve(team_id,reference,self._visible_ids.get(team_id,set()))
+
+    def observe(self,player_id):
+        state=self._state; definitions=self._definitions
+        if player_id not in state['players']: raise ValueError('Unknown player')
+        me=state['players'][player_id]; team_id=me['team_id']
+        visibility=self._visibility; profile=definitions.profile.data; map_data=definitions.map.data
+        cells=[]
+        beds={(team['bed']['x'],team['bed']['z']):team['team_id'] for team in map_data['teams']
+              if state['teams'][team['team_id']]['bed_state']['status']=='present'}
+        for x,z in visibility.cells(team_id):
+            cell={'x':x,'z':z,'ground':None,'wall':None,'bed':beds.get((x,z))}
+            for label,y in (('ground',-1),('wall',0)):
+                block=state['terrain'].get(f'{x},{y},{z}')
+                if block is not None:
+                    cell[label]={'material':block['kind']}
+                    if block['kind'] != 'original':
+                        cell[label]['reference']=self._references.reference(team_id,block['instance_id'])
+            cells.append(cell)
+        objects=[]
+        for point,entity in visibility.objects(team_id):
+            value={'reference':self._references.reference(team_id,entity['entity_id']),
+                   'kind':entity['kind'],'position':{'x':point[0],'z':point[1]}}
+            if entity['kind']=='ground_item':
+                value.update(item=entity['item_key'],quantity=entity['quantity'])
+            elif entity['kind']=='arrow':
+                value['velocity']={'x':entity['spatial']['velocity_x'],'z':entity['spatial']['velocity_z']}
+            objects.append(value)
+        objects.sort(key=lambda value:value['reference'])
+        own=[]; enemies=[]
+        for row in definitions.scenario.data['players']:
+            player=state['players'][row['player_id']]; life=player['life']
+            if player['team_id']==team_id:
+                own.append(_team_member(player)); continue
+            if life['kind'] != 'alive' or any(effect['effect_type']=='invisibility' for effect in life['effects']):
+                continue
+            spatial=life['spatial']
+            if visibility.visible(team_id,(spatial['x'],spatial['z'])):
+                enemies.append(_visible_enemy(player))
+        teams=[]
+        for team in map_data['teams']:
+            tid=team['team_id']; members=[p for p in state['players'].values() if p['team_id']==tid]
+            available=sum(p['life']['kind'] != 'eliminated' for p in members)
+            teams.append({'team_id':tid,'bed_status':state['teams'][tid]['bed_state']['status'],
+                          'eliminated':available==0,'remaining_players':available})
+        team_state=state['teams'][team_id]
+        own_team={'upgrades':deepcopy(team_state['upgrades']),
+                  'traps':[trap['trap_type'] for trap in team_state['trap_queue']]}
+        chests=[]
+        if me['life']['kind']=='alive':
+            spatial=me['life']['spatial']
+            for team in map_data['teams']:
+                owner=team['team_id']; target=team['chest']
+                owner_active=any(p['team_id']==owner and p['life']['kind']!='eliminated' for p in state['players'].values())
+                if owner != team_id and owner_active: continue
+                if math.hypot(spatial['x']-target['x'],spatial['z']-target['z']) > profile['container']['range_blocks']:
+                    continue
+                from bedwars_arena.core.geometry import Vec2
+                if not visibility.terrain.line_of_sight(Vec2(spatial['x'],spatial['z']),Vec2(target['x'],target['z'])):
+                    continue
+                chests.append({'team_id':owner,'inventory':deepcopy(state['containers'][owner]['inventory'])})
+        return {'protocol_version':1,'match_id':state['match_id'],'decision_round_id':self._round_id,
+                'observed_tick':state['tick'],'self_player_id':player_id,'team_id':team_id,
+                'definitions':deepcopy(state['definition_ref']),'static_map':deepcopy(map_data),
+                'rules':deepcopy(profile),'teams':teams,'own_team':own_team,'teammates':own,
+                'visible_enemies':enemies,'visible_cells':cells,'visible_objects':objects,
+                'accessible_chests':chests,'feedback':_feedback(state,player_id,self._round_id)}
+
+
+class L2MatchBoundary:
+    """World plus per-team references and episode configuration, without tick execution."""
+    def __init__(self,world,*,episode_limit_ticks,decision_interval=1,references=None,start_tick=None):
+        if not isinstance(world,L2Boundary): raise ValueError('Expected L2 boundary')
+        self._world=world
+        state=world.state
+        self._start_tick=state['tick'] if start_tick is None else integer(start_tick,'start tick')
+        self._limit=integer(episode_limit_ticks,'episode limit',1)
+        self._interval=integer(decision_interval,'decision interval',1)
+        if self._start_tick > state['tick'] or state['tick']-self._start_tick > self._limit:
+            raise ValueError('Invalid episode progress')
+        self._references=PublicReferenceState(world.definitions,state,references)
+        self._frame=None
+        current=state['execution']['round']
+        if current is not None:
+            if not current['sealed']: raise ValueError('Cannot restore an unsealed match boundary')
+            frame=L2ObservationFrame(world.definitions,state,self._references,current['id'])
+            if frame.references.data != self._references.data:
+                raise ValueError('Snapshot is missing visible reference assignments')
+            if state['tick'] == self._start_tick:
+                for team,entry in self._references.data['teams'].items():
+                    if set(entry['instances']) != frame._visible_ids[team]:
+                        raise ValueError('Initial boundary has non-visible reference assignments')
+            self._frame=frame
+        elif state['tick'] == self._start_tick and any(
+                entry['instances'] for entry in self._references.data['teams'].values()):
+            raise ValueError('Initial boundary cannot contain references before observation')
+
+    @property
+    def state(self): return self._world.state
+
+    def open_round(self,round_id):
+        # Allocate every team's visible references before changing the world. Failure is atomic.
+        frame=L2ObservationFrame(self._world.definitions,self._world.state,self._references,round_id)
+        self._world.open_round(round_id)
+        self._references=frame.references
+        self._frame=frame
+
+    def observe(self,player_id):
+        if self._frame is None: raise ValueError('Open a decision round first')
+        return self._frame.observe(player_id)
+
+    def resolve_target(self,player_id,reference):
+        if self._frame is None: raise ValueError('Open a decision round first')
+        state=self._world.state
+        if player_id not in state['players']: raise ValueError('Unknown player')
+        return self._frame.resolve_target(state['players'][player_id]['team_id'],reference)
+
+    def receive_actions_batch(self,packets): return self._world.receive_actions_batch(packets)
+    def receive_actions(self,packet): return self._world.receive_actions(packet)
+    def seal_round(self): self._world.seal_round()
+
+    def snapshot(self):
+        current=self._world.state['execution']['round']
+        if current is not None and not current['sealed']:
+            raise ValueError('Cannot snapshot an unsealed match boundary')
+        return {'kind':'bedwars-l2-match-boundary','schema_version':1,'world':self._world.snapshot(),
+                'public_references':self._references.data,
+                'episode':{'start_tick':self._start_tick,'limit_ticks':self._limit,'decision_interval':self._interval}}
+
+    @classmethod
+    def restore(cls,snapshot,definitions):
+        if not isinstance(snapshot,dict) or set(snapshot) != {'kind','schema_version','world','public_references','episode'}:
+            raise ValueError('Invalid L2 match snapshot')
+        if snapshot['kind'] != 'bedwars-l2-match-boundary' or type(snapshot['schema_version']) is not int or snapshot['schema_version'] != 1:
+            raise ValueError('Unsupported L2 match snapshot')
+        episode=snapshot['episode']
+        if not isinstance(episode,dict) or set(episode) != {'start_tick','limit_ticks','decision_interval'}:
+            raise ValueError('Invalid L2 episode configuration')
+        world=L2Boundary.restore(snapshot['world'],definitions)
+        return cls(world,episode_limit_ticks=episode['limit_ticks'],decision_interval=episode['decision_interval'],
+                   start_tick=episode['start_tick'],references=snapshot['public_references'])

@@ -43,7 +43,8 @@ class L2BoundaryTests(unittest.TestCase):
                             'containers':{'red':{'iron':10,'wool':3}},
                             'players':{'red_1':{'health':12,'absorption':3,
                                 'effects':[{'kind':'absorption','duration_ticks':500},
-                                           {'kind':'invisibility','duration_ticks':50}]}},
+                                           {'kind':'invisibility','duration_ticks':50},
+                                           {'kind':'speed','duration_ticks':600}]}},
                             'ground_items':[{'item_key':'iron','quantity':65,'x':0,'z':0}],
                             'entities':[{'kind':'arrow','player_id':'red_1','x':0,'z':10,
                                          'direction_x':1,'direction_z':0},
@@ -54,6 +55,9 @@ class L2BoundaryTests(unittest.TestCase):
         self.assertEqual(sorted(entity['kind'] for entity in state['entities'].values()),
                          ['arrow','ground_item','ground_item','tnt'])
         self.assertEqual(len(world.initial_facts),16)
+        speed=next(effect for effect in state['players']['red_1']['life']['effects']
+                   if effect['effect_type']=='speed')
+        self.assertEqual(speed['level'],1)
         self.assertEqual(L2Boundary.restore(world.snapshot(),self.definitions).state,state)
         tampered = world.snapshot()
         arrow = next(e for e in tampered['state']['entities'].values() if e['kind']=='arrow')
@@ -96,6 +100,9 @@ class L2BoundaryTests(unittest.TestCase):
             L2Boundary.restore(snap,self.definitions)
         snap = world.snapshot(); snap['state']['execution']['pending_tasks'].clear()
         with self.assertRaisesRegex(ValueError,'missing schedule'):
+            L2Boundary.restore(snap,self.definitions)
+        snap = world.snapshot(); snap['state']['execution']['rng_states'] = None
+        with self.assertRaisesRegex(ValueError,'RNG streams'):
             L2Boundary.restore(snap,self.definitions)
 
     def test_low_capacity_fails_without_publishing(self):
