@@ -1,0 +1,594 @@
+{
+  "schema_version": 1,
+  "profile_id": "l2-3v3v3v3-experiment-v0.1",
+  "profile_version": "0.1",
+  "game": {
+    "teams": 4,
+    "players_per_team": 3,
+    "ticks_per_second": 20,
+    "decision_interval_ticks": 1,
+    "coordinate_unit": "block",
+    "horizontal_axes": "x_z",
+    "feet_y": 0,
+    "player_order": "scenario_order",
+    "base_resource_sharing": false,
+    "natural_regeneration": true
+  },
+  "physics": {
+    "player_width": 0.6,
+    "player_depth": 0.6,
+    "player_height": 1.8,
+    "speed_blocks_per_second": 4,
+    "speed_blocks_per_tick": 0.2,
+    "control_alpha": 0.2,
+    "control_beta": 0.5,
+    "knockback_decay": 0.75,
+    "knockback_speed_cap": 0.6,
+    "knockback_stop_below": 0.005,
+    "contact_distance_tolerance": 1e-08,
+    "contact_time_tolerance": 1e-08,
+    "velocity_zero_tolerance": 1e-06,
+    "collision_iterations_per_tick": 8,
+    "boundary_rule": "body_blocked_touch_allowed",
+    "void_rule": "first_loss_of_positive_area_support"
+  },
+  "building": {
+    "bridge_y": -1,
+    "wall_y": 0,
+    "range_blocks": 3,
+    "facing_half_angle_degrees": 60,
+    "placement_duration_ticks": 4,
+    "bed_break_duration_ticks": 40,
+    "work_units_per_tick": 20,
+    "mining_upgrade_work_rates": [
+      20,
+      25,
+      30
+    ],
+    "fatigue_work_rates": [
+      8,
+      10,
+      12
+    ],
+    "recovery_quantity": 1,
+    "original_islands_breakable": false,
+    "break_base_ticks": {
+      "wool": {
+        "other": 80,
+        "shears": 20
+      },
+      "wood": {
+        "other": 160,
+        "axe_1": 60,
+        "axe_2": 30
+      },
+      "end_stone": {
+        "other": 240,
+        "pickaxe_1": 100,
+        "pickaxe_2": 50
+      }
+    }
+  },
+  "generators": {
+    "base_iron": {
+      "resource": "iron",
+      "first_spawn_ticks": 20,
+      "period_ticks": 20,
+      "quantity": 1,
+      "capacity": 64
+    },
+    "base_gold": {
+      "resource": "gold",
+      "first_spawn_ticks": 100,
+      "period_ticks": 100,
+      "quantity": 1,
+      "capacity": 32
+    },
+    "diamond": {
+      "resource": "diamond",
+      "first_spawn_ticks": 400,
+      "period_ticks": 400,
+      "quantity": 1,
+      "capacity": 6
+    },
+    "emerald": {
+      "resource": "emerald",
+      "first_spawn_ticks": 600,
+      "period_ticks": 600,
+      "quantity": 1,
+      "capacity": 4
+    },
+    "accumulation_half_width": 1.5,
+    "accumulation_min_y": 0,
+    "accumulation_max_y": 1,
+    "full_behavior": "continue_schedule_without_backlog"
+  },
+  "ground_items": {
+    "width": 0.25,
+    "depth": 0.25,
+    "height": 0.25,
+    "center_y": 0.125,
+    "pickup_horizontal_expansion": 0.75,
+    "pickup_vertical_expansion": 0.5,
+    "generator_pickup_delay_ticks": 0,
+    "drop_pickup_delay_ticks": 20,
+    "death_pickup_delay_ticks": 0,
+    "recovery_pickup_delay_ticks": 0,
+    "lifetime_ticks": 2400,
+    "entity_limit": 64,
+    "movement": "stationary_remove_when_unsupported",
+    "pickup_order": "player_then_created_at_entity_id"
+  },
+  "inventory": {
+    "stack_capacity": 24,
+    "initial_items": {
+      "wooden_sword": 1,
+      "shears": 1
+    },
+    "initial_held_item": "wooden_sword",
+    "initial_armor_tier": 0,
+    "items": {
+      "iron": {
+        "category": "resource",
+        "stack_limit": 64,
+        "store_in_team_chest": true,
+        "drop_resource": true,
+        "break_allowed": true,
+        "melee_damage": 1
+      },
+      "gold": {
+        "category": "resource",
+        "stack_limit": 64,
+        "store_in_team_chest": true,
+        "drop_resource": true,
+        "break_allowed": true,
+        "melee_damage": 1
+      },
+      "diamond": {
+        "category": "resource",
+        "stack_limit": 64,
+        "store_in_team_chest": true,
+        "drop_resource": true,
+        "break_allowed": true,
+        "melee_damage": 1
+      },
+      "emerald": {
+        "category": "resource",
+        "stack_limit": 64,
+        "store_in_team_chest": true,
+        "drop_resource": true,
+        "break_allowed": true,
+        "melee_damage": 1
+      },
+      "wool": {
+        "category": "material",
+        "stack_limit": 64,
+        "store_in_team_chest": true,
+        "drop_resource": false,
+        "break_allowed": false,
+        "melee_damage": null
+      },
+      "wood": {
+        "category": "material",
+        "stack_limit": 64,
+        "store_in_team_chest": true,
+        "drop_resource": false,
+        "break_allowed": false,
+        "melee_damage": null
+      },
+      "end_stone": {
+        "category": "material",
+        "stack_limit": 64,
+        "store_in_team_chest": true,
+        "drop_resource": false,
+        "break_allowed": false,
+        "melee_damage": null
+      },
+      "wooden_sword": {
+        "category": "sword",
+        "stack_limit": 1,
+        "store_in_team_chest": false,
+        "drop_resource": false,
+        "break_allowed": true,
+        "melee_damage": 4
+      },
+      "iron_sword": {
+        "category": "sword",
+        "stack_limit": 1,
+        "store_in_team_chest": false,
+        "drop_resource": false,
+        "break_allowed": true,
+        "melee_damage": 5
+      },
+      "diamond_sword": {
+        "category": "sword",
+        "stack_limit": 1,
+        "store_in_team_chest": false,
+        "drop_resource": false,
+        "break_allowed": true,
+        "melee_damage": 7
+      },
+      "shears": {
+        "category": "tool",
+        "stack_limit": 1,
+        "store_in_team_chest": false,
+        "drop_resource": false,
+        "break_allowed": true,
+        "melee_damage": 1
+      },
+      "axe_1": {
+        "category": "tool",
+        "stack_limit": 1,
+        "store_in_team_chest": false,
+        "drop_resource": false,
+        "break_allowed": true,
+        "melee_damage": 1
+      },
+      "axe_2": {
+        "category": "tool",
+        "stack_limit": 1,
+        "store_in_team_chest": false,
+        "drop_resource": false,
+        "break_allowed": true,
+        "melee_damage": 1
+      },
+      "pickaxe_1": {
+        "category": "tool",
+        "stack_limit": 1,
+        "store_in_team_chest": false,
+        "drop_resource": false,
+        "break_allowed": true,
+        "melee_damage": 1
+      },
+      "pickaxe_2": {
+        "category": "tool",
+        "stack_limit": 1,
+        "store_in_team_chest": false,
+        "drop_resource": false,
+        "break_allowed": true,
+        "melee_damage": 1
+      },
+      "bow": {
+        "category": "bow",
+        "stack_limit": 1,
+        "store_in_team_chest": false,
+        "drop_resource": false,
+        "break_allowed": true,
+        "melee_damage": 1
+      },
+      "golden_apple": {
+        "category": "consumable",
+        "stack_limit": 16,
+        "store_in_team_chest": false,
+        "drop_resource": false,
+        "break_allowed": false,
+        "melee_damage": null
+      },
+      "speed_potion": {
+        "category": "consumable",
+        "stack_limit": 1,
+        "store_in_team_chest": false,
+        "drop_resource": false,
+        "break_allowed": false,
+        "melee_damage": null
+      },
+      "invisibility_potion": {
+        "category": "consumable",
+        "stack_limit": 1,
+        "store_in_team_chest": false,
+        "drop_resource": false,
+        "break_allowed": false,
+        "melee_damage": null
+      },
+      "arrow": {
+        "category": "consumable",
+        "stack_limit": 64,
+        "store_in_team_chest": false,
+        "drop_resource": false,
+        "break_allowed": false,
+        "melee_damage": null
+      },
+      "tnt": {
+        "category": "consumable",
+        "stack_limit": 16,
+        "store_in_team_chest": false,
+        "drop_resource": false,
+        "break_allowed": false,
+        "melee_damage": null
+      }
+    }
+  },
+  "shop": {
+    "currency_options": [
+      "iron",
+      "gold",
+      "diamond",
+      "emerald"
+    ],
+    "range_blocks": 2,
+    "requires_line_of_sight": false,
+    "requires_facing": false,
+    "products": {
+      "wool": {
+        "currency": "iron",
+        "price": 4,
+        "quantity": 16,
+        "result": "wool",
+        "kind": "item"
+      },
+      "wood": {
+        "currency": "gold",
+        "price": 4,
+        "quantity": 16,
+        "result": "wood",
+        "kind": "item"
+      },
+      "end_stone": {
+        "currency": "iron",
+        "price": 24,
+        "quantity": 12,
+        "result": "end_stone",
+        "kind": "item"
+      },
+      "iron_sword": {
+        "currency": "gold",
+        "price": 7,
+        "quantity": 1,
+        "result": "iron_sword",
+        "kind": "sword"
+      },
+      "diamond_sword": {
+        "currency": "emerald",
+        "price": 3,
+        "quantity": 1,
+        "result": "diamond_sword",
+        "kind": "sword"
+      },
+      "axe_1": {
+        "currency": "iron",
+        "price": 10,
+        "quantity": 1,
+        "result": "axe_1",
+        "kind": "axe"
+      },
+      "axe_2": {
+        "currency": "gold",
+        "price": 4,
+        "quantity": 1,
+        "result": "axe_2",
+        "kind": "axe"
+      },
+      "pickaxe_1": {
+        "currency": "iron",
+        "price": 10,
+        "quantity": 1,
+        "result": "pickaxe_1",
+        "kind": "pickaxe"
+      },
+      "pickaxe_2": {
+        "currency": "gold",
+        "price": 4,
+        "quantity": 1,
+        "result": "pickaxe_2",
+        "kind": "pickaxe"
+      },
+      "armor_1": {
+        "currency": "gold",
+        "price": 12,
+        "quantity": 1,
+        "result": "armor_1",
+        "kind": "armor"
+      },
+      "armor_2": {
+        "currency": "emerald",
+        "price": 6,
+        "quantity": 1,
+        "result": "armor_2",
+        "kind": "armor"
+      },
+      "golden_apple": {
+        "currency": "gold",
+        "price": 3,
+        "quantity": 1,
+        "result": "golden_apple",
+        "kind": "item"
+      },
+      "speed_potion": {
+        "currency": "emerald",
+        "price": 1,
+        "quantity": 1,
+        "result": "speed_potion",
+        "kind": "item"
+      },
+      "invisibility_potion": {
+        "currency": "emerald",
+        "price": 2,
+        "quantity": 1,
+        "result": "invisibility_potion",
+        "kind": "item"
+      },
+      "bow": {
+        "currency": "gold",
+        "price": 12,
+        "quantity": 1,
+        "result": "bow",
+        "kind": "item"
+      },
+      "arrow": {
+        "currency": "gold",
+        "price": 2,
+        "quantity": 8,
+        "result": "arrow",
+        "kind": "item"
+      },
+      "tnt": {
+        "currency": "gold",
+        "price": 4,
+        "quantity": 1,
+        "result": "tnt",
+        "kind": "item"
+      }
+    }
+  },
+  "combat": {
+    "max_hp": 20,
+    "unarmed_damage": 1,
+    "armor_reduction": [
+      0,
+      0.2,
+      0.4
+    ],
+    "armor_reduction_cap": 0.5,
+    "range_blocks": 2.5,
+    "facing_half_angle_degrees": 60,
+    "attack_interval_ticks": 10,
+    "hurt_interval_ticks": 6,
+    "attribution_window_ticks": 100,
+    "knockback_per_hit": 0.3,
+    "friendly_fire": false,
+    "friendly_knockback": false,
+    "attack_mode": "direction_nearest"
+  },
+  "life": {
+    "respawn_delay_ticks": 60,
+    "protection_duration_ticks": 40,
+    "regeneration_interval_ticks": 80,
+    "regeneration_amount": 1,
+    "regeneration_resets_on_absorption_damage": true
+  },
+  "upgrades": {
+    "currency": "diamond",
+    "attack_cost": [
+      4
+    ],
+    "attack_sword_damage_bonus": [
+      0,
+      1
+    ],
+    "armor_cost": [
+      2,
+      4
+    ],
+    "armor_reduction_bonus": [
+      0,
+      0.05,
+      0.1
+    ],
+    "mining_cost": [
+      2,
+      4
+    ],
+    "forge_cost": [
+      2,
+      4
+    ],
+    "forge_iron_periods": [
+      20,
+      16,
+      12
+    ],
+    "forge_gold_periods": [
+      100,
+      80,
+      60
+    ]
+  },
+  "traps": {
+    "capacity": 3,
+    "prices": [
+      1,
+      2,
+      4
+    ],
+    "currency": "diamond",
+    "cooldown_ticks": 200,
+    "fatigue_duration_ticks": 200,
+    "fatigue_multiplier": 0.4,
+    "kinds": [
+      "mining_fatigue",
+      "reveal"
+    ],
+    "alarm_anonymous": true
+  },
+  "container": {
+    "team_chest_capacity": 32,
+    "range_blocks": 2,
+    "requires_line_of_sight": true,
+    "requires_facing": false,
+    "allowed_items": [
+      "iron",
+      "gold",
+      "diamond",
+      "emerald",
+      "wool",
+      "wood",
+      "end_stone"
+    ],
+    "personal_chest": false
+  },
+  "consumables": {
+    "use_duration_ticks": 32,
+    "golden_apple_heal": 4,
+    "golden_apple_absorption": 4,
+    "golden_apple_absorption_duration_ticks": 2400,
+    "speed_duration_ticks": 600,
+    "speed_multiplier": 1.2,
+    "invisibility_duration_ticks": 600
+  },
+  "arrow": {
+    "charge_ticks": 20,
+    "spawn_offset": 0.4,
+    "speed_per_tick": 1,
+    "movement_ticks": 40,
+    "expires_after_ticks": 41,
+    "damage": 4,
+    "knockback": 0.2,
+    "friendly_fire": false,
+    "damages_bed": false
+  },
+  "tnt": {
+    "placement_ticks": 4,
+    "fuse_ticks": 80,
+    "wool_radius": 3,
+    "wood_radius": 2,
+    "damage_radius": 4,
+    "max_damage": 6,
+    "max_knockback": 0.45,
+    "overlap_direction_x": 1,
+    "overlap_direction_z": 0,
+    "self_damage": true,
+    "friendly_fire": false,
+    "chain_reaction": false,
+    "damages_bed": false
+  },
+  "visibility": {
+    "radius_blocks": 12,
+    "share_living_teammates": true,
+    "walls_and_beds_occlude": true,
+    "occluder_self_visible": true,
+    "invisible_enemy_hidden": true,
+    "public_refs_team_scoped": true
+  },
+  "schedule": {
+    "global_bed_destruction_tick": 12000,
+    "game_end_tick": 18000,
+    "standard_episode_limit_ticks": 20000,
+    "diamonds_upgrade": false,
+    "emeralds_upgrade": false,
+    "dragons": false
+  },
+  "capabilities": [
+    "four_teams",
+    "four_resources",
+    "building",
+    "melee",
+    "regeneration",
+    "team_upgrades",
+    "team_chest",
+    "traps",
+    "consumables",
+    "arrow",
+    "tnt",
+    "local_observation"
+  ]
+}

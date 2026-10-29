@@ -1,0 +1,75 @@
+{
+  "schema_version": 1,
+  "scenario_id": "l2-standard-3v3v3v3-v1",
+  "scenario_version": "1",
+  "profile": {
+    "id": "l2-3v3v3v3-experiment-v0.1",
+    "version": "0.1"
+  },
+  "map": {
+    "id": "l2-nine-islands-v1",
+    "version": "1"
+  },
+  "players": [
+    {
+      "player_id": "red_1",
+      "team_id": "red",
+      "seat": 1
+    },
+    {
+      "player_id": "red_2",
+      "team_id": "red",
+      "seat": 2
+    },
+    {
+      "player_id": "red_3",
+      "team_id": "red",
+      "seat": 3
+    },
+    {
+      "player_id": "blue_1",
+      "team_id": "blue",
+      "seat": 1
+    },
+    {
+      "player_id": "blue_2",
+      "team_id": "blue",
+      "seat": 2
+    },
+    {
+      "player_id": "blue_3",
+      "team_id": "blue",
+      "seat": 3
+    },
+    {
+      "player_id": "green_1",
+      "team_id": "green",
+      "seat": 1
+    },
+    {
+      "player_id": "green_2",
+      "team_id": "green",
+      "seat": 2
+    },
+    {
+      "player_id": "green_3",
+      "team_id": "green",
+      "seat": 3
+    },
+    {
+      "player_id": "yellow_1",
+      "team_id": "yellow",
+      "seat": 1
+    },
+    {
+      "player_id": "yellow_2",
+      "team_id": "yellow",
+      "seat": 2
+    },
+    {
+      "player_id": "yellow_3",
+      "team_id": "yellow",
+      "seat": 3
+    }
+  ]
+}

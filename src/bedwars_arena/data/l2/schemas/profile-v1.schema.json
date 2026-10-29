@@ -1,0 +1,2304 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "l2-profile-v1",
+  "title": "L2 profile v1",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "type": "integer",
+      "const": 1
+    },
+    "profile_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "profile_version": {
+      "type": "string",
+      "minLength": 1
+    },
+    "game": {
+      "type": "object",
+      "properties": {
+        "teams": {
+          "type": "integer"
+        },
+        "players_per_team": {
+          "type": "integer"
+        },
+        "ticks_per_second": {
+          "type": "integer"
+        },
+        "decision_interval_ticks": {
+          "type": "integer"
+        },
+        "coordinate_unit": {
+          "type": "string",
+          "minLength": 1
+        },
+        "horizontal_axes": {
+          "type": "string",
+          "minLength": 1
+        },
+        "feet_y": {
+          "type": "integer"
+        },
+        "player_order": {
+          "type": "string",
+          "minLength": 1
+        },
+        "base_resource_sharing": {
+          "type": "boolean"
+        },
+        "natural_regeneration": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "teams",
+        "players_per_team",
+        "ticks_per_second",
+        "decision_interval_ticks",
+        "coordinate_unit",
+        "horizontal_axes",
+        "feet_y",
+        "player_order",
+        "base_resource_sharing",
+        "natural_regeneration"
+      ],
+      "additionalProperties": false
+    },
+    "physics": {
+      "type": "object",
+      "properties": {
+        "player_width": {
+          "type": "number"
+        },
+        "player_depth": {
+          "type": "number"
+        },
+        "player_height": {
+          "type": "number"
+        },
+        "speed_blocks_per_second": {
+          "type": "integer"
+        },
+        "speed_blocks_per_tick": {
+          "type": "number"
+        },
+        "control_alpha": {
+          "type": "number"
+        },
+        "control_beta": {
+          "type": "number"
+        },
+        "knockback_decay": {
+          "type": "number"
+        },
+        "knockback_speed_cap": {
+          "type": "number"
+        },
+        "knockback_stop_below": {
+          "type": "number"
+        },
+        "contact_distance_tolerance": {
+          "type": "number"
+        },
+        "contact_time_tolerance": {
+          "type": "number"
+        },
+        "velocity_zero_tolerance": {
+          "type": "number"
+        },
+        "collision_iterations_per_tick": {
+          "type": "integer"
+        },
+        "boundary_rule": {
+          "type": "string",
+          "minLength": 1
+        },
+        "void_rule": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "player_width",
+        "player_depth",
+        "player_height",
+        "speed_blocks_per_second",
+        "speed_blocks_per_tick",
+        "control_alpha",
+        "control_beta",
+        "knockback_decay",
+        "knockback_speed_cap",
+        "knockback_stop_below",
+        "contact_distance_tolerance",
+        "contact_time_tolerance",
+        "velocity_zero_tolerance",
+        "collision_iterations_per_tick",
+        "boundary_rule",
+        "void_rule"
+      ],
+      "additionalProperties": false
+    },
+    "building": {
+      "type": "object",
+      "properties": {
+        "bridge_y": {
+          "type": "integer"
+        },
+        "wall_y": {
+          "type": "integer"
+        },
+        "range_blocks": {
+          "type": "integer"
+        },
+        "facing_half_angle_degrees": {
+          "type": "integer"
+        },
+        "placement_duration_ticks": {
+          "type": "integer"
+        },
+        "bed_break_duration_ticks": {
+          "type": "integer"
+        },
+        "work_units_per_tick": {
+          "type": "integer"
+        },
+        "mining_upgrade_work_rates": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          }
+        },
+        "fatigue_work_rates": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          }
+        },
+        "recovery_quantity": {
+          "type": "integer"
+        },
+        "original_islands_breakable": {
+          "type": "boolean"
+        },
+        "break_base_ticks": {
+          "type": "object",
+          "properties": {
+            "wool": {
+              "type": "object",
+              "properties": {
+                "other": {
+                  "type": "integer"
+                },
+                "shears": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "other",
+                "shears"
+              ],
+              "additionalProperties": false
+            },
+            "wood": {
+              "type": "object",
+              "properties": {
+                "other": {
+                  "type": "integer"
+                },
+                "axe_1": {
+                  "type": "integer"
+                },
+                "axe_2": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "other",
+                "axe_1",
+                "axe_2"
+              ],
+              "additionalProperties": false
+            },
+            "end_stone": {
+              "type": "object",
+              "properties": {
+                "other": {
+                  "type": "integer"
+                },
+                "pickaxe_1": {
+                  "type": "integer"
+                },
+                "pickaxe_2": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "other",
+                "pickaxe_1",
+                "pickaxe_2"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "wool",
+            "wood",
+            "end_stone"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "bridge_y",
+        "wall_y",
+        "range_blocks",
+        "facing_half_angle_degrees",
+        "placement_duration_ticks",
+        "bed_break_duration_ticks",
+        "work_units_per_tick",
+        "mining_upgrade_work_rates",
+        "fatigue_work_rates",
+        "recovery_quantity",
+        "original_islands_breakable",
+        "break_base_ticks"
+      ],
+      "additionalProperties": false
+    },
+    "generators": {
+      "type": "object",
+      "properties": {
+        "base_iron": {
+          "type": "object",
+          "properties": {
+            "resource": {
+              "type": "string",
+              "minLength": 1
+            },
+            "first_spawn_ticks": {
+              "type": "integer"
+            },
+            "period_ticks": {
+              "type": "integer"
+            },
+            "quantity": {
+              "type": "integer"
+            },
+            "capacity": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "resource",
+            "first_spawn_ticks",
+            "period_ticks",
+            "quantity",
+            "capacity"
+          ],
+          "additionalProperties": false
+        },
+        "base_gold": {
+          "type": "object",
+          "properties": {
+            "resource": {
+              "type": "string",
+              "minLength": 1
+            },
+            "first_spawn_ticks": {
+              "type": "integer"
+            },
+            "period_ticks": {
+              "type": "integer"
+            },
+            "quantity": {
+              "type": "integer"
+            },
+            "capacity": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "resource",
+            "first_spawn_ticks",
+            "period_ticks",
+            "quantity",
+            "capacity"
+          ],
+          "additionalProperties": false
+        },
+        "diamond": {
+          "type": "object",
+          "properties": {
+            "resource": {
+              "type": "string",
+              "minLength": 1
+            },
+            "first_spawn_ticks": {
+              "type": "integer"
+            },
+            "period_ticks": {
+              "type": "integer"
+            },
+            "quantity": {
+              "type": "integer"
+            },
+            "capacity": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "resource",
+            "first_spawn_ticks",
+            "period_ticks",
+            "quantity",
+            "capacity"
+          ],
+          "additionalProperties": false
+        },
+        "emerald": {
+          "type": "object",
+          "properties": {
+            "resource": {
+              "type": "string",
+              "minLength": 1
+            },
+            "first_spawn_ticks": {
+              "type": "integer"
+            },
+            "period_ticks": {
+              "type": "integer"
+            },
+            "quantity": {
+              "type": "integer"
+            },
+            "capacity": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "resource",
+            "first_spawn_ticks",
+            "period_ticks",
+            "quantity",
+            "capacity"
+          ],
+          "additionalProperties": false
+        },
+        "accumulation_half_width": {
+          "type": "number"
+        },
+        "accumulation_min_y": {
+          "type": "integer"
+        },
+        "accumulation_max_y": {
+          "type": "integer"
+        },
+        "full_behavior": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "base_iron",
+        "base_gold",
+        "diamond",
+        "emerald",
+        "accumulation_half_width",
+        "accumulation_min_y",
+        "accumulation_max_y",
+        "full_behavior"
+      ],
+      "additionalProperties": false
+    },
+    "ground_items": {
+      "type": "object",
+      "properties": {
+        "width": {
+          "type": "number"
+        },
+        "depth": {
+          "type": "number"
+        },
+        "height": {
+          "type": "number"
+        },
+        "center_y": {
+          "type": "number"
+        },
+        "pickup_horizontal_expansion": {
+          "type": "number"
+        },
+        "pickup_vertical_expansion": {
+          "type": "number"
+        },
+        "generator_pickup_delay_ticks": {
+          "type": "integer"
+        },
+        "drop_pickup_delay_ticks": {
+          "type": "integer"
+        },
+        "death_pickup_delay_ticks": {
+          "type": "integer"
+        },
+        "recovery_pickup_delay_ticks": {
+          "type": "integer"
+        },
+        "lifetime_ticks": {
+          "type": "integer"
+        },
+        "entity_limit": {
+          "type": "integer"
+        },
+        "movement": {
+          "type": "string",
+          "minLength": 1
+        },
+        "pickup_order": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "width",
+        "depth",
+        "height",
+        "center_y",
+        "pickup_horizontal_expansion",
+        "pickup_vertical_expansion",
+        "generator_pickup_delay_ticks",
+        "drop_pickup_delay_ticks",
+        "death_pickup_delay_ticks",
+        "recovery_pickup_delay_ticks",
+        "lifetime_ticks",
+        "entity_limit",
+        "movement",
+        "pickup_order"
+      ],
+      "additionalProperties": false
+    },
+    "inventory": {
+      "type": "object",
+      "properties": {
+        "stack_capacity": {
+          "type": "integer"
+        },
+        "initial_items": {
+          "type": "object",
+          "properties": {
+            "wooden_sword": {
+              "type": "integer"
+            },
+            "shears": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "wooden_sword",
+            "shears"
+          ],
+          "additionalProperties": false
+        },
+        "initial_held_item": {
+          "type": "string",
+          "minLength": 1
+        },
+        "initial_armor_tier": {
+          "type": "integer"
+        },
+        "items": {
+          "type": "object",
+          "properties": {
+            "iron": {
+              "type": "object",
+              "properties": {
+                "category": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "stack_limit": {
+                  "type": "integer"
+                },
+                "store_in_team_chest": {
+                  "type": "boolean"
+                },
+                "drop_resource": {
+                  "type": "boolean"
+                },
+                "break_allowed": {
+                  "type": "boolean"
+                },
+                "melee_damage": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "category",
+                "stack_limit",
+                "store_in_team_chest",
+                "drop_resource",
+                "break_allowed",
+                "melee_damage"
+              ],
+              "additionalProperties": false
+            },
+            "gold": {
+              "type": "object",
+              "properties": {
+                "category": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "stack_limit": {
+                  "type": "integer"
+                },
+                "store_in_team_chest": {
+                  "type": "boolean"
+                },
+                "drop_resource": {
+                  "type": "boolean"
+                },
+                "break_allowed": {
+                  "type": "boolean"
+                },
+                "melee_damage": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "category",
+                "stack_limit",
+                "store_in_team_chest",
+                "drop_resource",
+                "break_allowed",
+                "melee_damage"
+              ],
+              "additionalProperties": false
+            },
+            "diamond": {
+              "type": "object",
+              "properties": {
+                "category": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "stack_limit": {
+                  "type": "integer"
+                },
+                "store_in_team_chest": {
+                  "type": "boolean"
+                },
+                "drop_resource": {
+                  "type": "boolean"
+                },
+                "break_allowed": {
+                  "type": "boolean"
+                },
+                "melee_damage": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "category",
+                "stack_limit",
+                "store_in_team_chest",
+                "drop_resource",
+                "break_allowed",
+                "melee_damage"
+              ],
+              "additionalProperties": false
+            },
+            "emerald": {
+              "type": "object",
+              "properties": {
+                "category": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "stack_limit": {
+                  "type": "integer"
+                },
+                "store_in_team_chest": {
+                  "type": "boolean"
+                },
+                "drop_resource": {
+                  "type": "boolean"
+                },
+                "break_allowed": {
+                  "type": "boolean"
+                },
+                "melee_damage": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "category",
+                "stack_limit",
+                "store_in_team_chest",
+                "drop_resource",
+                "break_allowed",
+                "melee_damage"
+              ],
+              "additionalProperties": false
+            },
+            "wool": {
+              "type": "object",
+              "properties": {
+                "category": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "stack_limit": {
+                  "type": "integer"
+                },
+                "store_in_team_chest": {
+                  "type": "boolean"
+                },
+                "drop_resource": {
+                  "type": "boolean"
+                },
+                "break_allowed": {
+                  "type": "boolean"
+                },
+                "melee_damage": {
+                  "type": "null"
+                }
+              },
+              "required": [
+                "category",
+                "stack_limit",
+                "store_in_team_chest",
+                "drop_resource",
+                "break_allowed",
+                "melee_damage"
+              ],
+              "additionalProperties": false
+            },
+            "wood": {
+              "type": "object",
+              "properties": {
+                "category": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "stack_limit": {
+                  "type": "integer"
+                },
+                "store_in_team_chest": {
+                  "type": "boolean"
+                },
+                "drop_resource": {
+                  "type": "boolean"
+                },
+                "break_allowed": {
+                  "type": "boolean"
+                },
+                "melee_damage": {
+                  "type": "null"
+                }
+              },
+              "required": [
+                "category",
+                "stack_limit",
+                "store_in_team_chest",
+                "drop_resource",
+                "break_allowed",
+                "melee_damage"
+              ],
+              "additionalProperties": false
+            },
+            "end_stone": {
+              "type": "object",
+              "properties": {
+                "category": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "stack_limit": {
+                  "type": "integer"
+                },
+                "store_in_team_chest": {
+                  "type": "boolean"
+                },
+                "drop_resource": {
+                  "type": "boolean"
+                },
+                "break_allowed": {
+                  "type": "boolean"
+                },
+                "melee_damage": {
+                  "type": "null"
+                }
+              },
+              "required": [
+                "category",
+                "stack_limit",
+                "store_in_team_chest",
+                "drop_resource",
+                "break_allowed",
+                "melee_damage"
+              ],
+              "additionalProperties": false
+            },
+            "wooden_sword": {
+              "type": "object",
+              "properties": {
+                "category": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "stack_limit": {
+                  "type": "integer"
+                },
+                "store_in_team_chest": {
+                  "type": "boolean"
+                },
+                "drop_resource": {
+                  "type": "boolean"
+                },
+                "break_allowed": {
+                  "type": "boolean"
+                },
+                "melee_damage": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "category",
+                "stack_limit",
+                "store_in_team_chest",
+                "drop_resource",
+                "break_allowed",
+                "melee_damage"
+              ],
+              "additionalProperties": false
+            },
+            "iron_sword": {
+              "type": "object",
+              "properties": {
+                "category": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "stack_limit": {
+                  "type": "integer"
+                },
+                "store_in_team_chest": {
+                  "type": "boolean"
+                },
+                "drop_resource": {
+                  "type": "boolean"
+                },
+                "break_allowed": {
+                  "type": "boolean"
+                },
+                "melee_damage": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "category",
+                "stack_limit",
+                "store_in_team_chest",
+                "drop_resource",
+                "break_allowed",
+                "melee_damage"
+              ],
+              "additionalProperties": false
+            },
+            "diamond_sword": {
+              "type": "object",
+              "properties": {
+                "category": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "stack_limit": {
+                  "type": "integer"
+                },
+                "store_in_team_chest": {
+                  "type": "boolean"
+                },
+                "drop_resource": {
+                  "type": "boolean"
+                },
+                "break_allowed": {
+                  "type": "boolean"
+                },
+                "melee_damage": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "category",
+                "stack_limit",
+                "store_in_team_chest",
+                "drop_resource",
+                "break_allowed",
+                "melee_damage"
+              ],
+              "additionalProperties": false
+            },
+            "shears": {
+              "type": "object",
+              "properties": {
+                "category": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "stack_limit": {
+                  "type": "integer"
+                },
+                "store_in_team_chest": {
+                  "type": "boolean"
+                },
+                "drop_resource": {
+                  "type": "boolean"
+                },
+                "break_allowed": {
+                  "type": "boolean"
+                },
+                "melee_damage": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "category",
+                "stack_limit",
+                "store_in_team_chest",
+                "drop_resource",
+                "break_allowed",
+                "melee_damage"
+              ],
+              "additionalProperties": false
+            },
+            "axe_1": {
+              "type": "object",
+              "properties": {
+                "category": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "stack_limit": {
+                  "type": "integer"
+                },
+                "store_in_team_chest": {
+                  "type": "boolean"
+                },
+                "drop_resource": {
+                  "type": "boolean"
+                },
+                "break_allowed": {
+                  "type": "boolean"
+                },
+                "melee_damage": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "category",
+                "stack_limit",
+                "store_in_team_chest",
+                "drop_resource",
+                "break_allowed",
+                "melee_damage"
+              ],
+              "additionalProperties": false
+            },
+            "axe_2": {
+              "type": "object",
+              "properties": {
+                "category": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "stack_limit": {
+                  "type": "integer"
+                },
+                "store_in_team_chest": {
+                  "type": "boolean"
+                },
+                "drop_resource": {
+                  "type": "boolean"
+                },
+                "break_allowed": {
+                  "type": "boolean"
+                },
+                "melee_damage": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "category",
+                "stack_limit",
+                "store_in_team_chest",
+                "drop_resource",
+                "break_allowed",
+                "melee_damage"
+              ],
+              "additionalProperties": false
+            },
+            "pickaxe_1": {
+              "type": "object",
+              "properties": {
+                "category": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "stack_limit": {
+                  "type": "integer"
+                },
+                "store_in_team_chest": {
+                  "type": "boolean"
+                },
+                "drop_resource": {
+                  "type": "boolean"
+                },
+                "break_allowed": {
+                  "type": "boolean"
+                },
+                "melee_damage": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "category",
+                "stack_limit",
+                "store_in_team_chest",
+                "drop_resource",
+                "break_allowed",
+                "melee_damage"
+              ],
+              "additionalProperties": false
+            },
+            "pickaxe_2": {
+              "type": "object",
+              "properties": {
+                "category": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "stack_limit": {
+                  "type": "integer"
+                },
+                "store_in_team_chest": {
+                  "type": "boolean"
+                },
+                "drop_resource": {
+                  "type": "boolean"
+                },
+                "break_allowed": {
+                  "type": "boolean"
+                },
+                "melee_damage": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "category",
+                "stack_limit",
+                "store_in_team_chest",
+                "drop_resource",
+                "break_allowed",
+                "melee_damage"
+              ],
+              "additionalProperties": false
+            },
+            "bow": {
+              "type": "object",
+              "properties": {
+                "category": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "stack_limit": {
+                  "type": "integer"
+                },
+                "store_in_team_chest": {
+                  "type": "boolean"
+                },
+                "drop_resource": {
+                  "type": "boolean"
+                },
+                "break_allowed": {
+                  "type": "boolean"
+                },
+                "melee_damage": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "category",
+                "stack_limit",
+                "store_in_team_chest",
+                "drop_resource",
+                "break_allowed",
+                "melee_damage"
+              ],
+              "additionalProperties": false
+            },
+            "golden_apple": {
+              "type": "object",
+              "properties": {
+                "category": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "stack_limit": {
+                  "type": "integer"
+                },
+                "store_in_team_chest": {
+                  "type": "boolean"
+                },
+                "drop_resource": {
+                  "type": "boolean"
+                },
+                "break_allowed": {
+                  "type": "boolean"
+                },
+                "melee_damage": {
+                  "type": "null"
+                }
+              },
+              "required": [
+                "category",
+                "stack_limit",
+                "store_in_team_chest",
+                "drop_resource",
+                "break_allowed",
+                "melee_damage"
+              ],
+              "additionalProperties": false
+            },
+            "speed_potion": {
+              "type": "object",
+              "properties": {
+                "category": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "stack_limit": {
+                  "type": "integer"
+                },
+                "store_in_team_chest": {
+                  "type": "boolean"
+                },
+                "drop_resource": {
+                  "type": "boolean"
+                },
+                "break_allowed": {
+                  "type": "boolean"
+                },
+                "melee_damage": {
+                  "type": "null"
+                }
+              },
+              "required": [
+                "category",
+                "stack_limit",
+                "store_in_team_chest",
+                "drop_resource",
+                "break_allowed",
+                "melee_damage"
+              ],
+              "additionalProperties": false
+            },
+            "invisibility_potion": {
+              "type": "object",
+              "properties": {
+                "category": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "stack_limit": {
+                  "type": "integer"
+                },
+                "store_in_team_chest": {
+                  "type": "boolean"
+                },
+                "drop_resource": {
+                  "type": "boolean"
+                },
+                "break_allowed": {
+                  "type": "boolean"
+                },
+                "melee_damage": {
+                  "type": "null"
+                }
+              },
+              "required": [
+                "category",
+                "stack_limit",
+                "store_in_team_chest",
+                "drop_resource",
+                "break_allowed",
+                "melee_damage"
+              ],
+              "additionalProperties": false
+            },
+            "arrow": {
+              "type": "object",
+              "properties": {
+                "category": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "stack_limit": {
+                  "type": "integer"
+                },
+                "store_in_team_chest": {
+                  "type": "boolean"
+                },
+                "drop_resource": {
+                  "type": "boolean"
+                },
+                "break_allowed": {
+                  "type": "boolean"
+                },
+                "melee_damage": {
+                  "type": "null"
+                }
+              },
+              "required": [
+                "category",
+                "stack_limit",
+                "store_in_team_chest",
+                "drop_resource",
+                "break_allowed",
+                "melee_damage"
+              ],
+              "additionalProperties": false
+            },
+            "tnt": {
+              "type": "object",
+              "properties": {
+                "category": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "stack_limit": {
+                  "type": "integer"
+                },
+                "store_in_team_chest": {
+                  "type": "boolean"
+                },
+                "drop_resource": {
+                  "type": "boolean"
+                },
+                "break_allowed": {
+                  "type": "boolean"
+                },
+                "melee_damage": {
+                  "type": "null"
+                }
+              },
+              "required": [
+                "category",
+                "stack_limit",
+                "store_in_team_chest",
+                "drop_resource",
+                "break_allowed",
+                "melee_damage"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "iron",
+            "gold",
+            "diamond",
+            "emerald",
+            "wool",
+            "wood",
+            "end_stone",
+            "wooden_sword",
+            "iron_sword",
+            "diamond_sword",
+            "shears",
+            "axe_1",
+            "axe_2",
+            "pickaxe_1",
+            "pickaxe_2",
+            "bow",
+            "golden_apple",
+            "speed_potion",
+            "invisibility_potion",
+            "arrow",
+            "tnt"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "stack_capacity",
+        "initial_items",
+        "initial_held_item",
+        "initial_armor_tier",
+        "items"
+      ],
+      "additionalProperties": false
+    },
+    "shop": {
+      "type": "object",
+      "properties": {
+        "currency_options": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "range_blocks": {
+          "type": "integer"
+        },
+        "requires_line_of_sight": {
+          "type": "boolean"
+        },
+        "requires_facing": {
+          "type": "boolean"
+        },
+        "products": {
+          "type": "object",
+          "properties": {
+            "wool": {
+              "type": "object",
+              "properties": {
+                "currency": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "price": {
+                  "type": "integer"
+                },
+                "quantity": {
+                  "type": "integer"
+                },
+                "result": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "kind": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "currency",
+                "price",
+                "quantity",
+                "result",
+                "kind"
+              ],
+              "additionalProperties": false
+            },
+            "wood": {
+              "type": "object",
+              "properties": {
+                "currency": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "price": {
+                  "type": "integer"
+                },
+                "quantity": {
+                  "type": "integer"
+                },
+                "result": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "kind": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "currency",
+                "price",
+                "quantity",
+                "result",
+                "kind"
+              ],
+              "additionalProperties": false
+            },
+            "end_stone": {
+              "type": "object",
+              "properties": {
+                "currency": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "price": {
+                  "type": "integer"
+                },
+                "quantity": {
+                  "type": "integer"
+                },
+                "result": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "kind": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "currency",
+                "price",
+                "quantity",
+                "result",
+                "kind"
+              ],
+              "additionalProperties": false
+            },
+            "iron_sword": {
+              "type": "object",
+              "properties": {
+                "currency": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "price": {
+                  "type": "integer"
+                },
+                "quantity": {
+                  "type": "integer"
+                },
+                "result": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "kind": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "currency",
+                "price",
+                "quantity",
+                "result",
+                "kind"
+              ],
+              "additionalProperties": false
+            },
+            "diamond_sword": {
+              "type": "object",
+              "properties": {
+                "currency": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "price": {
+                  "type": "integer"
+                },
+                "quantity": {
+                  "type": "integer"
+                },
+                "result": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "kind": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "currency",
+                "price",
+                "quantity",
+                "result",
+                "kind"
+              ],
+              "additionalProperties": false
+            },
+            "axe_1": {
+              "type": "object",
+              "properties": {
+                "currency": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "price": {
+                  "type": "integer"
+                },
+                "quantity": {
+                  "type": "integer"
+                },
+                "result": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "kind": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "currency",
+                "price",
+                "quantity",
+                "result",
+                "kind"
+              ],
+              "additionalProperties": false
+            },
+            "axe_2": {
+              "type": "object",
+              "properties": {
+                "currency": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "price": {
+                  "type": "integer"
+                },
+                "quantity": {
+                  "type": "integer"
+                },
+                "result": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "kind": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "currency",
+                "price",
+                "quantity",
+                "result",
+                "kind"
+              ],
+              "additionalProperties": false
+            },
+            "pickaxe_1": {
+              "type": "object",
+              "properties": {
+                "currency": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "price": {
+                  "type": "integer"
+                },
+                "quantity": {
+                  "type": "integer"
+                },
+                "result": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "kind": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "currency",
+                "price",
+                "quantity",
+                "result",
+                "kind"
+              ],
+              "additionalProperties": false
+            },
+            "pickaxe_2": {
+              "type": "object",
+              "properties": {
+                "currency": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "price": {
+                  "type": "integer"
+                },
+                "quantity": {
+                  "type": "integer"
+                },
+                "result": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "kind": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "currency",
+                "price",
+                "quantity",
+                "result",
+                "kind"
+              ],
+              "additionalProperties": false
+            },
+            "armor_1": {
+              "type": "object",
+              "properties": {
+                "currency": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "price": {
+                  "type": "integer"
+                },
+                "quantity": {
+                  "type": "integer"
+                },
+                "result": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "kind": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "currency",
+                "price",
+                "quantity",
+                "result",
+                "kind"
+              ],
+              "additionalProperties": false
+            },
+            "armor_2": {
+              "type": "object",
+              "properties": {
+                "currency": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "price": {
+                  "type": "integer"
+                },
+                "quantity": {
+                  "type": "integer"
+                },
+                "result": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "kind": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "currency",
+                "price",
+                "quantity",
+                "result",
+                "kind"
+              ],
+              "additionalProperties": false
+            },
+            "golden_apple": {
+              "type": "object",
+              "properties": {
+                "currency": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "price": {
+                  "type": "integer"
+                },
+                "quantity": {
+                  "type": "integer"
+                },
+                "result": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "kind": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "currency",
+                "price",
+                "quantity",
+                "result",
+                "kind"
+              ],
+              "additionalProperties": false
+            },
+            "speed_potion": {
+              "type": "object",
+              "properties": {
+                "currency": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "price": {
+                  "type": "integer"
+                },
+                "quantity": {
+                  "type": "integer"
+                },
+                "result": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "kind": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "currency",
+                "price",
+                "quantity",
+                "result",
+                "kind"
+              ],
+              "additionalProperties": false
+            },
+            "invisibility_potion": {
+              "type": "object",
+              "properties": {
+                "currency": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "price": {
+                  "type": "integer"
+                },
+                "quantity": {
+                  "type": "integer"
+                },
+                "result": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "kind": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "currency",
+                "price",
+                "quantity",
+                "result",
+                "kind"
+              ],
+              "additionalProperties": false
+            },
+            "bow": {
+              "type": "object",
+              "properties": {
+                "currency": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "price": {
+                  "type": "integer"
+                },
+                "quantity": {
+                  "type": "integer"
+                },
+                "result": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "kind": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "currency",
+                "price",
+                "quantity",
+                "result",
+                "kind"
+              ],
+              "additionalProperties": false
+            },
+            "arrow": {
+              "type": "object",
+              "properties": {
+                "currency": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "price": {
+                  "type": "integer"
+                },
+                "quantity": {
+                  "type": "integer"
+                },
+                "result": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "kind": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "currency",
+                "price",
+                "quantity",
+                "result",
+                "kind"
+              ],
+              "additionalProperties": false
+            },
+            "tnt": {
+              "type": "object",
+              "properties": {
+                "currency": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "price": {
+                  "type": "integer"
+                },
+                "quantity": {
+                  "type": "integer"
+                },
+                "result": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "kind": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "currency",
+                "price",
+                "quantity",
+                "result",
+                "kind"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "wool",
+            "wood",
+            "end_stone",
+            "iron_sword",
+            "diamond_sword",
+            "axe_1",
+            "axe_2",
+            "pickaxe_1",
+            "pickaxe_2",
+            "armor_1",
+            "armor_2",
+            "golden_apple",
+            "speed_potion",
+            "invisibility_potion",
+            "bow",
+            "arrow",
+            "tnt"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "currency_options",
+        "range_blocks",
+        "requires_line_of_sight",
+        "requires_facing",
+        "products"
+      ],
+      "additionalProperties": false
+    },
+    "combat": {
+      "type": "object",
+      "properties": {
+        "max_hp": {
+          "type": "integer"
+        },
+        "unarmed_damage": {
+          "type": "integer"
+        },
+        "armor_reduction": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          }
+        },
+        "armor_reduction_cap": {
+          "type": "number"
+        },
+        "range_blocks": {
+          "type": "number"
+        },
+        "facing_half_angle_degrees": {
+          "type": "integer"
+        },
+        "attack_interval_ticks": {
+          "type": "integer"
+        },
+        "hurt_interval_ticks": {
+          "type": "integer"
+        },
+        "attribution_window_ticks": {
+          "type": "integer"
+        },
+        "knockback_per_hit": {
+          "type": "number"
+        },
+        "friendly_fire": {
+          "type": "boolean"
+        },
+        "friendly_knockback": {
+          "type": "boolean"
+        },
+        "attack_mode": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "max_hp",
+        "unarmed_damage",
+        "armor_reduction",
+        "armor_reduction_cap",
+        "range_blocks",
+        "facing_half_angle_degrees",
+        "attack_interval_ticks",
+        "hurt_interval_ticks",
+        "attribution_window_ticks",
+        "knockback_per_hit",
+        "friendly_fire",
+        "friendly_knockback",
+        "attack_mode"
+      ],
+      "additionalProperties": false
+    },
+    "life": {
+      "type": "object",
+      "properties": {
+        "respawn_delay_ticks": {
+          "type": "integer"
+        },
+        "protection_duration_ticks": {
+          "type": "integer"
+        },
+        "regeneration_interval_ticks": {
+          "type": "integer"
+        },
+        "regeneration_amount": {
+          "type": "integer"
+        },
+        "regeneration_resets_on_absorption_damage": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "respawn_delay_ticks",
+        "protection_duration_ticks",
+        "regeneration_interval_ticks",
+        "regeneration_amount",
+        "regeneration_resets_on_absorption_damage"
+      ],
+      "additionalProperties": false
+    },
+    "upgrades": {
+      "type": "object",
+      "properties": {
+        "currency": {
+          "type": "string",
+          "minLength": 1
+        },
+        "attack_cost": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          }
+        },
+        "attack_sword_damage_bonus": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          }
+        },
+        "armor_cost": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          }
+        },
+        "armor_reduction_bonus": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          }
+        },
+        "mining_cost": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          }
+        },
+        "forge_cost": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          }
+        },
+        "forge_iron_periods": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          }
+        },
+        "forge_gold_periods": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          }
+        }
+      },
+      "required": [
+        "currency",
+        "attack_cost",
+        "attack_sword_damage_bonus",
+        "armor_cost",
+        "armor_reduction_bonus",
+        "mining_cost",
+        "forge_cost",
+        "forge_iron_periods",
+        "forge_gold_periods"
+      ],
+      "additionalProperties": false
+    },
+    "traps": {
+      "type": "object",
+      "properties": {
+        "capacity": {
+          "type": "integer"
+        },
+        "prices": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          }
+        },
+        "currency": {
+          "type": "string",
+          "minLength": 1
+        },
+        "cooldown_ticks": {
+          "type": "integer"
+        },
+        "fatigue_duration_ticks": {
+          "type": "integer"
+        },
+        "fatigue_multiplier": {
+          "type": "number"
+        },
+        "kinds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "alarm_anonymous": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "capacity",
+        "prices",
+        "currency",
+        "cooldown_ticks",
+        "fatigue_duration_ticks",
+        "fatigue_multiplier",
+        "kinds",
+        "alarm_anonymous"
+      ],
+      "additionalProperties": false
+    },
+    "container": {
+      "type": "object",
+      "properties": {
+        "team_chest_capacity": {
+          "type": "integer"
+        },
+        "range_blocks": {
+          "type": "integer"
+        },
+        "requires_line_of_sight": {
+          "type": "boolean"
+        },
+        "requires_facing": {
+          "type": "boolean"
+        },
+        "allowed_items": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "personal_chest": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "team_chest_capacity",
+        "range_blocks",
+        "requires_line_of_sight",
+        "requires_facing",
+        "allowed_items",
+        "personal_chest"
+      ],
+      "additionalProperties": false
+    },
+    "consumables": {
+      "type": "object",
+      "properties": {
+        "use_duration_ticks": {
+          "type": "integer"
+        },
+        "golden_apple_heal": {
+          "type": "integer"
+        },
+        "golden_apple_absorption": {
+          "type": "integer"
+        },
+        "golden_apple_absorption_duration_ticks": {
+          "type": "integer"
+        },
+        "speed_duration_ticks": {
+          "type": "integer"
+        },
+        "speed_multiplier": {
+          "type": "number"
+        },
+        "invisibility_duration_ticks": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "use_duration_ticks",
+        "golden_apple_heal",
+        "golden_apple_absorption",
+        "golden_apple_absorption_duration_ticks",
+        "speed_duration_ticks",
+        "speed_multiplier",
+        "invisibility_duration_ticks"
+      ],
+      "additionalProperties": false
+    },
+    "arrow": {
+      "type": "object",
+      "properties": {
+        "charge_ticks": {
+          "type": "integer"
+        },
+        "spawn_offset": {
+          "type": "number"
+        },
+        "speed_per_tick": {
+          "type": "integer"
+        },
+        "movement_ticks": {
+          "type": "integer"
+        },
+        "expires_after_ticks": {
+          "type": "integer"
+        },
+        "damage": {
+          "type": "integer"
+        },
+        "knockback": {
+          "type": "number"
+        },
+        "friendly_fire": {
+          "type": "boolean"
+        },
+        "damages_bed": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "charge_ticks",
+        "spawn_offset",
+        "speed_per_tick",
+        "movement_ticks",
+        "expires_after_ticks",
+        "damage",
+        "knockback",
+        "friendly_fire",
+        "damages_bed"
+      ],
+      "additionalProperties": false
+    },
+    "tnt": {
+      "type": "object",
+      "properties": {
+        "placement_ticks": {
+          "type": "integer"
+        },
+        "fuse_ticks": {
+          "type": "integer"
+        },
+        "wool_radius": {
+          "type": "integer"
+        },
+        "wood_radius": {
+          "type": "integer"
+        },
+        "damage_radius": {
+          "type": "integer"
+        },
+        "max_damage": {
+          "type": "integer"
+        },
+        "max_knockback": {
+          "type": "number"
+        },
+        "overlap_direction_x": {
+          "type": "integer"
+        },
+        "overlap_direction_z": {
+          "type": "integer"
+        },
+        "self_damage": {
+          "type": "boolean"
+        },
+        "friendly_fire": {
+          "type": "boolean"
+        },
+        "chain_reaction": {
+          "type": "boolean"
+        },
+        "damages_bed": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "placement_ticks",
+        "fuse_ticks",
+        "wool_radius",
+        "wood_radius",
+        "damage_radius",
+        "max_damage",
+        "max_knockback",
+        "overlap_direction_x",
+        "overlap_direction_z",
+        "self_damage",
+        "friendly_fire",
+        "chain_reaction",
+        "damages_bed"
+      ],
+      "additionalProperties": false
+    },
+    "visibility": {
+      "type": "object",
+      "properties": {
+        "radius_blocks": {
+          "type": "integer"
+        },
+        "share_living_teammates": {
+          "type": "boolean"
+        },
+        "walls_and_beds_occlude": {
+          "type": "boolean"
+        },
+        "occluder_self_visible": {
+          "type": "boolean"
+        },
+        "invisible_enemy_hidden": {
+          "type": "boolean"
+        },
+        "public_refs_team_scoped": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "radius_blocks",
+        "share_living_teammates",
+        "walls_and_beds_occlude",
+        "occluder_self_visible",
+        "invisible_enemy_hidden",
+        "public_refs_team_scoped"
+      ],
+      "additionalProperties": false
+    },
+    "schedule": {
+      "type": "object",
+      "properties": {
+        "global_bed_destruction_tick": {
+          "type": "integer"
+        },
+        "game_end_tick": {
+          "type": "integer"
+        },
+        "standard_episode_limit_ticks": {
+          "type": "integer"
+        },
+        "diamonds_upgrade": {
+          "type": "boolean"
+        },
+        "emeralds_upgrade": {
+          "type": "boolean"
+        },
+        "dragons": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "global_bed_destruction_tick",
+        "game_end_tick",
+        "standard_episode_limit_ticks",
+        "diamonds_upgrade",
+        "emeralds_upgrade",
+        "dragons"
+      ],
+      "additionalProperties": false
+    },
+    "capabilities": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    }
+  },
+  "required": [
+    "schema_version",
+    "profile_id",
+    "profile_version",
+    "game",
+    "physics",
+    "building",
+    "generators",
+    "ground_items",
+    "inventory",
+    "shop",
+    "combat",
+    "life",
+    "upgrades",
+    "traps",
+    "container",
+    "consumables",
+    "arrow",
+    "tnt",
+    "visibility",
+    "schedule",
+    "capabilities"
+  ],
+  "additionalProperties": false
+}

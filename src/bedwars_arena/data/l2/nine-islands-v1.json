@@ -1,0 +1,626 @@
+{
+  "schema_version": 1,
+  "map_id": "l2-nine-islands-v1",
+  "map_version": "1",
+  "bounds": {
+    "min_x": -60,
+    "max_x": 60,
+    "min_z": -60,
+    "max_z": 60
+  },
+  "terrain": {
+    "original_island_y": -1,
+    "bridge_y": -1,
+    "wall_y": 0,
+    "islands": [
+      {
+        "id": "north_base",
+        "kind": "base",
+        "team_id": "red",
+        "bounds": {
+          "min_x": -9,
+          "max_x": 9,
+          "min_z": 36,
+          "max_z": 54
+        }
+      },
+      {
+        "id": "east_base",
+        "kind": "base",
+        "team_id": "blue",
+        "bounds": {
+          "min_x": 36,
+          "max_x": 54,
+          "min_z": -9,
+          "max_z": 9
+        }
+      },
+      {
+        "id": "south_base",
+        "kind": "base",
+        "team_id": "green",
+        "bounds": {
+          "min_x": -9,
+          "max_x": 9,
+          "min_z": -54,
+          "max_z": -36
+        }
+      },
+      {
+        "id": "west_base",
+        "kind": "base",
+        "team_id": "yellow",
+        "bounds": {
+          "min_x": -54,
+          "max_x": -36,
+          "min_z": -9,
+          "max_z": 9
+        }
+      },
+      {
+        "id": "north_east_diamond",
+        "kind": "diamond",
+        "team_id": null,
+        "bounds": {
+          "min_x": 19,
+          "max_x": 29,
+          "min_z": 19,
+          "max_z": 29
+        }
+      },
+      {
+        "id": "south_east_diamond",
+        "kind": "diamond",
+        "team_id": null,
+        "bounds": {
+          "min_x": 19,
+          "max_x": 29,
+          "min_z": -29,
+          "max_z": -19
+        }
+      },
+      {
+        "id": "south_west_diamond",
+        "kind": "diamond",
+        "team_id": null,
+        "bounds": {
+          "min_x": -29,
+          "max_x": -19,
+          "min_z": -29,
+          "max_z": -19
+        }
+      },
+      {
+        "id": "north_west_diamond",
+        "kind": "diamond",
+        "team_id": null,
+        "bounds": {
+          "min_x": -29,
+          "max_x": -19,
+          "min_z": 19,
+          "max_z": 29
+        }
+      },
+      {
+        "id": "center",
+        "kind": "center",
+        "team_id": null,
+        "bounds": {
+          "min_x": -9,
+          "max_x": 9,
+          "min_z": -9,
+          "max_z": 9
+        }
+      }
+    ]
+  },
+  "teams": [
+    {
+      "team_id": "red",
+      "direction": "north",
+      "spawn": {
+        "x": 0,
+        "z": 49
+      },
+      "facing": {
+        "x": 0,
+        "z": -1
+      },
+      "shop": {
+        "x": 5,
+        "z": 46
+      },
+      "chest": {
+        "x": -5,
+        "z": 46
+      },
+      "bed": {
+        "x": 0,
+        "z": 40
+      }
+    },
+    {
+      "team_id": "blue",
+      "direction": "east",
+      "spawn": {
+        "x": 49,
+        "z": 0
+      },
+      "facing": {
+        "x": -1,
+        "z": 0
+      },
+      "shop": {
+        "x": 46,
+        "z": -5
+      },
+      "chest": {
+        "x": 46,
+        "z": 5
+      },
+      "bed": {
+        "x": 40,
+        "z": -1
+      }
+    },
+    {
+      "team_id": "green",
+      "direction": "south",
+      "spawn": {
+        "x": 0,
+        "z": -49
+      },
+      "facing": {
+        "x": 0,
+        "z": 1
+      },
+      "shop": {
+        "x": -5,
+        "z": -46
+      },
+      "chest": {
+        "x": 5,
+        "z": -46
+      },
+      "bed": {
+        "x": -1,
+        "z": -41
+      }
+    },
+    {
+      "team_id": "yellow",
+      "direction": "west",
+      "spawn": {
+        "x": -49,
+        "z": 0
+      },
+      "facing": {
+        "x": 1,
+        "z": 0
+      },
+      "shop": {
+        "x": -46,
+        "z": 5
+      },
+      "chest": {
+        "x": -46,
+        "z": -5
+      },
+      "bed": {
+        "x": -41,
+        "z": 0
+      }
+    }
+  ],
+  "generators": [
+    {
+      "generator_id": "north_iron",
+      "kind": "base_iron",
+      "team_id": "red",
+      "position": {
+        "x": 0,
+        "y": 0.125,
+        "z": 51
+      }
+    },
+    {
+      "generator_id": "north_gold",
+      "kind": "base_gold",
+      "team_id": "red",
+      "position": {
+        "x": 0,
+        "y": 0.125,
+        "z": 51
+      }
+    },
+    {
+      "generator_id": "east_iron",
+      "kind": "base_iron",
+      "team_id": "blue",
+      "position": {
+        "x": 51,
+        "y": 0.125,
+        "z": 0
+      }
+    },
+    {
+      "generator_id": "east_gold",
+      "kind": "base_gold",
+      "team_id": "blue",
+      "position": {
+        "x": 51,
+        "y": 0.125,
+        "z": 0
+      }
+    },
+    {
+      "generator_id": "south_iron",
+      "kind": "base_iron",
+      "team_id": "green",
+      "position": {
+        "x": 0,
+        "y": 0.125,
+        "z": -51
+      }
+    },
+    {
+      "generator_id": "south_gold",
+      "kind": "base_gold",
+      "team_id": "green",
+      "position": {
+        "x": 0,
+        "y": 0.125,
+        "z": -51
+      }
+    },
+    {
+      "generator_id": "west_iron",
+      "kind": "base_iron",
+      "team_id": "yellow",
+      "position": {
+        "x": -51,
+        "y": 0.125,
+        "z": 0
+      }
+    },
+    {
+      "generator_id": "west_gold",
+      "kind": "base_gold",
+      "team_id": "yellow",
+      "position": {
+        "x": -51,
+        "y": 0.125,
+        "z": 0
+      }
+    },
+    {
+      "generator_id": "north_east_diamond",
+      "kind": "diamond",
+      "team_id": null,
+      "position": {
+        "x": 24,
+        "y": 0.125,
+        "z": 24
+      }
+    },
+    {
+      "generator_id": "south_east_diamond",
+      "kind": "diamond",
+      "team_id": null,
+      "position": {
+        "x": 24,
+        "y": 0.125,
+        "z": -24
+      }
+    },
+    {
+      "generator_id": "south_west_diamond",
+      "kind": "diamond",
+      "team_id": null,
+      "position": {
+        "x": -24,
+        "y": 0.125,
+        "z": -24
+      }
+    },
+    {
+      "generator_id": "north_west_diamond",
+      "kind": "diamond",
+      "team_id": null,
+      "position": {
+        "x": -24,
+        "y": 0.125,
+        "z": 24
+      }
+    },
+    {
+      "generator_id": "center_emerald",
+      "kind": "emerald",
+      "team_id": null,
+      "position": {
+        "x": 0,
+        "y": 0.125,
+        "z": 0
+      }
+    }
+  ],
+  "protected_regions": [
+    {
+      "id": "north_spawn",
+      "kind": "spawn",
+      "targets": [
+        "red"
+      ],
+      "bounds": {
+        "min_x": -1,
+        "max_x": 1,
+        "min_z": 48,
+        "max_z": 50
+      }
+    },
+    {
+      "id": "north_shop",
+      "kind": "shop",
+      "targets": [
+        "red"
+      ],
+      "bounds": {
+        "min_x": 4,
+        "max_x": 6,
+        "min_z": 45,
+        "max_z": 47
+      }
+    },
+    {
+      "id": "north_chest",
+      "kind": "chest",
+      "targets": [
+        "red"
+      ],
+      "bounds": {
+        "min_x": -6,
+        "max_x": -4,
+        "min_z": 45,
+        "max_z": 47
+      }
+    },
+    {
+      "id": "north_generator",
+      "kind": "generator",
+      "targets": [
+        "north_iron",
+        "north_gold"
+      ],
+      "bounds": {
+        "min_x": -1,
+        "max_x": 1,
+        "min_z": 50,
+        "max_z": 52
+      }
+    },
+    {
+      "id": "east_spawn",
+      "kind": "spawn",
+      "targets": [
+        "blue"
+      ],
+      "bounds": {
+        "min_x": 48,
+        "max_x": 50,
+        "min_z": -1,
+        "max_z": 1
+      }
+    },
+    {
+      "id": "east_shop",
+      "kind": "shop",
+      "targets": [
+        "blue"
+      ],
+      "bounds": {
+        "min_x": 45,
+        "max_x": 47,
+        "min_z": -6,
+        "max_z": -4
+      }
+    },
+    {
+      "id": "east_chest",
+      "kind": "chest",
+      "targets": [
+        "blue"
+      ],
+      "bounds": {
+        "min_x": 45,
+        "max_x": 47,
+        "min_z": 4,
+        "max_z": 6
+      }
+    },
+    {
+      "id": "east_generator",
+      "kind": "generator",
+      "targets": [
+        "east_iron",
+        "east_gold"
+      ],
+      "bounds": {
+        "min_x": 50,
+        "max_x": 52,
+        "min_z": -1,
+        "max_z": 1
+      }
+    },
+    {
+      "id": "south_spawn",
+      "kind": "spawn",
+      "targets": [
+        "green"
+      ],
+      "bounds": {
+        "min_x": -1,
+        "max_x": 1,
+        "min_z": -50,
+        "max_z": -48
+      }
+    },
+    {
+      "id": "south_shop",
+      "kind": "shop",
+      "targets": [
+        "green"
+      ],
+      "bounds": {
+        "min_x": -6,
+        "max_x": -4,
+        "min_z": -47,
+        "max_z": -45
+      }
+    },
+    {
+      "id": "south_chest",
+      "kind": "chest",
+      "targets": [
+        "green"
+      ],
+      "bounds": {
+        "min_x": 4,
+        "max_x": 6,
+        "min_z": -47,
+        "max_z": -45
+      }
+    },
+    {
+      "id": "south_generator",
+      "kind": "generator",
+      "targets": [
+        "south_iron",
+        "south_gold"
+      ],
+      "bounds": {
+        "min_x": -1,
+        "max_x": 1,
+        "min_z": -52,
+        "max_z": -50
+      }
+    },
+    {
+      "id": "west_spawn",
+      "kind": "spawn",
+      "targets": [
+        "yellow"
+      ],
+      "bounds": {
+        "min_x": -50,
+        "max_x": -48,
+        "min_z": -1,
+        "max_z": 1
+      }
+    },
+    {
+      "id": "west_shop",
+      "kind": "shop",
+      "targets": [
+        "yellow"
+      ],
+      "bounds": {
+        "min_x": -47,
+        "max_x": -45,
+        "min_z": 4,
+        "max_z": 6
+      }
+    },
+    {
+      "id": "west_chest",
+      "kind": "chest",
+      "targets": [
+        "yellow"
+      ],
+      "bounds": {
+        "min_x": -47,
+        "max_x": -45,
+        "min_z": -6,
+        "max_z": -4
+      }
+    },
+    {
+      "id": "west_generator",
+      "kind": "generator",
+      "targets": [
+        "west_iron",
+        "west_gold"
+      ],
+      "bounds": {
+        "min_x": -52,
+        "max_x": -50,
+        "min_z": -1,
+        "max_z": 1
+      }
+    },
+    {
+      "id": "north_east_generator",
+      "kind": "generator",
+      "targets": [
+        "north_east_diamond"
+      ],
+      "bounds": {
+        "min_x": 23,
+        "max_x": 25,
+        "min_z": 23,
+        "max_z": 25
+      }
+    },
+    {
+      "id": "south_east_generator",
+      "kind": "generator",
+      "targets": [
+        "south_east_diamond"
+      ],
+      "bounds": {
+        "min_x": 23,
+        "max_x": 25,
+        "min_z": -25,
+        "max_z": -23
+      }
+    },
+    {
+      "id": "south_west_generator",
+      "kind": "generator",
+      "targets": [
+        "south_west_diamond"
+      ],
+      "bounds": {
+        "min_x": -25,
+        "max_x": -23,
+        "min_z": -25,
+        "max_z": -23
+      }
+    },
+    {
+      "id": "north_west_generator",
+      "kind": "generator",
+      "targets": [
+        "north_west_diamond"
+      ],
+      "bounds": {
+        "min_x": -25,
+        "max_x": -23,
+        "min_z": 23,
+        "max_z": 25
+      }
+    },
+    {
+      "id": "center_generator",
+      "kind": "generator",
+      "targets": [
+        "center_emerald"
+      ],
+      "bounds": {
+        "min_x": -1,
+        "max_x": 1,
+        "min_z": -1,
+        "max_z": 1
+      }
+    }
+  ]
+}

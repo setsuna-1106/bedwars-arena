@@ -26,6 +26,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     validate.add_argument("--map", dest="map_path", help="地图 JSON 路径；省略时使用内置地图")
     validate.add_argument("--scenario", help="场景 JSON 路径；省略时使用内置场景")
     validate.add_argument("--json", action="store_true", help="输出 JSON")
+    validate_l2 = commands.add_parser('validate-l2', help='校验 L2 定义，不启动对局')
+    validate_l2.add_argument('--profile', help='规则 JSON 路径')
+    validate_l2.add_argument('--map', dest='map_path', help='地图 JSON 路径')
+    validate_l2.add_argument('--scenario', help='场景 JSON 路径')
+    validate_l2.add_argument('--json', action='store_true', help='输出 JSON')
     def add_run_options(command):
         command.add_argument('--seed',type=int,default=101,help='64 位非负种子')
         command.add_argument('--red',choices=('attack','defend'),default='attack')
@@ -74,6 +79,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             "stage": "l1_p9",
             "team_state_available": True,
             "l1_definitions_available": True,
+            "l2_definitions_available": True,
+            "l2_simulation_available": False,
             "simulation_available": True,
             "training_implemented": True,
             "training_dependency_available": importlib.util.find_spec('numpy') is not None,
@@ -83,6 +90,26 @@ def main(argv: Sequence[str] | None = None) -> int:
         else:
             print(f"BedWars Arena {__version__}")
             print("阶段：L1 对局、回放与 P8 训练闭环已实现；端到端验收进度见项目文档。训练需要可选依赖。")
+        return 0
+
+    if args.command == 'validate-l2':
+        from bedwars_arena.core.l2_definitions import L2DefinitionError, load_l2_definitions
+        try:
+            definitions = load_l2_definitions(profile_path=args.profile, map_path=args.map_path,
+                                              scenario_path=args.scenario)
+        except L2DefinitionError as error:
+            parser.exit(2, f'L2 定义校验失败：{error}\n')
+        result = {'valid':True, 'simulation_available':False,
+                  'definitions':{name:{'id':definition.id, 'version':definition.version,
+                                       'sha256':definition.sha256}
+                                 for name in ('profile','map','scenario')
+                                 for definition in (getattr(definitions, name),)}}
+        if args.json:
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+        else:
+            print('L2 定义校验通过；玩法处理器和正式工程容量尚未完成，无法启动对局。')
+            for name, definition in result['definitions'].items():
+                print(f"{name}: {definition['id']} v{definition['version']}  sha256={definition['sha256']}")
         return 0
 
     if args.command == "validate-l1":

@@ -1,0 +1,340 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "l2-map-v1",
+  "title": "L2 map v1",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "type": "integer",
+      "const": 1
+    },
+    "map_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "map_version": {
+      "type": "string",
+      "minLength": 1
+    },
+    "bounds": {
+      "type": "object",
+      "properties": {
+        "min_x": {
+          "type": "integer"
+        },
+        "max_x": {
+          "type": "integer"
+        },
+        "min_z": {
+          "type": "integer"
+        },
+        "max_z": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "min_x",
+        "max_x",
+        "min_z",
+        "max_z"
+      ],
+      "additionalProperties": false
+    },
+    "terrain": {
+      "type": "object",
+      "properties": {
+        "original_island_y": {
+          "type": "integer"
+        },
+        "bridge_y": {
+          "type": "integer"
+        },
+        "wall_y": {
+          "type": "integer"
+        },
+        "islands": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "minLength": 1
+              },
+              "bounds": {
+                "type": "object",
+                "properties": {
+                  "max_x": {
+                    "type": "number"
+                  },
+                  "min_z": {
+                    "type": "number"
+                  },
+                  "min_x": {
+                    "type": "number"
+                  },
+                  "max_z": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "min_x",
+                  "max_x",
+                  "min_z",
+                  "max_z"
+                ],
+                "additionalProperties": false
+              },
+              "team_id": {
+                "type": [
+                  "null",
+                  "string"
+                ],
+                "minLength": 1
+              },
+              "id": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "id",
+              "kind",
+              "team_id",
+              "bounds"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "original_island_y",
+        "bridge_y",
+        "wall_y",
+        "islands"
+      ],
+      "additionalProperties": false
+    },
+    "teams": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "bed": {
+            "type": "object",
+            "properties": {
+              "x": {
+                "type": "number"
+              },
+              "z": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "x",
+              "z"
+            ],
+            "additionalProperties": false
+          },
+          "direction": {
+            "type": "string",
+            "minLength": 1
+          },
+          "chest": {
+            "type": "object",
+            "properties": {
+              "x": {
+                "type": "number"
+              },
+              "z": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "x",
+              "z"
+            ],
+            "additionalProperties": false
+          },
+          "facing": {
+            "type": "object",
+            "properties": {
+              "x": {
+                "type": "number"
+              },
+              "z": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "x",
+              "z"
+            ],
+            "additionalProperties": false
+          },
+          "spawn": {
+            "type": "object",
+            "properties": {
+              "x": {
+                "type": "number"
+              },
+              "z": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "x",
+              "z"
+            ],
+            "additionalProperties": false
+          },
+          "shop": {
+            "type": "object",
+            "properties": {
+              "x": {
+                "type": "number"
+              },
+              "z": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "x",
+              "z"
+            ],
+            "additionalProperties": false
+          },
+          "team_id": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "team_id",
+          "direction",
+          "spawn",
+          "facing",
+          "shop",
+          "chest",
+          "bed"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "generators": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "minLength": 1
+          },
+          "position": {
+            "type": "object",
+            "properties": {
+              "x": {
+                "type": "number"
+              },
+              "y": {
+                "type": "number"
+              },
+              "z": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "x",
+              "y",
+              "z"
+            ],
+            "additionalProperties": false
+          },
+          "team_id": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "minLength": 1
+          },
+          "generator_id": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "generator_id",
+          "kind",
+          "team_id",
+          "position"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "protected_regions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "bounds": {
+            "type": "object",
+            "properties": {
+              "max_x": {
+                "type": "number"
+              },
+              "min_z": {
+                "type": "number"
+              },
+              "min_x": {
+                "type": "number"
+              },
+              "max_z": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "min_x",
+              "max_x",
+              "min_z",
+              "max_z"
+            ],
+            "additionalProperties": false
+          },
+          "targets": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "kind": {
+            "type": "string",
+            "minLength": 1
+          },
+          "id": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "targets",
+          "bounds"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": [
+    "schema_version",
+    "map_id",
+    "map_version",
+    "bounds",
+    "terrain",
+    "teams",
+    "generators",
+    "protected_regions"
+  ],
+  "additionalProperties": false
+}
