@@ -115,7 +115,7 @@ class L2BoundaryTests(unittest.TestCase):
                                          'direction_x':1,'direction_z':0}]})
         state = world.state
         arrow_id = next(iter(state['entities']))
-        payload = {'source':{'player_id':'red_1','life_index':1,'team_id':'red','entity_id':arrow_id},
+        payload = {'source':{'player_id':'red_1','life_index':1,'team_id':'red','entity_id':arrow_id,'entity_created_at':0},
                    'target':{'player_id':'blue_1','life_index':1},'mechanism':'arrow',
                    'amount':4,'knockback_x':0.2,'knockback_z':0}
         self.assertEqual(live_damage_target(payload,state),'blue_1')

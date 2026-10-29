@@ -691,7 +691,7 @@ def validate_damage_candidate(payload, state):
     """Validate lineage without requiring the original attacker or entity to survive."""
     _fields(payload,('source','target','mechanism','amount','knockback_x','knockback_z'),'damage candidate')
     source,target = payload['source'],payload['target']
-    _fields(source,('player_id','life_index','team_id','entity_id'),'damage source')
+    _fields(source,('player_id','life_index','team_id','entity_id','entity_created_at'),'damage source')
     _fields(target,('player_id','life_index'),'damage target')
     players = state['players']
     if source['player_id'] not in players or target['player_id'] not in players or players[source['player_id']]['team_id'] != source['team_id']:
@@ -708,6 +708,12 @@ def validate_damage_candidate(payload, state):
             raise ValueError('Unknown damage source entity')
     if payload['mechanism'] == 'melee' and source['entity_id'] is not None or payload['mechanism'] != 'melee' and source['entity_id'] is None:
         raise ValueError('Damage mechanism/source mismatch')
+    if payload['mechanism']=='melee':
+        if source['entity_created_at'] is not None: raise ValueError('Invalid melee entity timestamp')
+    else:
+        integer(source['entity_created_at'],'damage entity created_at')
+        if source['entity_created_at'] > state['execution']['cursor']['tick']:
+            raise ValueError('Damage source creation lies in the future')
     _number(payload['amount'],'damage',minimum=0)
     _number(payload['knockback_x'],'knockback_x'); _number(payload['knockback_z'],'knockback_z')
 

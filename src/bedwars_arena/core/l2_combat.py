@@ -1,8 +1,4 @@
-"""L2 directional melee and one atomic phase-60 death/resource batch.
-
-Arrow/TNT handlers are deliberately not fabricated here. Their later phase-60
-integration must preserve the fixed qualification and source ordering contract.
-"""
+"""L2 phase-60 damage and one atomic death/resource batch."""
 from copy import deepcopy
 import math
 
@@ -53,25 +49,32 @@ def _killer(state, victim, tick, window):
     return last['player_id'] if killer is not None and killer['team_id']!=victim['team_id'] else None
 
 
-def _void_intents(state, tick):
-    due=[]; active=[]
+def _phase_intents(state, tick):
+    due=[]; voids=[]; damage=[]
     for raw in state['execution']['pending_intents']:
         if raw['target_phase']!=60: continue
-        if raw['kind']!='void_death_candidate':
-            raise ValueError('L2 arrow/TNT damage handlers are not implemented')
         if raw['created_at']!=tick: raise ValueError('Invalid void candidate time')
         due.append(raw)
-        payload=raw['payload']; player=state['players'].get(payload['player_id'])
-        if player is not None and player['life']['kind']=='alive' and player['life_index']==payload['life_index']:
-            active.append(raw)
-    return due, active
+        payload=raw['payload']
+        if raw['kind']=='void_death_candidate':
+            player=state['players'].get(payload['player_id'])
+            if player is not None and player['life']['kind']=='alive' and player['life_index']==payload['life_index']:
+                voids.append(raw)
+        elif raw['kind']=='damage_candidate':
+            from .l2_state import live_damage_target
+            if payload['mechanism'] not in ('arrow','tnt'):
+                raise ValueError('Only independent-entity damage may be queued')
+            if live_damage_target(payload,state) is not None: damage.append(raw)
+        else:
+            raise ValueError('Unsupported L2 phase-60 intent')
+    return due, voids, damage
 
 
 def resolve_melee_and_deaths(state, definitions, tick):
-    """Freeze melee qualification, settle sequential hits, then all deaths together."""
+    """Freeze eligibility; settle melee, arrow, TNT, then all deaths together."""
     _require_phase(state,tick,60)
     profile=definitions.profile.data; combat=profile['combat']; order=[r['player_id'] for r in definitions.scenario.data['players']]
-    due_intents,intents=_void_intents(state,tick)
+    due_intents,intents,damage_intents=_phase_intents(state,tick)
     voids={(i['payload']['player_id'],i['payload']['life_index']):i for i in intents}
     eligible=[]
     for pid in order:
@@ -85,43 +88,69 @@ def resolve_melee_and_deaths(state, definitions, tick):
     plan=ChangeSet.from_state(state); plan.consume_intents=[i['id'] for i in due_intents]
     players=deepcopy(state['players']); lethal={}
     outcomes=deepcopy(state['execution']['action_outcomes'])
+    attacks=[]
     for attacker_id,target_id in eligible:
-        attacker=players[attacker_id]; target=players[target_id]
-        attacker['cooldowns']['attack']=tick+combat['attack_interval_ticks']
-        life=target['life']
-        protected=any(e['effect_type']=='spawn_protection' and tick<e['expires_at'] for e in life['effects'])
-        if protected or tick<target['cooldowns'].get('hurt',0) or life['vitality']['health']<=0:
-            plan.emit(kind='melee_blocked',tick=tick,phase=60,
-                      payload={'player_id':attacker_id,'target_player_id':target_id,
-                               'reason':'protection' if protected else 'hurt_interval'})
-            continue
+        attacker=state['players'][attacker_id]; target=state['players'][target_id]
         held=attacker['life']['held_item']
         item=None if held is None else profile['inventory']['items'][held]
         base=combat['unarmed_damage'] if item is None else item['melee_damage']
         if item is not None and item['category']=='sword':
             level=state['teams'][attacker['team_id']]['upgrades'].get('sharpened_swords',0)
             base+=profile['upgrades']['attack_sword_damage_bonus'][level]
+        delta=_center(target)-_center(attacker)
+        if delta.length()==0:
+            spatial=attacker['life']['spatial']; delta=Vec2(spatial['facing_x'],spatial['facing_z'])
+        impulse=delta.normalized()*combat['knockback_per_hit']
+        attacks.append({'mechanism':'melee','player_id':attacker_id,'target_id':target_id,
+                        'target_life':target['life_index'],'amount':base,'impulse':impulse,'cause':None})
+    ranks={'arrow':0,'tnt':1}; roster_order={pid:i for i,pid in enumerate(order)}
+    damage_intents.sort(key=lambda raw:(ranks[raw['payload']['mechanism']],
+        raw['payload']['source']['entity_created_at'],raw['payload']['source']['entity_id'],
+        roster_order[raw['payload']['target']['player_id']],raw['id']))
+    for raw in damage_intents:
+        payload=raw['payload']; source=payload['source']; target=payload['target']
+        if (target['player_id'],target['life_index']) in voids: continue
+        target_player=state['players'][target['player_id']]
+        if target_player['team_id']==source['team_id'] and not (
+                payload['mechanism']=='tnt' and source['player_id']==target['player_id']):
+            continue
+        attacks.append({'mechanism':payload['mechanism'],'player_id':source['player_id'],
+                        'target_id':target['player_id'],'target_life':target['life_index'],
+                        'amount':payload['amount'],'impulse':Vec2(payload['knockback_x'],payload['knockback_z']),
+                        'cause':{'category':'intent','id':raw['id']}})
+    for hit in attacks:
+        attacker_id,target_id,mechanism=hit['player_id'],hit['target_id'],hit['mechanism']
+        attacker=players[attacker_id]; target=players[target_id]
+        if mechanism=='melee': attacker['cooldowns']['attack']=tick+combat['attack_interval_ticks']
+        if target['life']['kind']!='alive' or target['life_index']!=hit['target_life']: continue
+        life=target['life']
+        is_self=mechanism=='tnt' and attacker_id==target_id
+        protected=not is_self and any(e['effect_type']=='spawn_protection' and tick<e['expires_at'] for e in life['effects'])
+        if protected or tick<target['cooldowns'].get('hurt',0) or life['vitality']['health']<=0:
+            plan.emit(kind=f'{mechanism}_blocked',tick=tick,phase=60,caused_by=hit['cause'],
+                      payload={'player_id':attacker_id,'target_player_id':target_id,
+                               'reason':'protection' if protected else 'hurt_interval'})
+            continue
         armor=state['teams'][target['team_id']]['upgrades'].get('reinforced_armor',0)
         reduction=min(combat['armor_reduction_cap'],combat['armor_reduction'][target['progression']['armor_tier']]
                       +profile['upgrades']['armor_reduction_bonus'][armor])
-        damage=base*(1-reduction); vitality=life['vitality']
+        damage=hit['amount']*(1-reduction); vitality=life['vitality']
         absorbed=min(vitality['absorption'],damage)
         health=min(vitality['health'],max(0,damage-absorbed))
         if absorbed+health<=0: continue
         vitality['absorption']-=absorbed; vitality['health']-=health
         target['cooldowns']['hurt']=tick+combat['hurt_interval_ticks']
-        life['last_attacker']={'player_id':attacker_id,'attacked_at':tick}
+        if not is_self: life['last_attacker']={'player_id':attacker_id,'attacked_at':tick}
         remove_effects(target,'invisibility')
         interrupt_interaction(state,target,tick,'DAMAGED',outcomes)
         reset_regeneration(plan,definitions,target,tick)
-        delta=_center(target)-_center(attacker)
-        if delta.length()==0:
-            a=attacker['life']['spatial']; delta=Vec2(a['facing_x'],a['facing_z'])
-        impulse=delta.normalized()*combat['knockback_per_hit']; spatial=life['spatial']
-        knock=add_knockback(Vec2(spatial['knockback_x'],spatial['knockback_z']),impulse,profile['physics'])
+        spatial=life['spatial']
+        knock=add_knockback(Vec2(spatial['knockback_x'],spatial['knockback_z']),hit['impulse'],profile['physics'])
         spatial['knockback_x']=knock.x; spatial['knockback_z']=knock.z
-        if vitality['health']<=0: lethal[target_id]=attacker_id
-        plan.emit(kind='melee_hit',tick=tick,phase=60,
+        if vitality['health']<=0:
+            killer=_killer({'players':players},target,tick,combat['attribution_window_ticks']) if is_self else attacker_id
+            lethal[target_id]=(killer,mechanism)
+        plan.emit(kind=f'{mechanism}_hit',tick=tick,phase=60,caused_by=hit['cause'],
                   payload={'player_id':attacker_id,'target_player_id':target_id,
                            'absorption_damage':absorbed,'health_damage':health})
     dead=[]
@@ -130,11 +159,11 @@ def resolve_melee_and_deaths(state, definitions, tick):
         if before['life']['kind']!='alive': continue
         void=voids.get((pid,before['life_index']))
         if void is None and pid not in lethal: continue
-        killer=_killer(state,before,tick,combat['attribution_window_ticks']) if void else lethal[pid]
+        killer=_killer(state,before,tick,combat['attribution_window_ticks']) if void else lethal[pid][0]
         pos=void['payload']['position'] if void else before['life']['spatial']
         dead.append({'player_id':pid,'life_index':before['life_index'],'killer':killer,
                      'final':state['teams'][before['team_id']]['bed_state']['status']!='present',
-                     'reason':'void' if void else 'melee','x':pos['x'],'z':pos['z'],
+                     'reason':'void' if void else lethal[pid][1],'x':pos['x'],'z':pos['z'],
                      'resources':{key:before['life']['inventory'].get(key,0) for key in RESOURCE_PRIORITY},
                      'tallies':{key:{'received':0,'dropped':0,'destroyed':0} for key in RESOURCE_PRIORITY},
                      'entities':[]})
