@@ -11,7 +11,7 @@ import random
 import re
 from uuid import uuid4
 
-from .definitions import _center_box, _inside, _overlap, _rect, _supported
+from .definitions import _center_box, _inside, _overlap, _rect
 from .l2_definitions import L2Definitions, validate_l2_definitions
 from .messages import FactEvent, Intent, PHASES, ScheduledTask, fact_from_dict
 from .player import _fields, _number
@@ -217,6 +217,8 @@ def create_l2_state(definitions, *, seed, limits, match_id=None, preset=None):
         else:
             if type(spec['x']) is not int or type(spec['z']) is not int:
                 raise ValueError('TNT target must be an integer grid cell')
+            if _terrain_key(spec['x'],-1,spec['z']) not in state['terrain']:
+                raise ValueError('Invalid TNT position')
             due = profile['tnt']['fuse_ticks']
             state['entities'][entity_id] = {'entity_id':entity_id,'kind':kind,'created_at':0,
                 'detonate_at':due,'cell':{'x':spec['x'],'z':spec['z']},'source':source}
@@ -522,7 +524,9 @@ def validate_l2_state(state, definitions, *, boundary=False):
                 if type(cell['x']) is not int or type(cell['z']) is not int:
                     raise ValueError('Invalid TNT cell')
                 target = (cell['x'],cell['x']+1,cell['z'],cell['z']+1)
-                if not _inside(target,bounds) or not _supported(target,ground) or any(_overlap(target,ob) for ob in obstacles+regions):
+                # Once created, an independent TNT keeps its fuse even if a
+                # different explosion removes the bridge below it.
+                if not _inside(target,bounds) or any(_overlap(target,ob) for ob in obstacles+regions):
                     raise ValueError('Invalid TNT position')
                 key = (cell['x'],cell['z'])
                 if key in tnt_cells: raise ValueError('Duplicate TNT cell')
@@ -799,14 +803,14 @@ class L2Boundary:
 
     def snapshot(self):
         return {'kind':'bedwars-l2-world-boundary','schema_version':1,'runtime':runtime_info(),
-                'boundary_revision':'l2-s3-1','definition_ref':l2_definition_ref(self.definitions),
+                'boundary_revision':'l2-s4-1','definition_ref':l2_definition_ref(self.definitions),
                 'state':self.state}
 
     @classmethod
     def restore(cls,snapshot,definitions):
         _fields(snapshot,('kind','schema_version','runtime','boundary_revision','definition_ref','state'),'L2 snapshot')
         if (snapshot['kind'] != 'bedwars-l2-world-boundary' or type(snapshot['schema_version']) is not int or
-                snapshot['schema_version'] != 1 or snapshot['boundary_revision'] != 'l2-s3-1'):
+                snapshot['schema_version'] != 1 or snapshot['boundary_revision'] != 'l2-s4-1'):
             raise ValueError('Unsupported L2 snapshot')
         if snapshot['runtime'] != runtime_info() or snapshot['definition_ref'] != l2_definition_ref(definitions):
             raise ValueError('L2 snapshot runtime or definitions mismatch')
