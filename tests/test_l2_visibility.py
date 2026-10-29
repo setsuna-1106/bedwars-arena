@@ -80,6 +80,22 @@ class VisibilityTests(unittest.TestCase):
         shared=self.frame(self.world({'players':players})).observe('red_1')
         self.assertIn('blue_1',[player['player_id'] for player in shared['visible_enemies']])
 
+    def test_respawning_teammate_stops_contributing_shared_vision(self):
+        players={'red_1':{'x':-6,'z':45},'red_2':{'x':6,'z':46},
+                 'red_3':{'x':-6,'z':45},'blue_1':{'x':6.01,'z':45}}
+        world=self.world({'players':players})
+        before=self.frame(world).observe('red_1')
+        self.assertIn('blue_1',[player['player_id'] for player in before['visible_enemies']])
+        plan=ChangeSet.from_state(world.state); player=deepcopy(world.state['players']['red_2'])
+        player['life']={'kind':'respawning','died_at':0,'respawn_at':60}
+        plan.players['red_2']=player
+        plan.add_tasks.append(ScheduledTask.create(task_id=plan.allocate(),kind='respawn',created_at=0,
+            execute_at=60,phase=10,source_order=1,
+            payload={'player_id':'red_2','life_index':1,'respawn_at':60}))
+        world.commit(plan); after=self.frame(world).observe('red_1')
+        self.assertNotIn('blue_1',[player['player_id'] for player in after['visible_enemies']])
+        self.assertEqual(next(team for team in after['teams'] if team['team_id']=='red')['remaining_players'],3)
+
     def test_public_target_failures_do_not_reveal_hidden_state(self):
         self.assertEqual({public_reason(reason) for reason in
                           ('TARGET_GONE','TARGET_CHANGED','TARGET_HIDDEN','UNKNOWN_REFERENCE',

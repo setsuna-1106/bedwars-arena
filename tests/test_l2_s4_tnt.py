@@ -140,9 +140,10 @@ class L2S4TntTests(unittest.TestCase):
         for key,kind in (('9,-1,0','wool'),('9,0,0','end_stone'),('9,-1,1','wool'),
                          ('6,0,0','wood'),('5,0,0','wood'),('7,0,2','end_stone')):
             plan.terrain[key]={'instance_id':plan.allocate(),'kind':kind}
-        player=deepcopy(world.state['players']['blue_1'])
-        player['life']['spatial'].update(x=9.5,z=1.5,facing_x=-1,facing_z=0)
-        plan.players['blue_1']=player
+        for pid in ('blue_1','red_2'):
+            player=deepcopy(world.state['players'][pid])
+            player['life']['spatial'].update(x=9.5,z=1.5,facing_x=-1,facing_z=0)
+            plan.players[pid]=player
         eid=plan.allocate(); plan.entities[eid]={'entity_id':eid,'kind':'ground_item','item_key':'gold','quantity':1,
             'spatial':{'x':9.5,'z':1.5,'y':0.125},'created_at':0,'pickup_ready_at':100,'expires_at':2400,
             'source':{'kind':'preset','source_id':'training'}}
@@ -163,6 +164,12 @@ class L2S4TntTests(unittest.TestCase):
         self.assertIn(later,state['entities']); self.assertEqual(state['entities'][later]['detonate_at'],81)
         self.assertEqual(state['players']['blue_1']['life']['kind'],'respawning')
         self.assertEqual(next(f['payload']['reason'] for f in world.last_facts if f['kind']=='player_died'),'void')
+        self.assertEqual(state['players']['red_2']['life']['kind'],'respawning')
+        ally_death=next(f['payload'] for f in world.last_facts
+                        if f['kind']=='player_died' and f['payload']['player_id']=='red_2')
+        self.assertEqual(ally_death['reason'],'void')
+        self.assertFalse(any(f['kind']=='tnt_hit' and f['payload']['target_player_id']=='red_2'
+                             for f in world.last_facts))
         world.step(); self.assertNotIn(later,world.state['entities'])
         self.assertIn('tnt_exploded',[f['kind'] for f in world.last_facts])
 
