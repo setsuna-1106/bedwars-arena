@@ -22,6 +22,8 @@ from .world import WorldEngine, WorldFault
 
 class L2S3Engine(WorldEngine, L2Boundary):
     """Advance the implemented S3 subset with explicit temporary limits."""
+    boundary_engine='s3-v1'
+    policy_action_kinds=frozenset({'turn','select_item','move','cancel','attack','consume','break_bed','buy_upgrade'})
     @classmethod
     def create(cls,definitions,*,seed,limits,match_id=None,preset=None):
         state,facts=create_l2_state(definitions,seed=seed,limits=limits,match_id=match_id,preset=preset)
@@ -29,8 +31,7 @@ class L2S3Engine(WorldEngine, L2Boundary):
 
     @classmethod
     def restore(cls,snapshot,definitions):
-        boundary=L2Boundary.restore(snapshot,definitions)
-        return cls(definitions,boundary.state)
+        return L2Boundary.restore.__func__(cls,snapshot,definitions)
 
     def _validate(self,value):
         validate_l2_state(value,self.definitions)
@@ -107,6 +108,12 @@ class L2S3Engine(WorldEngine, L2Boundary):
         if task.kind=='expire_ground_item': return expire_ground(self._state,task)
         raise ValueError(f'No S3 handler for scheduled task {task.kind!r}')
 
+    def _purchase_plan(self,tick,request):
+        if request['kind']=='buy_upgrade': return buy_upgrade(self._state,self.definitions,tick,request)
+        plan=ChangeSet.from_state(self._state)
+        _request_finish(plan,self._state,request,tick,'FEATURE_UNAVAILABLE')
+        return plan
+
     def _process_gameplay_phase(self,tick,phase,work,budget):
         if phase not in (32,35,40,45,50): return work
         state=self._state; roster=[row['player_id'] for row in self.definitions.scenario.data['players']]
@@ -120,7 +127,7 @@ class L2S3Engine(WorldEngine, L2Boundary):
             candidates=[('bed_check',pid,None) for pid in roster]
         elif phase==40:
             due=[r for r in state['execution']['pending_requests'] if r['tick']==tick and r['phase']==40]
-            candidates=[('upgrade' if r['kind']=='buy_upgrade' else 'unavailable',r,None)
+            candidates=[('purchase',r,None)
                         for r in sorted(due,key=lambda r:(order[r['player_id']],r['request_id']))]
         elif phase==45:
             candidates=[('consume',pid,None) for pid in roster]
@@ -133,7 +140,7 @@ class L2S3Engine(WorldEngine, L2Boundary):
             if work>budget: raise ValueError('Work budget exceeded')
             if kind=='pickup': plan=pickup(self._state,self.definitions,tick,first,second)
             elif kind=='bed_check': plan=check_bed_action(self._state,self.definitions,tick,first)
-            elif kind=='upgrade': plan=buy_upgrade(self._state,self.definitions,tick,first)
+            elif kind=='purchase': plan=self._purchase_plan(tick,first)
             elif kind=='consume': plan=complete_consumption(self._state,self.definitions,tick,first)
             elif kind=='bed_complete': plan=complete_bed_break(self._state,self.definitions,tick,first)
             else:

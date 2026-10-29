@@ -8,7 +8,7 @@
 
 **当前阶段：L1 P9 集成验收已完成（0.1.0.dev0）。** 已可运行、重放二维 2v2 对局，并使用共享参数 PPO 完成跨局采样、更新、冻结评估及检查点恢复。[标准 40 局矩阵](docs/l1/p9-delivery.md)全部在 1100 tick 截断，没有自然胜负；真实浏览器视觉检查仍待完成，训练效果也尚未得到证明。L2–L4 不属于本次交付。
 
-**L2 S0–S1 已完成，S3 进行中：** 基线见 [S0 报告](docs/l2/s0-baseline.md)，状态和协议见 [S1 协议](docs/l2/s1-protocol.md)，S3 受控机制及未完成项见 [S3 状态](docs/l2/s3-status.md)。S2 与完整 L2 tick 推进尚未实现，正式工程容量尚未确定；下方历史规划进度以此更新为准。
+**L2 S4–S5 受限机制已实现并验证：** 基线及协议见 [S0](docs/l2/s0-baseline.md)、[S1](docs/l2/s1-protocol.md)，弓箭与 TNT 见 [S4](docs/l2/s4-tnt.md)，陷阱与授权观察见 [S5](docs/l2/s5-traps-visibility.md)。[S3](docs/l2/s3-status.md) 完整联调、S2 普通玩法、自然终局、S6 Runner/训练及正式容量仍未完成；完整 L2 对局入口保持关闭。
 
 ## 快速开始
 

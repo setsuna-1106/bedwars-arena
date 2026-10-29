@@ -4,4 +4,4 @@ S4 的伤害阶段使用同一个 60 阶段批次：阶段开始固定近战资�
 
 实际伤害分别经过敌方出生保护、受击间隔、防具、吸收和普通生命；自身 TNT 不受出生保护阻挡，不更新最近敌方归因。自身 TNT 致死按环境死亡使用窗口内最近敌方归因；所有死亡和四种资源仍按同一原子批次结算。`tests/test_l2_s4_damage.py` 验证类别顺序、仅自身 TNT 穿过保护，以及来源已淘汰时仍计击杀但销毁其待收资源。
 
-箭飞行与 TNT 放置、爆炸已接入，见 [S4.1](s4-arrow.md) 和 [S4.2](s4-tnt.md)；S5 的权限反馈仍需联合验收。规则依据 [BW-COMBAT-01–02、BW-LIFE-01–06](../rules/hypixel-bedwars.md) 和已采用的 L2 参数表。
+箭飞行与 TNT 放置、爆炸已接入，见 [S4.1](s4-arrow.md) 和 [S4.2](s4-tnt.md)；[S5](s5-traps-visibility.md)记录授权反馈与配对世界验证。规则依据 [BW-COMBAT-01–02、BW-LIFE-01–06](../rules/hypixel-bedwars.md) 和已采用的 L2 参数表。

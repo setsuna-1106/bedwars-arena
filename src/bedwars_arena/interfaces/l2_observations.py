@@ -5,6 +5,8 @@ import math
 
 from bedwars_arena.core.l2_state import L2Boundary, validate_l2_state
 from bedwars_arena.core.time import identifier, integer
+from bedwars_arena.core.l2_traps import INTERNAL_TO_PUBLIC
+from .l2_action_mask import action_mask
 from .l2_feedback import public_reason, public_result
 from .l2_public_refs import PublicReferenceState
 from .l2_visibility import L2Visibility
@@ -41,39 +43,49 @@ def _visible_enemy(player):
 
 def _feedback(state,player_id,round_id):
     execution=state['execution']
+    earlier=[tick for identifier,tick in execution['round_history'].items()
+             if identifier!=round_id and tick<state['tick']]
+    since=max(earlier,default=state['tick'])
+    previous_ids={identifier for identifier,tick in execution['round_history'].items()
+                  if identifier!=round_id and tick==since}
     results=[]
     for _,entry in sorted(execution['request_records'].get(player_id,{}).items()):
         value=entry['result']
-        if value['decision_round_id'] == round_id or value['processed_tick'] is None:
+        if (value['decision_round_id'] == round_id or value['processed_tick'] is None or
+                not since<value['processed_tick']<=state['tick']):
             continue
         results.append(public_result(value))
     errors=[{'reason':public_reason(error['reason']),'decision_round_id':error.get('decision_round_id')}
             for error in execution['packet_errors'].get(player_id,[])
-            if isinstance(error,dict) and error.get('decision_round_id') != round_id and isinstance(error.get('reason'),str)]
+            if isinstance(error,dict) and error.get('decision_round_id') in previous_ids and isinstance(error.get('reason'),str)]
     outcomes=[{'request_id':item['request_id'],'at_tick':item['at_tick'],
                'status':item['status'],'reason':public_reason(item['reason'])}
-              for item in execution['action_outcomes'].get(player_id,[])]
-    previous=execution['round']
-    since=previous['observed_tick'] if previous is not None else state['tick']
-    hits=[]
+              for item in execution['action_outcomes'].get(player_id,[]) if since<item['at_tick']<=state['tick']]
+    hits=[]; alarms=[]; team_id=state['players'][player_id]['team_id']
     for encoded in execution['seen_messages'].values():
         raw=json.loads(encoded)
         if (raw['category']=='fact' and raw['kind'] in ('melee_hit','arrow_hit','tnt_hit') and
                 since<raw['happened_at']<=state['tick'] and raw['payload'].get('player_id')==player_id and
                 raw['payload'].get('target_player_id')!=player_id):
             hits.append({'kind':'hit','tick':raw['happened_at']})
+        if (raw['category']=='fact' and raw['kind']=='trap_triggered' and
+                since<raw['happened_at']<=state['tick'] and raw['payload'].get('team_id')==team_id):
+            alarms.append({'team_id':team_id,'trap_type':raw['payload']['trap_type'],'tick':raw['happened_at']})
     hits.sort(key=lambda value:value['tick'])
-    if len(hits)>state['execution_limits']['pending_feedback_per_player']:
+    alarms.sort(key=lambda value:(value['tick'],value['trap_type']))
+    if len(hits)+len(alarms)>state['execution_limits']['pending_feedback_per_player']:
         raise ValueError('L2 feedback budget exceeded')
-    return {'request_results':results,'packet_errors':errors,'action_outcomes':outcomes,'hit_events':hits}
+    return {'request_results':results,'packet_errors':errors,'action_outcomes':outcomes,
+            'hit_events':hits,'trap_alarms':alarms}
 
 
 class L2ObservationFrame:
     """One immutable common boundary projected separately for each player."""
-    def __init__(self,definitions,state,references,round_id):
+    def __init__(self,definitions,state,references,round_id,*,enabled_actions=()):
         validate_l2_state(state,definitions,boundary=True)
         identifier(round_id,'decision round id')
         self._state=deepcopy(state); self._definitions=definitions; self._round_id=round_id
+        self._enabled_actions=frozenset(enabled_actions)
         self._visibility=L2Visibility(self._state,definitions)
         self._references=references.update(self._visibility)
         self._visible_ids={team['team_id']:set(self._visibility.dynamic_instances(team['team_id']))
@@ -131,7 +143,7 @@ class L2ObservationFrame:
                           'eliminated':available==0,'remaining_players':available})
         team_state=state['teams'][team_id]
         own_team={'upgrades':deepcopy(team_state['upgrades']),
-                  'traps':[trap['trap_type'] for trap in team_state['trap_queue']]}
+                  'traps':[INTERNAL_TO_PUBLIC[trap['trap_type']] for trap in team_state['trap_queue']]}
         chests=[]
         if me['life']['kind']=='alive':
             spatial=me['life']['spatial']
@@ -145,12 +157,14 @@ class L2ObservationFrame:
                 if not visibility.terrain.line_of_sight(Vec2(spatial['x'],spatial['z']),Vec2(target['x'],target['z'])):
                     continue
                 chests.append({'team_id':owner,'inventory':deepcopy(state['containers'][owner]['inventory'])})
-        return {'protocol_version':1,'match_id':state['match_id'],'decision_round_id':self._round_id,
+        observation={'protocol_version':1,'match_id':state['match_id'],'decision_round_id':self._round_id,
                 'observed_tick':state['tick'],'self_player_id':player_id,'team_id':team_id,
                 'definitions':deepcopy(state['definition_ref']),'static_map':deepcopy(map_data),
                 'rules':deepcopy(profile),'teams':teams,'own_team':own_team,'teammates':own,
                 'visible_enemies':enemies,'visible_cells':cells,'visible_objects':objects,
                 'accessible_chests':chests,'feedback':_feedback(state,player_id,self._round_id)}
+        observation['action_mask']=action_mask(observation,self._enabled_actions)
+        return observation
 
 
 class L2MatchBoundary:
@@ -170,7 +184,8 @@ class L2MatchBoundary:
         if current is not None:
             if not current['sealed']: raise ValueError('Cannot restore an unsealed match boundary')
             if current['observed_tick']==state['tick']:
-                frame=L2ObservationFrame(world.definitions,state,self._references,current['id'])
+                frame=L2ObservationFrame(world.definitions,state,self._references,current['id'],
+                                         enabled_actions=getattr(world,'policy_action_kinds',()))
                 if frame.references.data != self._references.data:
                     raise ValueError('Snapshot is missing visible reference assignments')
                 if state['tick'] == self._start_tick:
@@ -187,7 +202,8 @@ class L2MatchBoundary:
 
     def open_round(self,round_id):
         # Allocate every team's visible references before changing the world. Failure is atomic.
-        frame=L2ObservationFrame(self._world.definitions,self._world.state,self._references,round_id)
+        frame=L2ObservationFrame(self._world.definitions,self._world.state,self._references,round_id,
+                                 enabled_actions=getattr(self._world,'policy_action_kinds',()))
         self._world.open_round(round_id)
         self._references=frame.references
         self._frame=frame
@@ -200,7 +216,10 @@ class L2MatchBoundary:
         if self._frame is None: raise ValueError('Open a decision round first')
         state=self._world.state
         if player_id not in state['players']: raise ValueError('Unknown player')
-        return self._frame.resolve_target(state['players'][player_id]['team_id'],reference)
+        team_id=state['players'][player_id]['team_id']
+        visibility=L2Visibility(state,self._world.definitions)
+        references=PublicReferenceState(self._world.definitions,state,self._references.data)
+        return references.resolve(team_id,reference,set(visibility.dynamic_instances(team_id)))
 
     def receive_actions_batch(self,packets): return self._world.receive_actions_batch(packets)
     def receive_actions(self,packet): return self._world.receive_actions(packet)

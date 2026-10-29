@@ -733,6 +733,7 @@ def live_damage_target(payload, state):
 
 class L2Boundary:
     """Validated state, request intake and atomic commits; no tick processor."""
+    boundary_engine='boundary-v1'
     def __init__(self,definitions,state,*,initial_facts=()):
         validate_l2_state(state,definitions,boundary=True)
         self.definitions = definitions
@@ -802,16 +803,19 @@ class L2Boundary:
         return tuple(fact.to_dict() for fact in facts)
 
     def snapshot(self):
-        return {'kind':'bedwars-l2-world-boundary','schema_version':1,'runtime':runtime_info(),
-                'boundary_revision':'l2-s4-1','definition_ref':l2_definition_ref(self.definitions),
+        return {'kind':'bedwars-l2-world-boundary','schema_version':2,'runtime':runtime_info(),
+                'boundary_revision':'l2-s5-1','boundary_engine':self.boundary_engine,
+                'definition_ref':l2_definition_ref(self.definitions),
                 'state':self.state}
 
     @classmethod
     def restore(cls,snapshot,definitions):
-        _fields(snapshot,('kind','schema_version','runtime','boundary_revision','definition_ref','state'),'L2 snapshot')
+        _fields(snapshot,('kind','schema_version','runtime','boundary_revision','boundary_engine','definition_ref','state'),'L2 snapshot')
         if (snapshot['kind'] != 'bedwars-l2-world-boundary' or type(snapshot['schema_version']) is not int or
-                snapshot['schema_version'] != 1 or snapshot['boundary_revision'] != 'l2-s4-1'):
+                snapshot['schema_version'] != 2 or snapshot['boundary_revision'] != 'l2-s5-1'):
             raise ValueError('Unsupported L2 snapshot')
+        if snapshot['boundary_engine'] != cls.boundary_engine:
+            raise ValueError('L2 snapshot engine mismatch')
         if snapshot['runtime'] != runtime_info() or snapshot['definition_ref'] != l2_definition_ref(definitions):
             raise ValueError('L2 snapshot runtime or definitions mismatch')
         return cls(definitions,deepcopy(snapshot['state']))

@@ -4,6 +4,7 @@ import unittest
 
 from bedwars_arena.core.l2_definitions import load_l2_definitions
 from bedwars_arena.core.l2_s4_engine import L2S4Engine
+from bedwars_arena.core.messages import ScheduledTask
 from bedwars_arena.core.transactions import ChangeSet
 from test_l2_life import LIMITS
 from test_l2_s3_engine import send, req
@@ -88,6 +89,19 @@ class L2S4ArrowTests(unittest.TestCase):
         self.assertEqual(world.state['players']['red_1']['life']['vitality']['health'],16)
         self.assertEqual(world.state['players']['red_1']['life']['interaction']['kind'],'shoot')
 
+    def test_cancel_and_switch_held_item_interrupt_charge_without_spending_arrow(self):
+        preset={'players':{'red_1':{'x':0,'z':0,'facing_x':1,'facing_z':0,
+                 'inventory':{'wooden_sword':1,'shears':1,'bow':1,'arrow':1},'held_item':'bow'}}}
+        for kind,payload in (('cancel',{'channel':'interaction'}),('select_item',{'item':'wooden_sword'})):
+            with self.subTest(kind=kind):
+                world=self.world(preset); send(world,'r0',{'red_1':[req('shoot','shoot',{})]}); world.step()
+                send(world,'r1',{'red_1':[req('interrupt',kind,payload)]}); world.step()
+                for _ in range(20): world.step()
+                life=world.state['players']['red_1']['life']
+                self.assertIsNone(life['interaction'])
+                self.assertEqual(life['inventory']['arrow'],1)
+                self.assertFalse(any(e['kind']=='arrow' for e in world.state['entities'].values()))
+
     def test_same_time_terrain_wins_and_player_tie_uses_roster(self):
         preset={'players':{'blue_1':{'x':2.7,'z':1.3,'protection_ticks':0}},
                 'entities':[{'kind':'arrow','player_id':'red_1','x':3.5,'z':1,'direction_x':-1,'direction_z':0}]}
@@ -113,6 +127,23 @@ class L2S4ArrowTests(unittest.TestCase):
         player=deepcopy(world.state['players']['red_1']); player['life']={'kind':'eliminated','eliminated_at':0,'reason':'final_death'}
         plan.players['red_1']=player; world.commit(plan)
         world.step(); world.step()
+        self.assertEqual(world.state['players']['red_1']['stats']['kills'],1)
+        death=next(f['payload'] for f in world.last_facts if f['kind']=='player_died')
+        self.assertEqual(death['killer_id'],'red_1')
+        self.assertEqual(death['resources']['gold']['destroyed'],7)
+
+    def test_source_waiting_to_respawn_keeps_credit_but_receives_no_resources(self):
+        preset={'players':{'blue_1':{'x':2,'z':5,'health':3,'protection_ticks':0,
+                            'inventory':{'wooden_sword':1,'shears':1,'gold':7}}},
+                'entities':[{'kind':'arrow','player_id':'red_1','x':0,'z':5,'direction_x':1,'direction_z':0}]}
+        world=self.world(preset); plan=ChangeSet.from_state(world.state)
+        player=deepcopy(world.state['players']['red_1'])
+        player['life']={'kind':'respawning','died_at':0,'respawn_at':60}; plan.players['red_1']=player
+        plan.add_tasks.append(ScheduledTask.create(task_id=plan.allocate(),kind='respawn',created_at=0,
+            execute_at=60,phase=10,source_order=0,
+            payload={'player_id':'red_1','life_index':1,'respawn_at':60}))
+        world.commit(plan); world.step(); world.step()
+        self.assertEqual(world.state['players']['red_1']['life']['kind'],'respawning')
         self.assertEqual(world.state['players']['red_1']['stats']['kills'],1)
         death=next(f['payload'] for f in world.last_facts if f['kind']=='player_died')
         self.assertEqual(death['killer_id'],'red_1')

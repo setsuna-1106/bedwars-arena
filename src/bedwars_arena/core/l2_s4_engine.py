@@ -9,10 +9,13 @@ from .world import WorldEngine, WorldFault
 
 class L2S4Engine(L2S3Engine):
     """Temporary-test S4 engine; incomplete mechanisms still fail closed."""
+    boundary_engine='s4-v1'
+    policy_action_kinds=L2S3Engine.policy_action_kinds | {'shoot','place_tnt'}
+    supports_traps=False
     def step(self):
         if self._fault is not None:
             raise WorldFault('Faulted world cannot advance; restore a complete snapshot')
-        if any(team['trap_queue'] for team in self._state['teams'].values()):
+        if not self.supports_traps and any(team['trap_queue'] for team in self._state['teams'].values()):
             raise WorldFault('S5 traps are not supported by the S4 engine')
         for player in self._state['players'].values():
             life=player['life']
