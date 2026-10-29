@@ -1,5 +1,6 @@
 """L2 player projections and complete match-boundary reference persistence."""
 from copy import deepcopy
+import json
 import math
 
 from bedwars_arena.core.l2_state import L2Boundary, validate_l2_state
@@ -52,7 +53,18 @@ def _feedback(state,player_id,round_id):
     outcomes=[{'request_id':item['request_id'],'at_tick':item['at_tick'],
                'status':item['status'],'reason':public_reason(item['reason'])}
               for item in execution['action_outcomes'].get(player_id,[])]
-    return {'request_results':results,'packet_errors':errors,'action_outcomes':outcomes}
+    previous=execution['round']
+    since=previous['observed_tick'] if previous is not None else state['tick']
+    hits=[]
+    for encoded in execution['seen_messages'].values():
+        raw=json.loads(encoded)
+        if (raw['category']=='fact' and raw['kind']=='melee_hit' and
+                since<raw['happened_at']<=state['tick'] and raw['payload'].get('player_id')==player_id):
+            hits.append({'kind':'hit','tick':raw['happened_at']})
+    hits.sort(key=lambda value:value['tick'])
+    if len(hits)>state['execution_limits']['pending_feedback_per_player']:
+        raise ValueError('L2 feedback budget exceeded')
+    return {'request_results':results,'packet_errors':errors,'action_outcomes':outcomes,'hit_events':hits}
 
 
 class L2ObservationFrame:
@@ -156,14 +168,15 @@ class L2MatchBoundary:
         current=state['execution']['round']
         if current is not None:
             if not current['sealed']: raise ValueError('Cannot restore an unsealed match boundary')
-            frame=L2ObservationFrame(world.definitions,state,self._references,current['id'])
-            if frame.references.data != self._references.data:
-                raise ValueError('Snapshot is missing visible reference assignments')
-            if state['tick'] == self._start_tick:
-                for team,entry in self._references.data['teams'].items():
-                    if set(entry['instances']) != frame._visible_ids[team]:
-                        raise ValueError('Initial boundary has non-visible reference assignments')
-            self._frame=frame
+            if current['observed_tick']==state['tick']:
+                frame=L2ObservationFrame(world.definitions,state,self._references,current['id'])
+                if frame.references.data != self._references.data:
+                    raise ValueError('Snapshot is missing visible reference assignments')
+                if state['tick'] == self._start_tick:
+                    for team,entry in self._references.data['teams'].items():
+                        if set(entry['instances']) != frame._visible_ids[team]:
+                            raise ValueError('Initial boundary has non-visible reference assignments')
+                self._frame=frame
         elif state['tick'] == self._start_tick and any(
                 entry['instances'] for entry in self._references.data['teams'].values()):
             raise ValueError('Initial boundary cannot contain references before observation')
@@ -192,6 +205,16 @@ class L2MatchBoundary:
     def receive_actions(self,packet): return self._world.receive_actions(packet)
     def seal_round(self): self._world.seal_round()
 
+    def advance(self):
+        """Advance a supported engine one tick without returning private state."""
+        state=self._world.state
+        if state['tick']-self._start_tick >= self._limit:
+            raise ValueError('External episode limit already reached')
+        advance=getattr(self._world,'step',None)
+        if not callable(advance): raise ValueError('L2 world tick processor is unavailable')
+        published=advance(); self._frame=None
+        return {'tick':published['tick'],'truncated':published['tick']-self._start_tick>=self._limit}
+
     def snapshot(self):
         current=self._world.state['execution']['round']
         if current is not None and not current['sealed']:
@@ -201,7 +224,7 @@ class L2MatchBoundary:
                 'episode':{'start_tick':self._start_tick,'limit_ticks':self._limit,'decision_interval':self._interval}}
 
     @classmethod
-    def restore(cls,snapshot,definitions):
+    def restore(cls,snapshot,definitions,*,world_type=L2Boundary):
         if not isinstance(snapshot,dict) or set(snapshot) != {'kind','schema_version','world','public_references','episode'}:
             raise ValueError('Invalid L2 match snapshot')
         if snapshot['kind'] != 'bedwars-l2-match-boundary' or type(snapshot['schema_version']) is not int or snapshot['schema_version'] != 1:
@@ -209,6 +232,8 @@ class L2MatchBoundary:
         episode=snapshot['episode']
         if not isinstance(episode,dict) or set(episode) != {'start_tick','limit_ticks','decision_interval'}:
             raise ValueError('Invalid L2 episode configuration')
-        world=L2Boundary.restore(snapshot['world'],definitions)
+        if not isinstance(world_type,type) or not issubclass(world_type,L2Boundary):
+            raise ValueError('Invalid L2 world type')
+        world=world_type.restore(snapshot['world'],definitions)
         return cls(world,episode_limit_ticks=episode['limit_ticks'],decision_interval=episode['decision_interval'],
                    start_tick=episode['start_tick'],references=snapshot['public_references'])

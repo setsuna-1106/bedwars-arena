@@ -12,8 +12,8 @@ class WorldFault(RuntimeError):
 
 class WorldEngine:
     def __init__(self, definitions, state, *, initial_facts=()):
-        validate_state(state, definitions, boundary=True)
         self._definitions = definitions
+        self._validate_boundary(state)
         self._state = deepcopy(state)
         self._published = deepcopy(state)
         self._initial_facts = tuple(deepcopy(initial_facts))
@@ -58,7 +58,7 @@ class WorldEngine:
         if self._fault is not None or self._state['result'] is not None:
             raise WorldFault('World cannot accept input after fault or result')
         candidate['execution']['revision'] += 1
-        validate_state(candidate,self.definitions,boundary=True)
+        self._validate_boundary(candidate)
         self._state=candidate
         self._published=deepcopy(candidate)
 
@@ -128,8 +128,14 @@ class WorldEngine:
     def _validate(self, value):
         validate_state(value, self.definitions)
 
+    def _validate_boundary(self, value):
+        validate_state(value, self.definitions, boundary=True)
+
+    def _budget(self):
+        return self.definitions.profile.data['budget']
+
     def _commit(self, plan: ChangeSet):
-        candidate, facts = apply_plan(self._state, plan, budget=self.definitions.profile.data['budget'],
+        candidate, facts = apply_plan(self._state, plan, budget=self._budget(),
                                       validate=self._validate)
         self._state = candidate
         self._phase_has_batch_commit = True
@@ -339,7 +345,7 @@ class WorldEngine:
         if current is not None and current['observed_tick']==self._state['tick'] and not current['sealed']:
             raise ValueError('Seal the decision round before advancing')
         tick = self._state['tick'] + 1
-        budget = self.definitions.profile.data['budget']['work_items_per_tick']
+        budget = self._budget()['work_items_per_tick']
         work = 0
         self._working_facts = []
         phase_start = self._state
@@ -376,7 +382,7 @@ class WorldEngine:
                     raise ValueError('Work budget exceeded')
             candidate = self._state.copy()
             candidate['tick'] = tick
-            validate_state(candidate, self.definitions, boundary=True)
+            self._validate_boundary(candidate)
             self._state = candidate
             self._published = deepcopy(candidate)
             self._last_facts = tuple(self._working_facts)
