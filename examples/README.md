@@ -5,3 +5,5 @@
 策略使用公开观测并返回请求列表，Runner 负责对局身份、轮次封口和逐 tick 推进。[P7 受控演示](l1-p7-showcase.py)生成可定位回收、失床后淘汰与碰撞的离线回放；[四样本重放脚本](l1-p7-four-matches.py)按计划检查不同席位和快照边界。[PPO 受控 2v2 预置](l1-ppo-controlled-2v2.json)及[单世界吞吐测量](l1-benchmark.py)用于 P8 功能验收；训练、恢复命令和不对称预置限制见 [P8 说明](../docs/l1/p8-training.md)。独立进程策略接入仍待后续工作。
 
 P9 的[矩阵运行](l1-p9-matrix.py)、[双进程调度](l1-p9-parallel.py)、[快照重放](l1-p9-verify.py)和[结果审计](l1-p9-report.py)示例及实际结果见 [P9 说明](../docs/l1/p9-delivery.md)。并行仅用于独立世界，不改变同局内规则顺序。
+
+L2 P0 的 [L1 短测探针](l2-s0-probe.py)和[配对运行器](l2-s0-benchmark.py)比较标准、实体密集与多人持续移动；临时限额、复现命令及计时限制见 [S0 基线报告](../docs/l2/s0-baseline.md)。这些示例不实现 L2 玩法。

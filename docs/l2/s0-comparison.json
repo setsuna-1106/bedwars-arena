@@ -1,0 +1,49 @@
+{
+  "comparisons": [
+    {
+      "both_replayed": true,
+      "identical_record_hashes": {
+        "events.jsonl": "f1d82fa0014c06ad9fccf3235958380ecafd3ef9adbe04b06a4d3e4d1aa4483f",
+        "final-snapshot.json": "084f0dea6b98d556340a13079439f84aa3fc41fcdc59f91f71d7ea3273a7f829",
+        "frames.jsonl": "816ec3fe386e09fee096d54286ea65214cf20b2b5157ad5bbc1de4278525c05c",
+        "inputs.jsonl": "62e7075705dc88118732badc8628024887efcf654a3c08db2883c3ad0d565d99",
+        "rounds.jsonl": "ad2759b6e2c14758c2209a303f0e9e8eab228dfcd8409baed22b5adbf2e96ac0"
+      },
+      "plain_run_seconds": 1.7539607919752598,
+      "profiled_run_seconds": 7.005657250061631,
+      "scenario": "standard"
+    },
+    {
+      "both_replayed": true,
+      "identical_record_hashes": {
+        "events.jsonl": "07cb842af4f9b68131b82e5a3d1d8ab300a3138763202a47f230dcc0a776269f",
+        "final-snapshot.json": "cbfce492b2676dd09a2615e16058579c32011c9ed48cf1acafb463a198413f70",
+        "frames.jsonl": "4f66eb926b7c597771a0f09682cfe21a9ff2f393b16162eac1bb29f5c2839503",
+        "inputs.jsonl": "4a20d83b89650c5deb5c5c9b78ed162a9df641b484a20f12f45edf9f3623b629",
+        "rounds.jsonl": "588da04821bb4521df28b62ba9ee49d2fd7200250886b88a909d0d3469a9f8eb"
+      },
+      "plain_run_seconds": 5.187361916061491,
+      "profiled_run_seconds": 18.490618541953154,
+      "scenario": "entity_dense"
+    },
+    {
+      "both_replayed": true,
+      "identical_record_hashes": {
+        "events.jsonl": "064c9bc5e613059296ebd297c4cd5daba3a2b45413b8b0083e5571668984ee97",
+        "final-snapshot.json": "02c67652d682ec486c0de409af6df9f6bbc9bc70b52ceaff30d280a669933aa2",
+        "frames.jsonl": "77fae2d44c4e78c7288788cced3067a1912f34a9229ff3914db1d86a1f1425c2",
+        "inputs.jsonl": "c49ee4d7bd057f49586dc48cd4590fde6bbf5d56b341435b632c134d58398a01",
+        "rounds.jsonl": "0fca62b06bd17faea937df27b2f9aac6e16bc2a35309956985ab2474b7de8907"
+      },
+      "plain_run_seconds": 4.041777666890994,
+      "profiled_run_seconds": 14.51696570799686,
+      "scenario": "continuous"
+    }
+  ],
+  "elapsed_seconds": 71.1298330000136,
+  "kind": "l2-s0-paired-benchmark-v1",
+  "probe_script_sha256": "4c7c8a4eab50eb1db69037da252c3384bb52390a866eababf79667baeca82af7",
+  "seed": 101,
+  "ticks_per_case": 60,
+  "wall_budget_seconds": 1800.0
+}
