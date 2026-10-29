@@ -58,8 +58,9 @@ def _feedback(state,player_id,round_id):
     hits=[]
     for encoded in execution['seen_messages'].values():
         raw=json.loads(encoded)
-        if (raw['category']=='fact' and raw['kind']=='melee_hit' and
-                since<raw['happened_at']<=state['tick'] and raw['payload'].get('player_id')==player_id):
+        if (raw['category']=='fact' and raw['kind'] in ('melee_hit','arrow_hit','tnt_hit') and
+                since<raw['happened_at']<=state['tick'] and raw['payload'].get('player_id')==player_id and
+                raw['payload'].get('target_player_id')!=player_id):
             hits.append({'kind':'hit','tick':raw['happened_at']})
     hits.sort(key=lambda value:value['tick'])
     if len(hits)>state['execution_limits']['pending_feedback_per_player']:

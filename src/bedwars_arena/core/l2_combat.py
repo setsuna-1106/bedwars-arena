@@ -142,7 +142,8 @@ def resolve_melee_and_deaths(state, definitions, tick):
         target['cooldowns']['hurt']=tick+combat['hurt_interval_ticks']
         if not is_self: life['last_attacker']={'player_id':attacker_id,'attacked_at':tick}
         remove_effects(target,'invisibility')
-        interrupt_interaction(state,target,tick,'DAMAGED',outcomes)
+        if life['interaction'] is not None and life['interaction']['kind']=='consume':
+            interrupt_interaction(state,target,tick,'DAMAGED',outcomes)
         reset_regeneration(plan,definitions,target,tick)
         spatial=life['spatial']
         knock=add_knockback(Vec2(spatial['knockback_x'],spatial['knockback_z']),hit['impulse'],profile['physics'])

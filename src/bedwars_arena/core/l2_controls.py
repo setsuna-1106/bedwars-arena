@@ -12,7 +12,7 @@ from .l2_life import _require_phase, remove_effects
 from .transactions import ChangeSet
 
 
-def process_controls(state, definitions, tick):
+def process_controls(state, definitions, tick, *, enabled=frozenset()):
     _require_phase(state,tick,20)
     due=[r for r in state['execution']['pending_requests'] if r['tick']==tick and r['phase']==20]
     if not due: return None
@@ -57,13 +57,16 @@ def process_controls(state, definitions, tick):
                     _outcome(execution,pid,old,tick,'REPLACED'); action_id=plan.allocate()
                     life['movement']={'action_id':action_id,'kind':'move','target':None,
                                       'params':params,'started_at':tick,'progress':0,'phase':'active'}
-            elif kind in ('attack','consume','break_bed'):
+            elif kind in ('attack','consume','break_bed') or kind=='shoot' and 'arrow' in enabled:
                 held=life['held_item']
                 if kind=='attack':
                     if held is not None and definitions.profile.data['inventory']['items'][held]['melee_damage'] is None:
                         reason='ITEM_NOT_HELD'
                 elif kind=='consume':
                     if held!=payload['item'] or life['inventory'].get(payload['item'],0)<1:
+                        reason='ITEM_NOT_HELD'
+                elif kind=='shoot':
+                    if held!='bow' or life['inventory'].get('arrow',0)<1:
                         reason='ITEM_NOT_HELD'
                 else:
                     from .l2_bed import bed_error
@@ -78,7 +81,7 @@ def process_controls(state, definitions, tick):
                         life['interaction']={'action_id':action_id,'kind':kind,'target':deepcopy(payload),
                                              'params':deepcopy(payload),'started_at':tick,
                                              'progress':0,'phase':'active'}
-                        if kind in ('attack','break_bed') and remove_effects(player,'spawn_protection'):
+                        if kind in ('attack','break_bed','shoot') and remove_effects(player,'spawn_protection'):
                             plan.emit(kind='protection_removed',tick=tick,phase=20,
                                       payload={'player_id':pid,'life_index':player['life_index']})
             else:
