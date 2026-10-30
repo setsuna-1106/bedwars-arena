@@ -1,0 +1,366 @@
+"""Four-team L2 episode orchestration over authorized match boundaries.
+
+Policies receive detached player projections only. Soft timeouts are measured
+after a callback returns; this in-process runner is not a hard sandbox.
+"""
+from copy import deepcopy
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import shutil
+import tempfile
+import time
+
+from bedwars_arena.core.time import identifier, integer
+from bedwars_arena.core.l2_match_engine import L2MatchEngine
+from bedwars_arena.core.world_state import runtime_info
+from bedwars_arena.interfaces.l2_observations import L2MatchBoundary
+from bedwars_arena.replay.record import canonical, encode_packet
+from .match import _json_safe
+
+
+def _hash(value):
+    return sha256(canonical(value)).hexdigest()
+
+
+class L2MatchRunner:
+    """Run one explicitly bounded episode; this is not the formal L2 CLI."""
+    def __init__(self,match,policies,*,soft_timeout_ms,snapshot_interval_ticks=None,_start_callbacks=True):
+        if not isinstance(match,L2MatchBoundary): raise ValueError('Expected L2 match boundary')
+        self.match=match; self.world=match._world; state=match.state
+        if type(self.world) is not L2MatchEngine: raise ValueError('Runner requires the L2 match engine')
+        if self.world.fault is not None or state['result'] is not None:
+            raise ValueError('An episode requires a healthy unfinished world')
+        initial=match.snapshot(); episode=initial['episode']
+        if state['tick']-episode['start_tick']>=episode['limit_ticks']:
+            raise ValueError('An episode cannot resume after its external limit')
+        self.roster=[row['player_id'] for row in self.world.definitions.scenario.data['players']]
+        if not isinstance(policies,dict) or set(policies)!=set(self.roster):
+            raise ValueError('Exactly one policy session per fixed player is required')
+        if len({id(policies[pid]) for pid in self.roster})!=len(self.roster):
+            raise ValueError('Policy sessions must be independent for every player')
+        self.policies=dict(policies); self.identities={}
+        self.timeout_ms=integer(soft_timeout_ms,'soft_timeout_ms',1)
+        self.snapshot_interval=(None if snapshot_interval_ticks is None else
+                                integer(snapshot_interval_ticks,'snapshot_interval_ticks',1))
+        for pid in self.roster:
+            policy=policies[pid]; name=identifier(getattr(policy,'name',None),'policy name')
+            version=identifier(getattr(policy,'version',None),'policy version')
+            if not callable(getattr(policy,'act',None)): raise ValueError('Policy must implement act')
+            self.identities[pid]={'name':name,'version':version}
+        self.initial_snapshot=deepcopy(initial); self.episode=deepcopy(episode)
+        self._last_complete_snapshot=deepcopy(initial); self._failure_snapshot=None
+        self.initial_events=sorted((event for value in state['execution']['seen_messages'].values()
+                                    if (event:=json.loads(value))['category']=='fact'),key=lambda event:event['id'])
+        self.frames=[]; self.rounds=[]; self.external_inputs=[]; self.snapshots=[]; self.failure=None
+        self.terminated=False; self.truncated=False; self._closed=False
+        self._startup_errors={}; self._end_errors=[]
+        self._index_snapshot(initial)
+        for pid in self.roster:
+            callback=getattr(self.policies[pid],'on_start',None)
+            if _start_callbacks and callable(callback):
+                start=time.perf_counter()
+                try:
+                    callback({'match_id':state['match_id'],'player_id':pid,'team_id':state['players'][pid]['team_id'],
+                              'definitions':deepcopy(state['definition_ref'])})
+                    elapsed=(time.perf_counter()-start)*1000
+                    if elapsed>self.timeout_ms:
+                        self._startup_errors[pid]={'reason':'startup_soft_timeout','detail':f'{elapsed:.3f} ms'}
+                except Exception as error:
+                    self._startup_errors[pid]={'reason':'startup_error','detail':f'{type(error).__name__}: {error}'}
+
+    def _index_snapshot(self,snapshot):
+        self.snapshots.append({'tick':snapshot['world']['state']['tick'],'round_cursor':len(self.rounds),
+                               'frame_cursor':len(self.frames),'external_cursor':len(self.external_inputs),
+                               'snapshot':deepcopy(snapshot)})
+
+    @staticmethod
+    def _fallback(pid,round_id):
+        return [{'request_id':f'{round_id}-{pid}-fallback-m','kind':'cancel','payload':{'channel':'movement'}},
+                {'request_id':f'{round_id}-{pid}-fallback-i','kind':'cancel','payload':{'channel':'interaction'}}]
+
+    def _close(self):
+        if self._closed: return
+        self._closed=True; result=self.match.state['result']; rewards=self.rewards()
+        for pid in self.roster:
+            callback=getattr(self.policies[pid],'on_end',None)
+            if callable(callback):
+                start=time.perf_counter()
+                try:
+                    callback({'player_id':pid,'reward':rewards[pid],'result':deepcopy(result),
+                              'terminated':self.terminated,'truncated':self.truncated})
+                    elapsed=(time.perf_counter()-start)*1000
+                    if elapsed>self.timeout_ms:
+                        self._end_errors.append({'player_id':pid,'error':f'soft_timeout: {elapsed:.3f} ms'})
+                except Exception as error:
+                    self._end_errors.append({'player_id':pid,'error':f'{type(error).__name__}: {error}'})
+
+    def rewards(self):
+        state=self.match.state; result=state['result']
+        return {pid:(0 if result is None or result['kind']=='draw' else
+                     1 if state['players'][pid]['team_id']==result['winner_team_id'] else -1)
+                for pid in self.roster}
+
+    def receive_recorded(self,packet):
+        """Record a retry or late input at the current published boundary."""
+        if self.terminated or self.truncated or self.failure is not None:
+            raise ValueError('Episode is already finished')
+        state=self.match.state; current=state['execution']['round']
+        if current is not None and current['observed_tick']==state['tick'] and not current['sealed']:
+            raise ValueError('Runner cannot record external input during an unsealed round')
+        tick=state['tick']; encoded=encode_packet(packet)
+        try:
+            receipt=self.match.receive_actions(packet)
+        except Exception as error:
+            issue={'type':type(error).__name__,'message':str(error)}
+            self.external_inputs.append({'boundary_tick':tick,'packet':encoded,'receipt':None,'error':issue})
+            self.failure={**issue,'tick':tick,'stage':'external_input'}
+            self._failure_snapshot=deepcopy(self._last_complete_snapshot); self._close()
+            raise
+        snapshot=self.match.snapshot()
+        self.external_inputs.append({'boundary_tick':tick,'packet':encoded,'receipt':deepcopy(receipt),'error':None})
+        self._last_complete_snapshot=deepcopy(snapshot)
+        return deepcopy(receipt)
+
+    def _collect_round(self,state):
+        tick=state['tick']; round_id=f'round-{tick}'
+        self.match.open_round(round_id)
+        observations={pid:self.match.observe(pid) for pid in self.roster}
+        decisions={}; faults={}
+        for pid in self.roster:
+            observation=observations[pid]
+            if not observation['action_required']: continue
+            policy=self.policies[pid]
+            if (getattr(policy,'name',None)!=self.identities[pid]['name'] or
+                    getattr(policy,'version',None)!=self.identities[pid]['version']):
+                raise ValueError(f'Policy identity changed during episode: {pid}')
+            reason=None; detail=None; raw=None
+            if pid in self._startup_errors:
+                reason=self._startup_errors[pid]['reason']; detail=self._startup_errors[pid]['detail']
+            else:
+                start=time.perf_counter()
+                try:
+                    raw=policy.act(deepcopy(observation)); elapsed=(time.perf_counter()-start)*1000
+                    if elapsed>self.timeout_ms:
+                        reason='soft_timeout'; detail=f'{elapsed:.3f} ms'
+                    elif not isinstance(raw,list):
+                        reason='missing_or_malformed_packet'; detail=type(raw).__name__
+                except Exception as error:
+                    reason='policy_exception'; detail=f'{type(error).__name__}: {error}'
+            requests=self._fallback(pid,round_id) if reason else raw
+            decisions[pid]=requests
+            if reason: faults[pid]={'reason':reason,'detail':detail,'original':_json_safe(raw)}
+        packets=[{'protocol_version':1,'match_id':state['match_id'],'player_id':pid,
+                  'decision_round_id':round_id,'observed_tick':tick,
+                  'life_index':state['players'][pid]['life_index'],'requests':decisions[pid]}
+                 for pid in self.roster if pid in decisions]
+        encoded=[encode_packet(packet) for packet in packets]
+        receipts=self.match.receive_actions_batch(packets)
+        submitted=set(self.match.state['execution']['round']['submitted']); replacements=[]
+        for packet,receipt in zip(packets,receipts):
+            pid=packet['player_id']
+            if receipt['packet_errors'] and pid not in submitted:
+                faults[pid]={'reason':'malformed_packet','detail':str(receipt['packet_errors']),
+                             'original':_json_safe(packet['requests'])}
+                replacement={**packet,'requests':self._fallback(pid,round_id)}
+                replacement_receipt=self.match.receive_actions(replacement)
+                replacements.append({'player_id':pid,'packet':encode_packet(replacement),
+                                     'receipt':deepcopy(replacement_receipt)})
+        self.match.seal_round()
+        self.rounds.append({'observed_tick':tick,'round_id':round_id,
+                            'observation_sha256':{pid:_hash(observations[pid]) for pid in self.roster},
+                            'batch':encoded,'receipts':deepcopy(receipts),'replacements':replacements,'faults':faults})
+
+    def decision_step(self):
+        if self.terminated or self.truncated or self.failure is not None:
+            raise ValueError('Episode is already finished')
+        stage='policy_validation'
+        try:
+            state=self.match.state; current=state['execution']['round']
+            for pid in self.roster:
+                policy=self.policies[pid]
+                if (getattr(policy,'name',None)!=self.identities[pid]['name'] or
+                        getattr(policy,'version',None)!=self.identities[pid]['version']):
+                    raise ValueError(f'Policy identity changed during episode: {pid}')
+            sealed=(current is not None and current['observed_tick']==state['tick'] and current['sealed'])
+            if current is not None and current['observed_tick']==state['tick'] and not current['sealed']:
+                raise ValueError('Cannot resume an unsealed round')
+            stage='round_collection'
+            if not sealed: self._collect_round(state)
+            for _ in range(self.episode['decision_interval']):
+                stage='advance'
+                result=self.match.advance()
+                self.terminated=result['terminated']; self.truncated=result['truncated']
+                stage='recording'
+                snapshot=self.match.snapshot()
+                self._last_complete_snapshot=deepcopy(snapshot)
+                self.frames.append({'tick':result['tick'],'terminated':result['terminated'],
+                    'truncated':result['truncated'],'match_sha256':_hash(snapshot),
+                    'events':list(self.world.last_facts),'round_cursor':len(self.rounds),
+                    'external_cursor':len(self.external_inputs)})
+                if self.snapshot_interval is not None and result['tick']%self.snapshot_interval==0:
+                    self._index_snapshot(snapshot)
+                if self.terminated or self.truncated:
+                    self._close(); break
+        except Exception as error:
+            self.failure={'type':type(error).__name__,'message':str(error),'tick':self.match.state['tick'],
+                          'stage':stage}
+            if stage in ('policy_validation','round_collection','recording'):
+                self._failure_snapshot=deepcopy(self._last_complete_snapshot)
+            else:
+                try: self._failure_snapshot=self.match.snapshot()
+                except ValueError: self._failure_snapshot=deepcopy(self._last_complete_snapshot)
+            self._close()
+            raise
+        return self.summary()
+
+    def run(self):
+        while not (self.terminated or self.truncated or self.failure is not None): self.decision_step()
+        return self.summary()
+
+    def summary(self):
+        state=self.match.state
+        return {'match_id':state['match_id'],'start_tick':self.episode['start_tick'],'tick':state['tick'],
+                'terminated':self.terminated,'truncated':self.truncated,'result':deepcopy(state['result']),
+                'rewards':self.rewards(),'failure':deepcopy(self.failure)}
+
+    def trace(self):
+        """Return internal evidence; it contains full snapshots and is not policy input."""
+        if not (self.terminated or self.truncated or self.failure is not None):
+            raise ValueError('Only a finished or faulted episode has a complete trace')
+        final=deepcopy(self._failure_snapshot) if self.failure is not None else self.match.snapshot()
+        return {'kind':'bedwars-l2-run-trace','schema_version':1,'runtime':runtime_info(),
+                'definition_ref':deepcopy(self.initial_snapshot['world']['definition_ref']),
+                'definitions':{name:getattr(self.world.definitions,name).data for name in ('profile','map','scenario')},
+                'policies':deepcopy(self.identities),'soft_timeout_ms':self.timeout_ms,
+                'initial_snapshot':deepcopy(self.initial_snapshot),'final_snapshot':final,
+                'initial_events':deepcopy(self.initial_events),
+                'rounds':deepcopy(self.rounds),'frames':deepcopy(self.frames),
+                'external_inputs':deepcopy(self.external_inputs),'snapshots':deepcopy(self.snapshots),
+                'startup_errors':deepcopy(self._startup_errors),'end_errors':deepcopy(self._end_errors),
+                'summary':self.summary()}
+
+    def checkpoint(self):
+        """Capture a live episode only when every policy serializes its session."""
+        if self.terminated or self.truncated or self.failure is not None:
+            raise ValueError('Only an active healthy episode can be checkpointed')
+        snapshot=self.match.snapshot()
+        if snapshot!=self._last_complete_snapshot:
+            raise ValueError('Runner must own all changes since the last complete boundary')
+        sessions={}
+        for pid in self.roster:
+            policy=self.policies[pid]
+            if (getattr(policy,'name',None)!=self.identities[pid]['name'] or
+                    getattr(policy,'version',None)!=self.identities[pid]['version']):
+                raise ValueError(f'Policy identity changed during episode: {pid}')
+            save=getattr(policy,'save_session',None); restore=getattr(policy,'restore_session',None)
+            if not callable(save) or not callable(restore):
+                raise ValueError(f'Policy session is not serializable: {pid}')
+            try: session=json.loads(canonical(save()))
+            except Exception as error:
+                raise ValueError(f'Invalid policy session: {pid}') from error
+            sessions[pid]={'identity':deepcopy(self.identities[pid]),'state':session}
+        return {'kind':'bedwars-l2-runner-checkpoint','schema_version':1,'runtime':runtime_info(),
+                'match':snapshot,'sessions':sessions,'runner':{
+                    'identities':deepcopy(self.identities),'soft_timeout_ms':self.timeout_ms,
+                    'snapshot_interval_ticks':self.snapshot_interval,'initial_snapshot':deepcopy(self.initial_snapshot),
+                    'initial_events':deepcopy(self.initial_events),'episode':deepcopy(self.episode),
+                    'rounds':deepcopy(self.rounds),'frames':deepcopy(self.frames),
+                    'external_inputs':deepcopy(self.external_inputs),'snapshots':deepcopy(self.snapshots),
+                    'startup_errors':deepcopy(self._startup_errors),'end_errors':deepcopy(self._end_errors)}}
+
+    @classmethod
+    def restore_checkpoint(cls,checkpoint,definitions,policies):
+        """Restore policy sessions and the saved input/observation log together."""
+        fields={'kind','schema_version','runtime','match','sessions','runner'}
+        if (not isinstance(checkpoint,dict) or set(checkpoint)!=fields or
+                checkpoint['kind']!='bedwars-l2-runner-checkpoint' or
+                type(checkpoint['schema_version']) is not int or checkpoint['schema_version']!=1 or
+                checkpoint['runtime']!=runtime_info()):
+            raise ValueError('Invalid or incompatible L2 runner checkpoint')
+        raw=checkpoint['runner']; expected={'identities','soft_timeout_ms','snapshot_interval_ticks',
+            'initial_snapshot','initial_events','episode','rounds','frames','external_inputs','snapshots','startup_errors','end_errors'}
+        if not isinstance(raw,dict) or set(raw)!=expected:
+            raise ValueError('Invalid L2 runner checkpoint metadata')
+        match=L2MatchBoundary.restore(checkpoint['match'],definitions,world_type=L2MatchEngine)
+        initial=L2MatchBoundary.restore(raw['initial_snapshot'],definitions,world_type=L2MatchEngine)
+        if (checkpoint['match']['episode']!=raw['episode'] or raw['initial_snapshot']['episode']!=raw['episode'] or
+                not all(isinstance(raw[key],list) for key in ('initial_events','rounds','frames','external_inputs','snapshots')) or
+                not isinstance(raw['startup_errors'],dict) or not isinstance(raw['end_errors'],list)):
+            raise ValueError('Invalid L2 runner checkpoint progress')
+        state=match.state; start=initial.state['tick']; frames=raw['frames']; rounds=raw['rounds']
+        if frames:
+            if any(not isinstance(frame,dict) or frame.get('tick')!=start+index+1
+                   for index,frame in enumerate(frames)):
+                raise ValueError('Invalid L2 checkpoint frame order')
+            if frames[-1].get('round_cursor')!=len(rounds) or state['tick']!=start+len(frames):
+                raise ValueError('L2 checkpoint is not the last recorded boundary')
+        elif rounds:
+            raise ValueError('Invalid initial L2 checkpoint boundary')
+        roster=[row['player_id'] for row in definitions.scenario.data['players']]
+        sessions=checkpoint['sessions']; identities=raw['identities']
+        if (not isinstance(sessions,dict) or set(sessions)!=set(roster) or
+                not isinstance(identities,dict) or set(identities)!=set(roster)):
+            raise ValueError('Invalid L2 checkpoint policy roster')
+        for pid in roster:
+            entry=sessions[pid]
+            if not isinstance(entry,dict) or set(entry)!={'identity','state'} or entry['identity']!=identities[pid]:
+                raise ValueError('Invalid L2 checkpoint policy identity')
+            try: canonical(entry['state'])
+            except (TypeError,ValueError,UnicodeError,OverflowError) as error:
+                raise ValueError(f'Invalid L2 checkpoint session: {pid}') from error
+        # Check the whole recorded prefix before any policy session is mutated.
+        from bedwars_arena.replay.l2_verify import _verify_trace
+        prefix={'kind':'bedwars-l2-run-trace','schema_version':1,'runtime':runtime_info(),
+                'definition_ref':deepcopy(raw['initial_snapshot']['world']['definition_ref']),
+                'definitions':{name:getattr(definitions,name).data for name in ('profile','map','scenario')},
+                'policies':deepcopy(identities),'soft_timeout_ms':raw['soft_timeout_ms'],
+                'initial_snapshot':deepcopy(raw['initial_snapshot']),'final_snapshot':deepcopy(checkpoint['match']),
+                'initial_events':deepcopy(raw['initial_events']),'rounds':deepcopy(rounds),
+                'frames':deepcopy(frames),'external_inputs':deepcopy(raw['external_inputs']),
+                'snapshots':deepcopy(raw['snapshots']),
+                'startup_errors':deepcopy(raw['startup_errors']),'end_errors':deepcopy(raw['end_errors']),
+                'summary':{'match_id':state['match_id'],'start_tick':raw['episode']['start_tick'],'tick':state['tick'],
+                           'terminated':False,'truncated':False,'result':None,
+                           'rewards':{pid:0 for pid in roster},'failure':None}}
+        _verify_trace(prefix,definitions,allow_active=True)
+        # Restore into detached sessions; a failed callback cannot leave the
+        # caller's live policy objects partially restored.
+        try: isolated_policies=deepcopy(policies)
+        except Exception as error: raise ValueError('Policy sessions cannot be isolated for restore') from error
+        if (not isinstance(policies,dict) or not isinstance(isolated_policies,dict) or
+                set(policies)!=set(roster) or set(isolated_policies)!=set(roster) or
+                any(isolated_policies[pid] is policies[pid] for pid in roster)):
+            raise ValueError('Policy sessions cannot be isolated for restore')
+        runner=cls(match,isolated_policies,soft_timeout_ms=raw['soft_timeout_ms'],
+                   snapshot_interval_ticks=raw['snapshot_interval_ticks'],_start_callbacks=False)
+        if runner.identities!=identities: raise ValueError('L2 checkpoint policy identity mismatch')
+        for pid in roster:
+            restore=getattr(runner.policies[pid],'restore_session',None)
+            if not callable(restore) or not callable(getattr(runner.policies[pid],'save_session',None)):
+                raise ValueError(f'Policy session is not restorable: {pid}')
+        for pid in roster:
+            try: runner.policies[pid].restore_session(deepcopy(sessions[pid]['state']))
+            except Exception as error: raise ValueError(f'Policy session restore failed: {pid}') from error
+        runner.initial_snapshot=deepcopy(raw['initial_snapshot']); runner.initial_events=deepcopy(raw['initial_events'])
+        runner.episode=deepcopy(raw['episode']); runner.rounds=deepcopy(rounds); runner.frames=deepcopy(frames)
+        runner.external_inputs=deepcopy(raw['external_inputs'])
+        runner.snapshots=deepcopy(raw['snapshots']); runner._startup_errors=deepcopy(raw['startup_errors'])
+        runner._end_errors=deepcopy(raw['end_errors']); runner._last_complete_snapshot=deepcopy(checkpoint['match'])
+        return runner
+
+    def write_trace(self,directory):
+        """Atomically publish the internal trace; never overwrite an existing run."""
+        record=self.trace(); target=Path(directory); target.parent.mkdir(parents=True,exist_ok=True)
+        if target.exists(): raise FileExistsError(f'Run directory already exists: {target}')
+        staging=Path(tempfile.mkdtemp(prefix=f'.{target.name}-',dir=target.parent))
+        try:
+            (staging/'trace.json').write_text(json.dumps(record,ensure_ascii=False,sort_keys=True,
+                separators=(',',':'),allow_nan=False)+'\n',encoding='utf-8')
+            if target.exists(): raise FileExistsError(f'Run directory already exists: {target}')
+            os.rename(staging,target)
+        except Exception:
+            shutil.rmtree(staging,ignore_errors=True)
+            raise
+        return target

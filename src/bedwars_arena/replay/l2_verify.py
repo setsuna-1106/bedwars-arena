@@ -1,0 +1,247 @@
+"""Re-execute authoritative L2 input and check observations and boundaries."""
+from copy import deepcopy
+import json
+from pathlib import Path
+
+from bedwars_arena.core.l2_match_engine import L2MatchEngine
+from bedwars_arena.core.l2_definitions import validate_l2_definitions
+from bedwars_arena.core.l2_state import l2_definition_ref
+from bedwars_arena.core.time import identifier
+from bedwars_arena.core.world_state import runtime_info
+from bedwars_arena.interfaces.l2_observations import L2MatchBoundary
+from bedwars_arena.replay.record import decode_packet, first_difference
+from bedwars_arena.replay.verify import ReplayMismatch
+from bedwars_arena.runner.l2_match import L2MatchRunner, _hash
+
+
+def _compare(expected,actual,tick,path):
+    diff=first_difference(expected,actual,path)
+    if diff: raise ReplayMismatch(tick,*diff)
+
+
+def read_trace(directory):
+    try:
+        with (Path(directory)/'trace.json').open(encoding='utf-8') as source:
+            return json.load(source)
+    except (OSError,UnicodeError,json.JSONDecodeError) as error:
+        raise ValueError(f'Cannot read L2 trace: {error}') from error
+
+
+def _replay_round(match,record,roster,observed_tick):
+    if (not isinstance(record,dict) or set(record)!={'observed_tick','round_id','observation_sha256',
+                                                     'batch','receipts','replacements','faults'} or
+            record['observed_tick']!=observed_tick):
+        raise ValueError('L2 round belongs to a different boundary')
+    state=match.state; active=[pid for pid in roster if state['players'][pid]['life']['kind']=='alive']
+    match.open_round(record['round_id'])
+    observations={pid:_hash(match.observe(pid)) for pid in roster}
+    _compare(record['observation_sha256'],observations,observed_tick,'$.observations')
+    if (not isinstance(record['batch'],list) or not isinstance(record['receipts'],list) or
+            len(record['batch'])!=len(active) or len(record['receipts'])!=len(active)):
+        raise ValueError('Invalid L2 batch')
+    packets=[decode_packet(item) for item in record['batch']]
+    for pid,encoded,packet in zip(active,record['batch'],packets):
+        if encoded!={'invalid_envelope':True} and (not isinstance(packet,dict) or packet.get('player_id')!=pid):
+            raise ValueError('L2 batch player order mismatch')
+    receipts=match.receive_actions_batch(packets)
+    _compare(record['receipts'],receipts,observed_tick,'$.receipts')
+    if not isinstance(record['replacements'],list): raise ValueError('Invalid L2 replacement list')
+    submitted=set(match.state['execution']['round']['submitted']); replacements={}
+    for replacement in record['replacements']:
+        if not isinstance(replacement,dict) or set(replacement)!={'player_id','packet','receipt'}:
+            raise ValueError('Invalid L2 replacement')
+        pid=replacement['player_id']
+        if pid in replacements or pid not in active: raise ValueError('Duplicate or unknown L2 replacement')
+        replacements[pid]=replacement
+    for pid,receipt in zip(active,receipts):
+        replacement=replacements.get(pid)
+        if pid in submitted:
+            if replacement is not None: raise ValueError('Replacement for a submitted L2 packet')
+            continue
+        if not receipt['packet_errors'] or replacement is None:
+            raise ValueError('Missing L2 fallback for rejected packet')
+        packet=decode_packet(replacement['packet'])
+        if not isinstance(packet,dict) or packet.get('player_id')!=pid:
+            raise ValueError('L2 replacement player mismatch')
+        expected={'protocol_version':1,'match_id':state['match_id'],'player_id':pid,
+                  'decision_round_id':record['round_id'],'observed_tick':observed_tick,
+                  'life_index':state['players'][pid]['life_index'],
+                  'requests':L2MatchRunner._fallback(pid,record['round_id'])}
+        _compare(expected,packet,observed_tick,'$.replacement.packet')
+        _compare(replacement['receipt'],match.receive_actions(packet),observed_tick,'$.replacement.receipt')
+    match.seal_round()
+
+
+def _replay_external(match,item,tick):
+    if (not isinstance(item,dict) or set(item)!={'boundary_tick','packet','receipt','error'} or
+            item['boundary_tick']!=tick):
+        raise ValueError('L2 external input belongs to a different boundary')
+    try:
+        receipt=match.receive_actions(decode_packet(item['packet']))
+    except Exception as error:
+        actual={'type':type(error).__name__,'message':str(error)}
+        _compare(item['error'],actual,tick,'$.external.error')
+        if item['receipt'] is not None: raise ValueError('Faulted L2 external input has a receipt')
+        return actual
+    if item['error'] is not None: raise ReplayMismatch(tick,'$.external.error',item['error'],'input succeeded')
+    _compare(item['receipt'],receipt,tick,'$.external.receipt')
+    return None
+
+
+def _verify_trace(trace,definitions,*,from_tick=None,allow_active=False):
+    """Replay recorded requests, never policies; snapshots must be indexed boundaries.
+
+    Engine failures during advance are reproduced. Policy/collection failures
+    can only verify the saved boundary, not the original callback failure.
+    Starting from a later snapshot verifies only its suffix.
+    """
+    fields={'kind','schema_version','runtime','definition_ref','definitions','policies','soft_timeout_ms',
+            'initial_snapshot','final_snapshot','initial_events','rounds','frames','external_inputs',
+            'snapshots','startup_errors','end_errors','summary'}
+    if (not isinstance(trace,dict) or set(trace)!=fields or trace['kind']!='bedwars-l2-run-trace' or
+            type(trace['schema_version']) is not int or trace['schema_version']!=1):
+        raise ValueError('Unsupported L2 trace')
+    data=trace['definitions']
+    if not isinstance(data,dict) or set(data)!={'profile','map','scenario'}:
+        raise ValueError('Invalid L2 trace definitions')
+    recorded=validate_l2_definitions(data['profile'],data['map'],data['scenario'])
+    if definitions is None: definitions=recorded
+    if (trace['runtime']!=runtime_info() or trace['definition_ref']!=l2_definition_ref(definitions) or
+            l2_definition_ref(recorded)!=trace['definition_ref']):
+        raise ValueError('L2 trace runtime or definitions mismatch')
+    if not all(isinstance(trace[key],list) for key in ('rounds','frames','external_inputs','snapshots')):
+        raise ValueError('Invalid L2 trace logs')
+    if type(trace['soft_timeout_ms']) is not int or trace['soft_timeout_ms']<=0:
+        raise ValueError('Invalid L2 soft timeout')
+    if not isinstance(trace['summary'],dict): raise ValueError('Invalid L2 trace summary')
+    failure=trace['summary'].get('failure')
+    if failure is not None and (not isinstance(failure,dict) or set(failure)!={'type','message','tick','stage'} or
+            not isinstance(failure['type'],str) or not isinstance(failure['message'],str) or
+            type(failure['tick']) is not int or failure['tick']<0 or
+            failure['stage'] not in ('policy_validation','round_collection','external_input','advance','recording')):
+        raise ValueError('Invalid L2 failure record')
+    if failure is not None and failure['stage']=='recording':
+        raise ValueError('L2 recording failure cannot yet be replay-verified')
+    initial=trace['initial_snapshot']; start=initial['world']['state']['tick'] if from_tick is None else from_tick
+    initial_events=sorted((event for value in initial['world']['state']['execution']['seen_messages'].values()
+                           if (event:=json.loads(value))['category']=='fact'),key=lambda event:event['id'])
+    _compare(trace['initial_events'],initial_events,initial['world']['state']['tick'],'$.initial_events')
+    if type(start) is not int: raise ValueError('Replay start tick must be an integer')
+    previous_tick=-1; previous_frame=-1
+    for item in trace['snapshots']:
+        if not isinstance(item,dict) or set(item)!={'tick','round_cursor','frame_cursor','external_cursor','snapshot'}:
+            raise ValueError('Invalid L2 snapshot index entry')
+        tick,cursor,frame_index,external=item['tick'],item['round_cursor'],item['frame_cursor'],item['external_cursor']
+        if (type(tick) is not int or type(cursor) is not int or type(frame_index) is not int or type(external) is not int or
+                tick<=previous_tick or frame_index<=previous_frame or
+                not 0<=cursor<=len(trace['rounds']) or not 0<=frame_index<=len(trace['frames']) or
+                not 0<=external<=len(trace['external_inputs']) or
+                item['snapshot']['world']['state']['tick']!=tick):
+            raise ValueError('Invalid L2 snapshot index order or cursor')
+        if frame_index==0:
+            if item['snapshot']!=initial or cursor!=0 or external!=0: raise ValueError('Invalid initial L2 snapshot index')
+        else:
+            frame=trace['frames'][frame_index-1]
+            if (frame.get('tick')!=tick or frame.get('round_cursor')!=cursor or frame.get('external_cursor')!=external or
+                    frame.get('match_sha256')!=_hash(item['snapshot'])):
+                raise ValueError('L2 indexed snapshot does not match its frame')
+        previous_tick=tick; previous_frame=frame_index
+    if not trace['snapshots'] or trace['snapshots'][0]['frame_cursor']!=0:
+        raise ValueError('Missing initial L2 snapshot index')
+    entries=[entry for entry in trace['snapshots'] if entry['tick']==start]
+    if not entries: raise ValueError(f'No indexed L2 snapshot at tick {start}')
+    entry=entries[0]
+    if set(entry)!={'tick','round_cursor','frame_cursor','external_cursor','snapshot'}:
+        raise ValueError('Invalid L2 snapshot index entry')
+    round_cursor=entry['round_cursor']; frame_cursor=entry['frame_cursor']; external_cursor=entry['external_cursor']
+    if (type(round_cursor) is not int or type(frame_cursor) is not int or
+            not 0<=round_cursor<=len(trace['rounds']) or not 0<=frame_cursor<=len(trace['frames'])):
+        raise ValueError('Invalid L2 snapshot cursor')
+    if frame_cursor==0:
+        if entry['snapshot']!=initial or round_cursor!=0 or external_cursor!=0: raise ValueError('Invalid initial L2 snapshot index')
+    else:
+        previous=trace['frames'][frame_cursor-1]
+        if (previous.get('tick')!=start or previous.get('round_cursor')!=round_cursor or
+                previous.get('external_cursor')!=external_cursor or
+                previous.get('match_sha256')!=_hash(entry['snapshot'])):
+            raise ValueError('L2 indexed snapshot does not match its frame')
+    match=L2MatchBoundary.restore(entry['snapshot'],definitions,world_type=L2MatchEngine)
+    if match.state['tick']!=start: raise ValueError('L2 snapshot tick mismatch')
+    roster=[row['player_id'] for row in definitions.scenario.data['players']]
+    if not isinstance(trace['policies'],dict) or set(trace['policies'])!=set(roster):
+        raise ValueError('Invalid L2 policy roster')
+    for identity in trace['policies'].values():
+        if not isinstance(identity,dict) or set(identity)!={'name','version'}:
+            raise ValueError('Invalid L2 policy identity')
+        identifier(identity['name'],'policy name'); identifier(identity['version'],'policy version')
+    checked=0
+    for frame in trace['frames'][frame_cursor:]:
+        tick=match.state['tick']+1
+        if (not isinstance(frame,dict) or set(frame)!={'tick','terminated','truncated','match_sha256','events',
+                                                       'round_cursor','external_cursor'} or frame['tick']!=tick):
+            raise ValueError('Invalid or nonconsecutive L2 frame')
+        target_external=frame['external_cursor']
+        if type(target_external) is not int or not external_cursor<=target_external<=len(trace['external_inputs']):
+            raise ValueError('Invalid L2 frame external-input cursor')
+        while external_cursor<target_external:
+            item=trace['external_inputs'][external_cursor]
+            if _replay_external(match,item,tick-1) is not None:
+                raise ValueError('L2 external input failed before a completed frame')
+            external_cursor+=1
+        target_cursor=frame['round_cursor']
+        if type(target_cursor) is not int or target_cursor not in (round_cursor,round_cursor+1):
+            raise ValueError('Invalid L2 frame round cursor')
+        if target_cursor>round_cursor:
+            if round_cursor>=len(trace['rounds']): raise ValueError('Missing L2 round')
+            _replay_round(match,trace['rounds'][round_cursor],roster,tick-1); round_cursor+=1
+        result=match.advance()
+        _compare({key:frame[key] for key in ('tick','terminated','truncated')},result,tick,'$.outcome')
+        _compare(frame['events'],list(match._world.last_facts),tick,'$.events')
+        _compare(frame['match_sha256'],_hash(match.snapshot()),tick,'$.match_sha256')
+        checked+=1
+    external_failure=None
+    while external_cursor<len(trace['external_inputs']):
+        item=trace['external_inputs'][external_cursor]
+        issue=_replay_external(match,item,match.state['tick'])
+        if issue is not None:
+            if external_failure is not None or external_cursor+1!=len(trace['external_inputs']):
+                raise ValueError('Invalid sequence after failed L2 external input')
+            external_failure=issue
+        external_cursor+=1
+    reproduced=False
+    if external_failure is not None:
+        actual={**external_failure,'tick':match.state['tick'],'stage':'external_input'}
+        _compare(failure,actual,match.state['tick'],'$.failure'); reproduced=True
+    elif failure is not None and failure['stage']=='external_input':
+        raise ValueError('Missing failed L2 external input')
+    if failure is not None and failure['stage']=='advance':
+        if round_cursor<len(trace['rounds']):
+            if round_cursor+1!=len(trace['rounds']): raise ValueError('Unconsumed L2 rounds before failure')
+            _replay_round(match,trace['rounds'][round_cursor],roster,match.state['tick']); round_cursor+=1
+        try:
+            match.advance()
+        except Exception as error:
+            actual={'type':type(error).__name__,'message':str(error),'tick':match.state['tick'],'stage':'advance'}
+            _compare(failure,actual,match.state['tick'],'$.failure'); reproduced=True
+        else:
+            raise ReplayMismatch(match.state['tick'],'$.failure','recorded engine failure','advance succeeded')
+    if round_cursor!=len(trace['rounds']): raise ValueError('Unconsumed L2 rounds')
+    _compare(trace['final_snapshot'],match.snapshot(),match.state['tick'],'$.final_snapshot')
+    state=match.state; episode=trace['initial_snapshot']['episode']; result=state['result']
+    terminated=result is not None; truncated=state['tick']-episode['start_tick']>=episode['limit_ticks']
+    rewards={pid:(0 if result is None or result['kind']=='draw' else
+                  1 if state['players'][pid]['team_id']==result['winner_team_id'] else -1) for pid in roster}
+    summary={'match_id':state['match_id'],'start_tick':episode['start_tick'],'tick':state['tick'],
+             'terminated':terminated,'truncated':truncated,'result':deepcopy(result),'rewards':rewards,'failure':failure}
+    _compare(trace['summary'],summary,state['tick'],'$.summary')
+    if not (terminated or truncated or failure is not None or allow_active):
+        raise ValueError('L2 trace ends before the episode is finished')
+    return {'verified_from_tick':start,'final_tick':state['tick'],'checked_ticks':checked,
+            'terminated':terminated,'truncated':truncated,'failure_reproduced':reproduced if failure else None}
+
+
+def verify_trace(trace,definitions=None,*,from_tick=None):
+    try:
+        return _verify_trace(trace,definitions,from_tick=from_tick)
+    except (KeyError,TypeError,IndexError,json.JSONDecodeError) as error:
+        raise ValueError(f'Invalid or incomplete L2 trace: {error}') from error
