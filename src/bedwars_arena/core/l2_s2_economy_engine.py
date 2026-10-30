@@ -9,18 +9,21 @@ class L2S2EconomyEngine(L2S5Engine):
     """Temporary-test engine; construction and match completion remain pending."""
     boundary_engine='s2-economy-v1'
     policy_action_kinds=L2S5Engine.policy_action_kinds | {'buy','drop_resource','chest_transfer'}
+    supported_interactions=frozenset({'attack','consume','break_bed','shoot','place_tnt','chest_transfer'})
+    controls_enabled=frozenset({'arrow','tnt','economy'})
 
     def step(self):
         if self._fault is not None: raise WorldFault('Faulted world cannot advance; restore a complete snapshot')
-        supported={'attack','consume','break_bed','shoot','place_tnt','chest_transfer'}
         for player in self._state['players'].values():
             life=player['life']
-            if life['kind']=='alive' and life['interaction'] is not None and life['interaction']['kind'] not in supported:
+            if life['kind']=='alive' and life['interaction'] is not None and life['interaction']['kind'] not in self.supported_interactions:
                 raise WorldFault('Interaction is not supported by the S2 economy engine')
         return WorldEngine.step(self)
 
     def _phase_plan(self,tick,phase):
-        if phase==20: return process_controls(self._state,self.definitions,tick,enabled={'arrow','tnt','economy'})
+        if phase==20:
+            return process_controls(self._state,self.definitions,tick,enabled=self.controls_enabled,
+                                    resolve_block=getattr(self,'_resolve_block_reference',None))
         return super()._phase_plan(tick,phase)
 
     def _purchase_plan(self,tick,request):

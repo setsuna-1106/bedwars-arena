@@ -17,7 +17,7 @@ from .messages import FactEvent, Intent, PHASES, ScheduledTask, fact_from_dict
 from .player import _fields, _number
 from .scheduler import _json
 from .team import BedState, BedStatus, TeamState
-from .time import identifier, integer
+from .time import MAX_SAFE_INTEGER, identifier, integer
 from .transactions import ChangeSet, apply_plan, schedule
 from .world_state import RNG_STREAMS, _id, _seed_states, _terrain_key, runtime_info
 
@@ -370,6 +370,20 @@ def _validate_player(player, profile, cursor, instances, next_id):
                                      'consume','shoot','place_tnt') or not (
                                          action['target'] is None or isinstance(action['target'],dict)):
             raise ValueError('Invalid L2 interaction action')
+        elif action['kind'] in ('break_block','place_block'):
+            from bedwars_arena.interfaces.l2_actions import request_error
+            if request_error({'request_id':'state-check','kind':action['kind'],'payload':action['params']}) is not None:
+                raise ValueError('Invalid L2 building action parameters')
+            if action['kind']=='place_block':
+                if action['target']!=action['params']: raise ValueError('Invalid L2 placement target')
+            else:
+                target=action['target']
+                _fields(target,('x','z','layer','instance_id','material'),'L2 block target')
+                if (any(type(target[key]) is not int or abs(target[key])>MAX_SAFE_INTEGER for key in ('x','z')) or
+                        target['layer'] not in ('bridge','wall') or target['material'] not in ('wool','wood','end_stone') or
+                        not isinstance(target['instance_id'],str) or not ID_PATTERN.fullmatch(target['instance_id']) or
+                        int(target['instance_id'][1:],16)>=next_id or type(action['progress']) is not int):
+                    raise ValueError('Invalid L2 block target or work progress')
     if life['last_attacker'] is not None:
         _fields(life['last_attacker'],('player_id','attacked_at'),'last attacker')
         identifier(life['last_attacker']['player_id'],'attacker')
@@ -510,8 +524,11 @@ def validate_l2_state(state, definitions, *, boundary=False):
                 spatial = entity['spatial']
                 _fields(spatial,('x','z','velocity_x','velocity_z'),'arrow spatial')
                 for coordinate in spatial.values(): _number(coordinate,'arrow coordinate')
+                # A wall built after phase 30 can enclose an in-flight arrow;
+                # the next phase-30 sweep then hits that wall at fraction 0.
+                # Arrow creation itself still checks the launch geometry.
                 if not (bounds[0] <= spatial['x'] < bounds[1] and bounds[2] <= spatial['z'] < bounds[3]) or any(
-                    ob[0] < spatial['x'] < ob[1] and ob[2] < spatial['z'] < ob[3] for ob in obstacles):
+                    ob[0] < spatial['x'] < ob[1] and ob[2] < spatial['z'] < ob[3] for ob in beds):
                     raise ValueError('Arrow is outside map or inside obstacle')
                 if not math.isclose(math.hypot(spatial['velocity_x'],spatial['velocity_z']),
                                     profile['arrow']['speed_per_tick'],rel_tol=1e-9,abs_tol=1e-9):
@@ -544,7 +561,9 @@ def validate_l2_state(state, definitions, *, boundary=False):
         _fields(entity['spatial'],('x','y','z'),'ground spatial')
         for coordinate in entity['spatial'].values(): _number(coordinate,'ground coordinate')
         body = _center_box(entity['spatial'],profile['ground_items']['width'],profile['ground_items']['depth'])
-        if entity['spatial']['y'] != profile['ground_items']['center_y'] or not _inside(body,bounds) or any(_overlap(body,ob) for ob in obstacles):
+        # A wall may be placed around an existing stationary item. Creation
+        # still requires safe_ground; later terrain does not destroy inventory.
+        if entity['spatial']['y'] != profile['ground_items']['center_y'] or not _inside(body,bounds) or any(_overlap(body,ob) for ob in beds):
             raise ValueError('Invalid ground entity position')
         if not any(_overlap(body,box) for box in ground): raise ValueError('Ground entity is unsupported')
         for key in ('created_at','pickup_ready_at','expires_at'): integer(entity[key],key)

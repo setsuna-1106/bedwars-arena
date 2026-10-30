@@ -30,7 +30,7 @@ def create_ground(plan,state,definitions,*,tick,item,quantity,x,z,delay,source):
     if item not in profile['container']['allowed_items'] or not safe_ground(state,definitions,x,z):
         raise ValueError('Invalid L2 ground item or position')
     limit=rules['entity_limit']; needed=(quantity+limit-1)//limit
-    existing=sum(e['kind']=='ground_item' for e in state['entities'].values())
+    existing=sum(e['kind']=='ground_item' for eid,e in state['entities'].items() if eid not in plan.entities)
     pending=sum(e is not None and e['kind']=='ground_item' for e in plan.entities.values())
     if existing+pending+needed>state['execution_limits']['ground_entities']:
         raise ValueError('L2 ground entity budget exceeded')

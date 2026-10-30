@@ -12,7 +12,7 @@ from .l2_life import _require_phase, remove_effects
 from .transactions import ChangeSet
 
 
-def process_controls(state, definitions, tick, *, enabled=frozenset()):
+def process_controls(state, definitions, tick, *, enabled=frozenset(), resolve_block=None):
     _require_phase(state,tick,20)
     due=[r for r in state['execution']['pending_requests'] if r['tick']==tick and r['phase']==20]
     if not due: return None
@@ -23,7 +23,7 @@ def process_controls(state, definitions, tick, *, enabled=frozenset()):
     for request in due:
         pid=request['player_id']; rid=request['request_id']; kind=request['kind']; payload=request['payload']
         player=work['players'][pid]; result=execution['request_records'][pid][rid]['result']
-        reason='OK'; action_id=None
+        reason='OK'; action_id=None; action_target=deepcopy(payload)
         if player['life']['kind']!='alive' or player['life_index']!=request['life_index']:
             reason='WRONG_LIFE'
         else:
@@ -59,6 +59,7 @@ def process_controls(state, definitions, tick, *, enabled=frozenset()):
                                       'params':params,'started_at':tick,'progress':0,'phase':'active'}
             elif (kind in ('attack','consume','break_bed') or
                   kind=='chest_transfer' and 'economy' in enabled or
+                  kind in ('break_block','place_block') and 'building' in enabled or
                   kind=='shoot' and 'arrow' in enabled or kind=='place_tnt' and 'tnt' in enabled):
                 held=life['held_item']
                 if kind=='attack':
@@ -76,6 +77,14 @@ def process_controls(state, definitions, tick, *, enabled=frozenset()):
                 elif kind=='chest_transfer':
                     from .l2_economy import chest_error
                     reason=chest_error(work,definitions,pid,payload['team_id']) or 'OK'
+                elif kind=='place_block':
+                    from .l2_building import placement_error
+                    reason=placement_error(work,definitions,pid,payload) or 'OK'
+                elif kind=='break_block':
+                    from .l2_building import break_error
+                    action_target=resolve_block(work,pid,payload['reference']) if resolve_block else None
+                    reason=('INVALID_TARGET' if action_target is None else
+                            break_error(work,definitions,pid,action_target) or 'OK')
                 else:
                     from .l2_bed import bed_error
                     reason=bed_error(work,definitions,pid,payload['team_id']) or 'OK'
@@ -86,7 +95,7 @@ def process_controls(state, definitions, tick, *, enabled=frozenset()):
                     else:
                         _outcome(execution,pid,old,tick,'REPLACED')
                         action_id=plan.allocate()
-                        life['interaction']={'action_id':action_id,'kind':kind,'target':deepcopy(payload),
+                        life['interaction']={'action_id':action_id,'kind':kind,'target':action_target,
                                              'params':deepcopy(payload),'started_at':tick,
                                              'progress':0,'phase':'active'}
                         if kind in ('attack','break_bed','shoot') and remove_effects(player,'spawn_protection'):

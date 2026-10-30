@@ -30,6 +30,10 @@ def action_mask(observation,enabled_actions):
         allowed['shoot']='shoot' in enabled and held=='bow' and inventory.get('arrow',0)>0
         allowed['consume']='consume' in enabled and held in ('golden_apple','speed_potion','invisibility_potion') and inventory.get(held,0)>0
         allowed['place_tnt']='place_tnt' in enabled and held=='tnt' and inventory.get('tnt',0)>0
+        allowed['place_block']='place_block' in enabled and held in ('wool','wood','end_stone') and inventory.get(held,0)>0
+        allowed['break_block']='break_block' in enabled and (held_rules is None or held_rules['break_allowed']) and any(
+            any(cell[layer] is not None and 'reference' in cell[layer] for layer in ('ground','wall'))
+            for cell in observation['visible_cells'])
         enemy_bed=any(team['team_id']!=team_id and team['bed_status']=='present' for team in observation['teams'])
         allowed['break_bed']='break_bed' in enabled and enemy_bed and (held_rules is None or held_rules['break_allowed'])
         own=next(team for team in observation['static_map']['teams'] if team['team_id']==team_id)

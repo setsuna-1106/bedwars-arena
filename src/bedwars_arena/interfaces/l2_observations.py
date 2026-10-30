@@ -232,6 +232,8 @@ class L2MatchBoundary:
             raise ValueError('External episode limit already reached')
         advance=getattr(self._world,'step',None)
         if not callable(advance): raise ValueError('L2 world tick processor is unavailable')
+        bind=getattr(self._world,'set_public_references',None)
+        if callable(bind): bind(self._references.data)
         published=advance(); self._frame=None
         return {'tick':published['tick'],'truncated':published['tick']-self._start_tick>=self._limit}
 
