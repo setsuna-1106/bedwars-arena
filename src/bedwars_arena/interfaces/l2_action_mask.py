@@ -46,5 +46,8 @@ def action_mask(observation,enabled_actions):
                   and 'buy_trap' in enabled)
         traps={kind:can_trap for kind in trap_rules['kinds']}
         allowed['buy_trap']=can_trap
+        allowed['buy']='buy' in enabled and near
+        allowed['drop_resource']='drop_resource' in enabled and any(inventory.get(k,0) for k in ('iron','gold','diamond','emerald'))
+        allowed['chest_transfer']='chest_transfer' in enabled and bool(observation['accessible_chests'])
     return {'schema_version':1,'semantics':'known_information_only','hold':True,
             'actions':allowed,'selectable_items':selected,'upgrade_targets':upgrades,'trap_options':traps}

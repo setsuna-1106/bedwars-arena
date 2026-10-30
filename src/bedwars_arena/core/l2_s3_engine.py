@@ -114,6 +114,11 @@ class L2S3Engine(WorldEngine, L2Boundary):
         _request_finish(plan,self._state,request,tick,'FEATURE_UNAVAILABLE')
         return plan
 
+    def _instant_plan(self,tick,request):
+        plan=ChangeSet.from_state(self._state)
+        _request_finish(plan,self._state,request,tick,'FEATURE_UNAVAILABLE')
+        return plan
+
     def _process_gameplay_phase(self,tick,phase,work,budget):
         if phase not in (32,35,40,45,50): return work
         state=self._state; roster=[row['player_id'] for row in self.definitions.scenario.data['players']]
@@ -143,9 +148,7 @@ class L2S3Engine(WorldEngine, L2Boundary):
             elif kind=='purchase': plan=self._purchase_plan(tick,first)
             elif kind=='consume': plan=complete_consumption(self._state,self.definitions,tick,first)
             elif kind=='bed_complete': plan=complete_bed_break(self._state,self.definitions,tick,first)
-            else:
-                plan=ChangeSet.from_state(self._state)
-                _request_finish(plan,self._state,first,tick,'FEATURE_UNAVAILABLE')
+            else: plan=self._instant_plan(tick,first)
             if plan is not None: self._commit(plan)
         return work
 

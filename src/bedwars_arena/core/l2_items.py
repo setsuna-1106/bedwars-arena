@@ -6,11 +6,11 @@ from .time import integer
 from .transactions import ChangeSet
 
 
-def capacity_for(inventory, item, profile):
+def capacity_for(inventory, item, profile, *, capacity=None):
     catalog=profile['inventory']['items']; limit=catalog[item]['stack_limit']
     occupied=sum((count+catalog[key]['stack_limit']-1)//catalog[key]['stack_limit']
                  for key,count in inventory.items())
-    free=profile['inventory']['stack_capacity']-occupied
+    free=(profile['inventory']['stack_capacity'] if capacity is None else capacity)-occupied
     current=inventory.get(item,0)
     return ((limit-current%limit)%limit if current else 0)+free*limit
 

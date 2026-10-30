@@ -58,6 +58,7 @@ def process_controls(state, definitions, tick, *, enabled=frozenset()):
                     life['movement']={'action_id':action_id,'kind':'move','target':None,
                                       'params':params,'started_at':tick,'progress':0,'phase':'active'}
             elif (kind in ('attack','consume','break_bed') or
+                  kind=='chest_transfer' and 'economy' in enabled or
                   kind=='shoot' and 'arrow' in enabled or kind=='place_tnt' and 'tnt' in enabled):
                 held=life['held_item']
                 if kind=='attack':
@@ -72,6 +73,9 @@ def process_controls(state, definitions, tick, *, enabled=frozenset()):
                 elif kind=='place_tnt':
                     from .l2_tnt import placement_error
                     reason=placement_error(work,definitions,pid,payload['x'],payload['z']) or 'OK'
+                elif kind=='chest_transfer':
+                    from .l2_economy import chest_error
+                    reason=chest_error(work,definitions,pid,payload['team_id']) or 'OK'
                 else:
                     from .l2_bed import bed_error
                     reason=bed_error(work,definitions,pid,payload['team_id']) or 'OK'
