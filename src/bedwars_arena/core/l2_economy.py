@@ -106,7 +106,8 @@ def drop_resource(state, definitions, tick, request):
                       source={'kind':'player_drop','source_id':player['player_id']})
     _request_finish(plan,state,request,tick,'OK')
     plan.emit(kind='resource_dropped',tick=tick,phase=45,
-              payload={'player_id':player['player_id'],'item':item,'quantity':quantity,'entity_ids':ids})
+              payload={'player_id':player['player_id'],'item':item,'quantity':quantity,'entity_ids':ids,
+                       'batch_id':plan.entities[ids[0]]['source']['batch_id']})
     return plan
 
 

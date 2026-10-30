@@ -1,5 +1,6 @@
 """Restricted engine integrating the S2 building dependency chain."""
 from .l2_building import check_building, complete_break, complete_placement
+from .l2_items import merge_ground
 from .l2_s2_economy_engine import L2S2EconomyEngine
 
 
@@ -35,6 +36,10 @@ class L2S2BuildingEngine(L2S2EconomyEngine):
 
     def _process_gameplay_phase(self,tick,phase,work,budget):
         work=super()._process_gameplay_phase(tick,phase,work,budget)
+        if phase==30:
+            plan,used=merge_ground(self._state,self.definitions,tick,budget=budget-work)
+            work+=used
+            if plan is not None: self._commit(plan)
         handler={35:check_building,45:complete_placement,50:complete_break}.get(phase)
         if handler is not None:
             for row in self.definitions.scenario.data['players']:

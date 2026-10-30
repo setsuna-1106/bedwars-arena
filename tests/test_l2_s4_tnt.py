@@ -144,9 +144,9 @@ class L2S4TntTests(unittest.TestCase):
             player=deepcopy(world.state['players'][pid])
             player['life']['spatial'].update(x=9.5,z=1.5,facing_x=-1,facing_z=0)
             plan.players[pid]=player
-        eid=plan.allocate(); plan.entities[eid]={'entity_id':eid,'kind':'ground_item','item_key':'gold','quantity':1,
+        batch=plan.allocate(); eid=plan.allocate(); plan.entities[eid]={'entity_id':eid,'kind':'ground_item','item_key':'gold','quantity':1,
             'spatial':{'x':9.5,'z':1.5,'y':0.125},'created_at':0,'pickup_ready_at':100,'expires_at':2400,
-            'source':{'kind':'preset','source_id':'training'}}
+            'source':{'kind':'preset','source_id':'training','batch_id':batch}}
         plan.add_tasks.append(ScheduledTask.create(task_id=plan.allocate(),kind='expire_ground_item',
             created_at=0,execute_at=2400,phase=0,source_order=0,payload={'entity_id':eid}))
         world.commit(plan); world.step()

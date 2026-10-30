@@ -54,6 +54,25 @@ class L2BuildingTests(unittest.TestCase):
         self.assertEqual(state['execution']['action_outcomes']['blue_1'][-1]['reason'],'TARGET_INVALIDATED')
         self.assertEqual([f['kind'] for f in world.last_facts].count('block_placed'),1)
 
+    def test_bridge_needs_neighbor_and_protected_placement_never_consumes(self):
+        p=self.player(8.5,0.5,held='end_stone',extra={'end_stone':2})
+        world=self.world({'players':{'red_1':p}})
+        send(world,'r0',{'red_1':[req('unsupported','place_block',{'x':10,'z':0,'layer':'bridge'})]})
+        world.step()
+        self.assertEqual(world.state['execution']['request_records']['red_1']['unsupported']['result']['reason'],
+                         'UNSUPPORTED_BLOCK')
+        send(world,'r1',{'red_1':[req('bridge','place_block',{'x':9,'z':0,'layer':'bridge'})]})
+        for _ in range(5): world.step()
+        self.assertEqual(world.state['terrain']['9,-1,0']['kind'],'end_stone')
+        self.assertEqual(world.state['players']['red_1']['life']['inventory']['end_stone'],1)
+        p=self.player(0,49,held='wood',extra={'wood':1}); p.update(facing_x=0,facing_z=-1)
+        protected=self.world({'players':{'red_1':p}})
+        send(protected,'r0',{'red_1':[req('forbidden','place_block',{'x':0,'z':48,'layer':'wall'})]})
+        protected.step()
+        self.assertEqual(protected.state['execution']['request_records']['red_1']['forbidden']['result']['reason'],
+                         'PROTECTED_REGION')
+        self.assertEqual(protected.state['players']['red_1']['life']['inventory']['wood'],1)
+
     def test_break_public_reference_uses_independent_work_and_recovers_once(self):
         p=self.player(); world=self.world({'players':{'red_1':p,'red_2':deepcopy(p)}})
         old=self.add_wall(world); match=L2MatchBoundary(world,episode_limit_ticks=40)
@@ -168,6 +187,21 @@ class L2BuildingTests(unittest.TestCase):
         snapshot=match.snapshot(); snapshot['world']['state']['players']['red_1']['life']['interaction']['target']['instance_id']='fake'
         with self.assertRaisesRegex(ValueError,'block target'):
             L2MatchBoundary.restore(snapshot,self.defs,world_type=L2S2BuildingEngine)
+
+    def test_sealed_reference_request_restores_before_first_execution(self):
+        world=self.world({'players':{'red_1':self.player()}}); self.add_wall(world)
+        match=L2MatchBoundary(world,episode_limit_ticks=3); match.open_round('r0')
+        ref=self.reference(match.observe('red_1')); state=match.state
+        packets=[{'protocol_version':1,'match_id':'building','player_id':pid,'decision_round_id':'r0',
+                  'observed_tick':0,'life_index':p['life_index'],
+                  'requests':[req('break','break_block',{'reference':ref})] if pid=='red_1' else []}
+                 for pid,p in state['players'].items()]
+        match.receive_actions_batch(packets); match.seal_round()
+        restored=L2MatchBoundary.restore(match.snapshot(),self.defs,world_type=L2S2BuildingEngine)
+        match.advance(); restored.advance()
+        self.assertEqual(match.state,restored.state)
+        self.assertEqual(match.state['execution']['request_records']['red_1']['break']['result']['reason'],'OK')
+        self.assertEqual(match.state['players']['red_1']['life']['interaction']['progress'],0)
 
     def test_wall_does_not_destroy_ground_item_already_in_cell(self):
         p=self.player(held='wood',extra={'wood':1})

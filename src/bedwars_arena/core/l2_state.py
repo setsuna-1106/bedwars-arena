@@ -181,6 +181,7 @@ def create_l2_state(definitions, *, seed, limits, match_id=None, preset=None):
         item, quantity = spec['item_key'], integer(spec['quantity'], 'quantity', 1)
         if item not in profile['container']['allowed_items']:
             raise ValueError('Invalid preset ground item type')
+        batch_id=_id(execution)
         while quantity:
             count = min(quantity,profile['ground_items']['entity_limit']); quantity -= count
             entity_id = _id(execution)
@@ -188,10 +189,10 @@ def create_l2_state(definitions, *, seed, limits, match_id=None, preset=None):
             state['entities'][entity_id] = {'entity_id':entity_id,'kind':'ground_item','item_key':item,
                 'quantity':count,'spatial':{'x':spec['x'],'z':spec['z'],'y':profile['ground_items']['center_y']},
                 'created_at':0,'pickup_ready_at':0,'expires_at':due,
-                'source':{'kind':'preset','source_id':'training'}}
+                'source':{'kind':'preset','source_id':'training','batch_id':batch_id}}
             _task(state,'expire_ground_item',due,0,0,{'entity_id':entity_id},limits)
             fact = FactEvent.create(fact_id=_id(execution),commit_id=commit_id,kind='ground_item_preset',
-                happened_at=0,phase=0,payload={'entity_id':entity_id,'item':item,'quantity':count}).to_dict()
+                happened_at=0,phase=0,payload={'entity_id':entity_id,'item':item,'quantity':count,'batch_id':batch_id}).to_dict()
             execution['seen_messages'][fact['id']] = _json(fact)
             initial_facts.append(fact)
     for spec in preset.get('entities', []):
@@ -502,7 +503,7 @@ def validate_l2_state(state, definitions, *, boundary=False):
     ground_count = sum(e.get('kind') == 'ground_item' for e in state['entities'].values())
     if ground_count > limits['ground_entities'] or len(state['entities']) - ground_count > limits['other_entities']:
         raise ValueError('L2 entity budget exceeded')
-    tnt_cells = set()
+    tnt_cells = set(); ground_batches={}
     for entity_id,entity in state['entities'].items():
         if not isinstance(entity,dict) or entity.get('entity_id') != entity_id: raise ValueError('Invalid entity identity')
         _unique_instance(entity_id,instances,next_id)
@@ -569,7 +570,7 @@ def validate_l2_state(state, definitions, *, boundary=False):
         for key in ('created_at','pickup_ready_at','expires_at'): integer(entity[key],key)
         if entity['created_at'] > now or entity['pickup_ready_at'] < entity['created_at'] or _past_due(entity['expires_at'],0,cursor):
             raise ValueError('Invalid ground entity timing')
-        _fields(entity['source'],('kind','source_id'),'ground source')
+        _fields(entity['source'],('kind','source_id','batch_id'),'ground source')
         if entity['source']['kind'] not in ('preset','generator','player_drop','death','recovery'):
             raise ValueError('Invalid ground source')
         identifier(entity['source']['source_id'],'ground source ID')
@@ -577,6 +578,16 @@ def validate_l2_state(state, definitions, *, boundary=False):
             raise ValueError('Unknown generator source')
         if entity['source']['kind'] in ('player_drop','death','recovery') and entity['source']['source_id'] not in entries:
             raise ValueError('Unknown ground player source')
+        source=entity['source']; batch=source['batch_id']
+        if not isinstance(batch,str) or not ID_PATTERN.fullmatch(batch):
+            raise ValueError('Invalid ground batch ID')
+        signature=(source['kind'],source['source_id'],entity['item_key'],entity['created_at'],
+                   entity['pickup_ready_at'],entity['expires_at'],entity['spatial']['x'],
+                   entity['spatial']['y'],entity['spatial']['z'])
+        if batch not in ground_batches:
+            _unique_instance(batch,instances,next_id); ground_batches[batch]=signature
+        elif ground_batches[batch]!=signature:
+            raise ValueError('Ground batch metadata mismatch')
     for key in ('pending_tasks','pending_intents','cancelled','pending_requests','pending_deaths','diagnostics'):
         if not isinstance(execution[key],list): raise ValueError('Invalid execution collection')
     for key in ('seen_messages','request_records','round_history','action_outcomes','packet_errors','attributed_beds'):

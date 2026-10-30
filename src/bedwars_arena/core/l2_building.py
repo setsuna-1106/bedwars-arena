@@ -173,5 +173,6 @@ def complete_break(state,definitions,tick,player_id):
             else: recovery['destroyed']=overflow
     plan.emit(kind='block_broken',tick=tick,phase=50,
               payload={'player_id':player_id,'instance_id':target['instance_id'],'x':x,'z':z,
-                       'layer':target['layer'],'material':material,'recovery':recovery,'entity_ids':ids})
+                       'layer':target['layer'],'material':material,'recovery':recovery,'entity_ids':ids,
+                       'batch_id':plan.entities[ids[0]]['source']['batch_id'] if ids else None})
     return plan

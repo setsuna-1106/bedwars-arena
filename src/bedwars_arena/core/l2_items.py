@@ -34,7 +34,10 @@ def create_ground(plan,state,definitions,*,tick,item,quantity,x,z,delay,source):
     pending=sum(e is not None and e['kind']=='ground_item' for e in plan.entities.values())
     if existing+pending+needed>state['execution_limits']['ground_entities']:
         raise ValueError('L2 ground entity budget exceeded')
-    ids=[]
+    if not isinstance(source,dict) or set(source)!={'kind','source_id'}:
+        raise ValueError('Invalid L2 ground source')
+    # Every creation is a distinct batch; only its split entities may coalesce.
+    source={**source,'batch_id':plan.allocate()}; ids=[]
     while quantity:
         count=min(quantity,limit); quantity-=count
         entity_id=plan.allocate(); expires=tick+rules['lifetime_ticks']
@@ -45,6 +48,53 @@ def create_ground(plan,state,definitions,*,tick,item,quantity,x,z,delay,source):
             created_at=tick,execute_at=expires,phase=0,source_order=0,payload={'entity_id':entity_id}))
         ids.append(entity_id)
     return ids
+
+
+def merge_ground(state,definitions,tick,*,budget):
+    """Conservatively combine compatible stationary entities at phase 30."""
+    from copy import deepcopy
+    from .l2_life import _require_phase
+    _require_phase(state,tick,30)
+    integer(budget,'remaining merge work'); work=0
+
+    def account(count=1):
+        nonlocal work
+        work+=count
+        if work>budget: raise ValueError('Work budget exceeded')
+
+    groups={}
+    for entity in state['entities'].values():
+        account()
+        if entity['kind']!='ground_item': continue
+        source=entity['source']; pos=entity['spatial']
+        key=(entity['item_key'],source['kind'],source['source_id'],source['batch_id'],
+             entity['created_at'],entity['pickup_ready_at'],entity['expires_at'],pos['x'],pos['y'],pos['z'])
+        groups.setdefault(key,[]).append(entity)
+    plan=ChangeSet.from_state(state); limit=definitions.profile.data['ground_items']['entity_limit']; removed=[]
+    for key,entries in sorted(groups.items()):
+        entries=sorted(entries,key=lambda entry:(entry['created_at'],entry['entity_id']))
+        remaining=[deepcopy(entry) for entry in entries]
+        for index,receiver in enumerate(remaining):
+            account()
+            if receiver['quantity']==0: continue
+            for donor in remaining[index+1:]:
+                account()
+                if receiver['quantity']>=limit: break
+                if donor['quantity']==0: continue
+                amount=min(limit-receiver['quantity'],donor['quantity'])
+                receiver['quantity']+=amount; donor['quantity']-=amount
+                plan.entities[receiver['entity_id']]=deepcopy(receiver)
+                plan.entities[donor['entity_id']]=deepcopy(donor) if donor['quantity'] else None
+                if donor['quantity']==0:
+                    removed.append(donor['entity_id'])
+                plan.emit(kind='ground_items_merged',tick=tick,phase=30,
+                    payload={'receiver_id':receiver['entity_id'],'donor_id':donor['entity_id'],
+                             'batch_id':key[3],'item':key[0],'quantity':amount})
+    if removed:
+        tasks=state['execution']['pending_tasks']; account(len(tasks))
+        expiry={task['payload'].get('entity_id'):task['id'] for task in tasks if task['kind']=='expire_ground_item'}
+        plan.cancel_tasks.extend(expiry[eid] for eid in removed)
+    return (plan if plan.entities else None),work
 
 
 def pickup(state,definitions,tick,player_id,entity_id):

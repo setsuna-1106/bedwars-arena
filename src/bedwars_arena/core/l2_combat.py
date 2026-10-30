@@ -235,7 +235,8 @@ def resolve_melee_and_deaths(state, definitions, tick):
         plan.emit(kind='player_died',tick=tick,phase=60,
                   payload={'player_id':entry['player_id'],'life_index':entry['life_index'],
                            'reason':entry['reason'],'killer_id':entry['killer'],'final':entry['final'],
-                           'resources':entry['tallies'],'entity_ids':entry['entities']})
+                           'resources':entry['tallies'],'entity_ids':entry['entities'],
+                           'batch_ids':[plan.entities[eid]['source']['batch_id'] for eid in entry['entities']]})
     plan.execution_updates['action_outcomes']=outcomes
     for pid in order:
         if players[pid]!=state['players'][pid]: plan.players[pid]=players[pid]

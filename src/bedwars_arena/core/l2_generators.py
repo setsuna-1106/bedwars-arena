@@ -42,7 +42,8 @@ def generator_attempt(state, definitions, task):
                           delay=profile['ground_items']['generator_pickup_delay_ticks'],
                           source={'kind':'generator','source_id':gen['generator_id']})
         plan.emit(kind='resource_generated',tick=tick,phase=25,
-                  payload={'generator_id':gen['generator_id'],'item':item,'quantity':amount,'entity_ids':ids},
+                  payload={'generator_id':gen['generator_id'],'item':item,'quantity':amount,'entity_ids':ids,
+                           'batch_id':plan.entities[ids[0]]['source']['batch_id']},
                   caused_by={'category':'task','id':task.task_id})
     return plan
 

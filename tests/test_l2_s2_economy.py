@@ -60,19 +60,31 @@ class L2EconomyTests(unittest.TestCase):
         self.assertEqual(life['inventory']['gold'],1)
         self.assertEqual(world.state['execution']['action_outcomes']['red_1'][-1]['reason'],'HELD_ITEM_CHANGED')
 
+    def test_new_purchase_cannot_be_selected_earlier_in_same_tick(self):
+        bag={'wooden_sword':1,'shears':1,'iron':4}; world=self.world({'red_1':self.player(inventory=bag)})
+        send(world,'r0',{'red_1':[req('select','select_item',{'item':'wool'}),req('buy','buy',{'product':'wool'})]})
+        world.step(); state=world.state
+        self.assertEqual(state['execution']['request_records']['red_1']['select']['result']['reason'],'ITEM_NOT_HELD')
+        self.assertEqual(state['execution']['request_records']['red_1']['buy']['result']['reason'],'OK')
+        self.assertEqual(state['players']['red_1']['life']['held_item'],'wooden_sword')
+        self.assertEqual(self.apply(world,'select_item',{'item':'wool'}),'OK')
+        self.assertEqual(world.state['players']['red_1']['life']['held_item'],'wool')
+
     def test_team_chest_fixed_order_partial_and_no_early_purchase(self):
         bag={'wooden_sword':1,'shears':1,'speed_potion':21,'iron':63}
-        players={pid:self.player(-5,46,bag) for pid in ('red_1','red_2')}
+        players={pid:self.player(-5,46,bag) for pid in ('red_1','red_2','red_3')}
         world=self.world(players,{'red':{'iron':5}})
         transfer={'team_id':'red','direction':'withdraw','item':'iron','quantity':5}
         send(world,'r0',{'red_1':[req('one','chest_transfer',transfer),req('buy','buy',{'product':'wool'})],
-                         'red_2':[req('two','chest_transfer',transfer)]})
+                         'red_2':[req('two','chest_transfer',transfer)],
+                         'red_3':[req('three','chest_transfer',transfer)]})
         world.step(); state=world.state
         self.assertEqual(state['execution']['request_records']['red_1']['buy']['result']['reason'],'OUT_OF_RANGE')
         self.assertEqual(state['players']['red_1']['life']['inventory']['iron'],64)
         self.assertEqual(state['players']['red_2']['life']['inventory']['iron'],64)
-        self.assertEqual(state['containers']['red']['inventory']['iron'],3)
-        self.assertEqual([f['payload']['quantity'] for f in world.last_facts if f['kind']=='chest_transfer'],[1,1])
+        self.assertEqual(state['players']['red_3']['life']['inventory']['iron'],64)
+        self.assertEqual(state['containers']['red']['inventory']['iron'],2)
+        self.assertEqual([f['payload']['quantity'] for f in world.last_facts if f['kind']=='chest_transfer'],[1,1,1])
         self.assertIsNone(state['players']['red_1']['life']['interaction'])
         restored=L2S2EconomyEngine.restore(world.snapshot(),self.defs)
         self.assertEqual(restored.state,state)
