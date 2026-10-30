@@ -6,7 +6,21 @@ from .actions import ORDER, PHASE, fingerprint, group, packet_error, request_err
 from bedwars_arena.core.time import identifier
 
 
-def receive(state,definitions,packet,*,action_spec=None,max_bytes=None):
+def _copy_execution_for_player(execution,pid):
+    """Copy fields this receiver can change, for engine-owned L2 staging only."""
+    candidate=execution.copy()
+    candidate['request_records']=execution['request_records'].copy()
+    if pid in candidate['request_records']:
+        candidate['request_records'][pid]=candidate['request_records'][pid].copy()
+    candidate['pending_requests']=list(execution['pending_requests'])
+    candidate['round']=deepcopy(execution['round'])
+    candidate['packet_errors']=execution['packet_errors'].copy()
+    if pid in candidate['packet_errors']:
+        candidate['packet_errors'][pid]=list(candidate['packet_errors'][pid])
+    return candidate
+
+
+def receive(state,definitions,packet,*,action_spec=None,max_bytes=None,_share_unmodified=False):
     profile=definitions.profile.data
     check_request=request_error if action_spec is None else action_spec.request_error
     request_group=group if action_spec is None else action_spec.group
@@ -16,10 +30,12 @@ def receive(state,definitions,packet,*,action_spec=None,max_bytes=None):
                             max_bytes=profile['budget']['input_bytes_per_player_per_round'] if max_bytes is None else max_bytes)
     if issue:
         return state, {'request_results':[], 'packet_errors':[packet_error(issue)]}
+    pid=packet['player_id']
     candidate=state.copy()
-    candidate['execution']=deepcopy(state['execution'])
+    candidate['execution']=(_copy_execution_for_player(state['execution'],pid) if _share_unmodified
+                            else deepcopy(state['execution']))
     execution=candidate['execution']
-    pid=packet['player_id'];round_id=packet['decision_round_id']
+    round_id=packet['decision_round_id']
     ledger=execution['request_records'].setdefault(pid,{})
     reply=[];errors=[];new=defaultdict(list)
     for request in packet['requests']:

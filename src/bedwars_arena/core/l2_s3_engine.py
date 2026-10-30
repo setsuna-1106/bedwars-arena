@@ -66,7 +66,7 @@ class L2S3Engine(WorldEngine, L2Boundary):
         candidate=self._state; replies=[]
         for packet in packets:
             candidate,reply=receive(candidate,self.definitions,packet,action_spec=l2_actions,
-                max_bytes=self._state['execution_limits']['input_bytes_per_player_per_round'])
+                max_bytes=self._state['execution_limits']['input_bytes_per_player_per_round'],_share_unmodified=True)
             replies.append(public_receipt(reply))
         if candidate is not self._state: self._publish_input(candidate)
         return replies
