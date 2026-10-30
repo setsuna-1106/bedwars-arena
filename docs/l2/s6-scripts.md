@@ -21,4 +21,4 @@ OPENBLAS_NUM_THREADS=1 venv/bin/python examples/l2-scripts-opening.py \
 
 全项目 `scripts/check.py` 通过 295 项测试；独立 Python 3.12.14 环境安装本阶段 wheel 后，11 项脚本测试全部通过。wheel SHA-256 为 `a069c76ed84b2396aba71e57e7fccefe60628d25aba29973625dfb8a96dc4281`，包代码 SHA-256 为 `4de65e8539744d321f05a67a95b2f0b9496901477b91c7039b4914a94c4261d6`；安装包和独立环境保留在 `artifacts/l2-s6-scripts-final/`。
 
-玩家视角回放及浏览器检查见 [S6 回放说明](s6-viewer.md)。正式执行容量、长局策略表现、自然胜负、L2 PPO 与 24 局标准矩阵仍需完成；`validate-l2` 不因此标为完整可用。
+玩家视角回放及浏览器检查见 [S6 回放说明](s6-viewer.md)，PPO 最小训练见 [S6 训练说明](s6-training.md)。正式执行容量、长局策略表现、自然胜负、训练强度与 24 局标准矩阵仍需完成；`validate-l2` 不因此标为完整可用。

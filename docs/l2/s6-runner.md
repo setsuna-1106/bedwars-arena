@@ -19,4 +19,4 @@ OPENBLAS_NUM_THREADS=1 venv/bin/python examples/l2-runner-controlled.py \
 
 全项目 `scripts/check.py` 通过 283 项测试。独立 Python 3.12.14 环境的 wheel 通过 21 项 Runner 测试及随后新增的收集失败边界测试，并重放本机 `artifacts/l2-s6-runner-controlled-v4/` 样例。包代码 SHA-256 为 `45956710cfac521adad09bf0a1edd57f33c00e1f41169030898710ea74e85828`，wheel SHA-256 为 `beffa1bce2a7f6a807d60a5ac61be8493e04ae05a72079f8a61f9b8a549ab262`；安装包和环境保存在本机 `artifacts/l2-s6-runner-final/wheel-v2/` 和 `wheel-v2-venv/`，不进入 Git。
 
-经济建设、护床和攻床脚本及短局验证见 [S6 脚本说明](s6-scripts.md)，离线玩家视角及浏览器验证见 [S6 回放说明](s6-viewer.md)。仍需脚本长局联合验证、正式工程容量和性能测量、L2 PPO 训练及 24 局标准矩阵。`validate-l2` 继续报告完整对局不可用。
+经济建设、护床和攻床脚本及短局验证见 [S6 脚本说明](s6-scripts.md)，离线玩家视角及浏览器验证见 [S6 回放说明](s6-viewer.md)，共享 PPO 最小闭环见 [S6 训练说明](s6-training.md)。仍需脚本长局联合验证、正式工程容量和性能测量、训练强度与 24 局标准矩阵。`validate-l2` 继续报告完整对局不可用。

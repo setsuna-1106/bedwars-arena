@@ -75,6 +75,25 @@ def main(argv: Sequence[str] | None = None) -> int:
     train.add_argument('--eval-games',type=int,default=2,help='每个模型的评估局数；0 或偶数')
     train.add_argument('--eval-seed',type=int,default=1001)
     train.add_argument('--json',action='store_true',help='输出 JSON 报告')
+    train_l2=commands.add_parser('train-l2',help='在显式临时容量下训练 L2 三人共享 PPO')
+    train_l2.add_argument('--output',required=True,help='必须尚不存在的训练记录目录')
+    train_l2.add_argument('--limits',help='明确标记 temporary_test 的容量 JSON；新训练必填')
+    train_l2.add_argument('--episode-limit',type=int,help='外部 episode tick 上限；新训练必填')
+    train_l2.add_argument('--seed',type=int,help='新训练 RNG 种子；默认 2026')
+    train_l2.add_argument('--decision-interval',type=int,help='每次决策后逐 tick 推进次数')
+    train_l2.add_argument('--soft-timeout-ms',type=int,help='策略软超时；默认 10000 ms')
+    train_l2.add_argument('--preset',help='可选训练预置 JSON')
+    train_l2.add_argument('--resume',help='从 L2 完整训练检查点继续')
+    train_l2.add_argument('--profile',help='规则 JSON 路径')
+    train_l2.add_argument('--map',dest='map_path',help='固定地图 JSON 路径')
+    train_l2.add_argument('--scenario',help='初始场景 JSON 路径')
+    train_l2.add_argument('--updates',type=int,default=1)
+    train_l2.add_argument('--episodes-per-update',type=int,default=1)
+    train_l2.add_argument('--epochs',type=int,help='每次 PPO 更新轮数')
+    train_l2.add_argument('--minibatch-size',type=int,help='PPO 小批量大小')
+    train_l2.add_argument('--eval-games',type=int,default=1)
+    train_l2.add_argument('--eval-seed',type=int,default=1001)
+    train_l2.add_argument('--json',action='store_true',help='输出 JSON 报告')
     args = parser.parse_args(argv)
 
     if args.command == "info":
@@ -178,6 +197,27 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 1
         except (ValueError,OSError) as error:
             parser.exit(2,f'L2 重放失败：{error}\n')
+
+    if args.command == 'train-l2':
+        try:
+            from bedwars_arena.training.l2_run import run_l2_training
+        except ModuleNotFoundError as error:
+            if error.name=='numpy': parser.exit(2,'训练需要可选依赖：pip install "bedwars-arena[training]"\n')
+            raise
+        from bedwars_arena.core.definitions import _read_json
+        from bedwars_arena.core.l2_definitions import load_l2_definitions
+        try:
+            definitions=load_l2_definitions(profile_path=args.profile,map_path=args.map_path,scenario_path=args.scenario)
+            limits=None if args.limits is None else _read_json(Path(args.limits))
+            preset=None if args.preset is None else _read_json(Path(args.preset))
+            result=run_l2_training(definitions,output=args.output,seed=args.seed,limits=limits,
+                episode_limit_ticks=args.episode_limit,decision_interval=args.decision_interval,
+                soft_timeout_ms=args.soft_timeout_ms,preset=preset,resume=args.resume,updates=args.updates,
+                episodes_per_update=args.episodes_per_update,eval_games=args.eval_games,eval_seed=args.eval_seed,
+                epochs=args.epochs,minibatch_size=args.minibatch_size)
+            print(json.dumps(result,ensure_ascii=False,indent=2,allow_nan=False));return 0
+        except (ValueError,OSError) as error:
+            parser.exit(2,f'L2 训练失败：{error}\n')
 
     if args.command == 'train-l1':
         try:

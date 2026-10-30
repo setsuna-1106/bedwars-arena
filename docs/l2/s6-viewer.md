@@ -15,4 +15,4 @@ venv/bin/bedwars-arena replay-l2 artifacts/l2-viewer-showcase-v1 \
 
 全项目 `scripts/check.py` 通过 300 项测试。独立 Python 3.12.14 wheel 环境在仓库外通过 5 项回放测试，并成功对上述样例执行后缀验证与完整 HTML 导出。wheel SHA-256 为 `0139c2e8a97dbe555436ebca268481ffd62cade036bf90008694bdd345a81aef`，包代码 SHA-256 为 `a858c1012c2ed0aa35cc2bf984f2b33e91f723b4b9a81582567db1c455ab18a0`，安装包和环境保留在 `artifacts/l2-s6-viewer-final/`。
 
-本实现将导出帧和观察保存在内存并打包进 HTML；尚未验证长局的内存、文件大小与渲染性能。F8 训练、正式容量、完整新局和 24 局矩阵仍未完成，`validate-l2` 继续报告正式完整对局不可用。
+本实现将导出帧和观察保存在内存并打包进 HTML；尚未验证长局的内存、文件大小与渲染性能。F8 最小训练闭环见 [S6 训练说明](s6-training.md)；正式容量、完整新局和 24 局矩阵仍未完成，`validate-l2` 继续报告正式完整对局不可用。
