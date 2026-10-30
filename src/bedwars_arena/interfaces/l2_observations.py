@@ -81,10 +81,13 @@ def _feedback(state,player_id,round_id):
 
 class L2ObservationFrame:
     """One immutable common boundary projected separately for each player."""
-    def __init__(self,definitions,state,references,round_id,*,enabled_actions=()):
+    def __init__(self,definitions,state,references,round_id,*,enabled_actions=(),_borrow_published=False):
         validate_l2_state(state,definitions,boundary=True)
         identifier(round_id,'decision round id')
-        self._state=deepcopy(state); self._definitions=definitions; self._round_id=round_id
+        # Only L2MatchBoundary may lend a previously published immutable
+        # boundary; ordinary callers retain full isolation from their input.
+        self._state=state if _borrow_published else deepcopy(state)
+        self._definitions=definitions; self._round_id=round_id
         self._enabled_actions=frozenset(enabled_actions)
         self._visibility=L2Visibility(self._state,definitions)
         self._references=references.update(self._visibility)
@@ -174,7 +177,7 @@ class L2MatchBoundary:
     def __init__(self,world,*,episode_limit_ticks,decision_interval=1,references=None,start_tick=None):
         if not isinstance(world,L2Boundary): raise ValueError('Expected L2 boundary')
         self._world=world
-        state=world.state
+        state=self._published_state()
         self._start_tick=state['tick'] if start_tick is None else integer(start_tick,'start tick')
         self._limit=integer(episode_limit_ticks,'episode limit',1)
         self._interval=integer(decision_interval,'decision interval',1)
@@ -189,7 +192,7 @@ class L2MatchBoundary:
                 if state['result'] is not None or state['tick']-self._start_tick>=self._limit:
                     raise ValueError('Finished episode cannot have a current sealed round')
                 frame=L2ObservationFrame(world.definitions,state,self._references,current['id'],
-                                         enabled_actions=getattr(world,'policy_action_kinds',()))
+                                         enabled_actions=getattr(world,'policy_action_kinds',()),_borrow_published=True)
                 if frame.references.data != self._references.data:
                     raise ValueError('Snapshot is missing visible reference assignments')
                 if state['tick'] == self._start_tick:
@@ -204,32 +207,37 @@ class L2MatchBoundary:
     @property
     def state(self): return self._world.state
 
+    def _published_state(self):
+        """Internal read-only reference; public state and observations stay detached."""
+        return getattr(self._world,'_published',self._world._state)
+
     def _ended(self):
-        state=self._world.state
+        state=self._published_state()
         return state['result'] is not None or state['tick']-self._start_tick>=self._limit
 
     def open_round(self,round_id):
         if self._ended(): raise ValueError('Finished episode cannot open a new round')
         # Allocate every team's visible references before changing the world. Failure is atomic.
-        frame=L2ObservationFrame(self._world.definitions,self._world.state,self._references,round_id,
-                                 enabled_actions=getattr(self._world,'policy_action_kinds',()))
+        frame=L2ObservationFrame(self._world.definitions,self._published_state(),self._references,round_id,
+                                 enabled_actions=getattr(self._world,'policy_action_kinds',()),_borrow_published=True)
         self._world.open_round(round_id)
         self._references=frame.references
         self._frame=frame
 
     def observe(self,player_id):
         if self._frame is None and self._ended():
-            state=self._world.state; name=f"terminal-{state['tick']}"; index=0
+            state=self._published_state(); name=f"terminal-{state['tick']}"; index=0
             while name in state['execution']['round_history']:
                 index+=1; name=f"terminal-{state['tick']}-{index}"
-            frame=L2ObservationFrame(self._world.definitions,state,self._references,name,enabled_actions=())
+            frame=L2ObservationFrame(self._world.definitions,state,self._references,name,
+                                     enabled_actions=(),_borrow_published=True)
             self._references=frame.references; self._frame=frame
         if self._frame is None: raise ValueError('Open a decision round first')
         return self._frame.observe(player_id)
 
     def resolve_target(self,player_id,reference):
         if self._frame is None: raise ValueError('Open a decision round first')
-        state=self._world.state
+        state=self._published_state()
         if player_id not in state['players']: raise ValueError('Unknown player')
         team_id=state['players'][player_id]['team_id']
         visibility=L2Visibility(state,self._world.definitions)
@@ -250,7 +258,6 @@ class L2MatchBoundary:
 
     def advance(self):
         """Advance a supported engine one tick without returning private state."""
-        state=self._world.state
         if self._ended(): raise ValueError('Episode is already finished or its external limit reached')
         advance=getattr(self._world,'step',None)
         if not callable(advance): raise ValueError('L2 world tick processor is unavailable')
@@ -261,7 +268,7 @@ class L2MatchBoundary:
                 'truncated':published['tick']-self._start_tick>=self._limit}
 
     def snapshot(self):
-        current=self._world.state['execution']['round']
+        current=self._published_state()['execution']['round']
         if current is not None and not current['sealed']:
             raise ValueError('Cannot snapshot an unsealed match boundary')
         return {'kind':'bedwars-l2-match-boundary','schema_version':1,'world':self._world.snapshot(),

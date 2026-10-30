@@ -28,7 +28,7 @@ class L2MatchRunner:
     """Run one explicitly bounded episode; this is not the formal L2 CLI."""
     def __init__(self,match,policies,*,soft_timeout_ms,snapshot_interval_ticks=None,_start_callbacks=True):
         if not isinstance(match,L2MatchBoundary): raise ValueError('Expected L2 match boundary')
-        self.match=match; self.world=match._world; state=match.state
+        self.match=match; self.world=match._world; state=match._published_state()
         if type(self.world) is not L2MatchEngine: raise ValueError('Runner requires the L2 match engine')
         if self.world.fault is not None or state['result'] is not None:
             raise ValueError('An episode requires a healthy unfinished world')
@@ -82,7 +82,7 @@ class L2MatchRunner:
 
     def _close(self):
         if self._closed: return
-        self._closed=True; result=self.match.state['result']; rewards=self.rewards()
+        self._closed=True; result=self.match._published_state()['result']; rewards=self.rewards()
         for pid in self.roster:
             callback=getattr(self.policies[pid],'on_end',None)
             if callable(callback):
@@ -97,7 +97,7 @@ class L2MatchRunner:
                     self._end_errors.append({'player_id':pid,'error':f'{type(error).__name__}: {error}'})
 
     def rewards(self):
-        state=self.match.state; result=state['result']
+        state=self.match._published_state(); result=state['result']
         return {pid:(0 if result is None or result['kind']=='draw' else
                      1 if state['players'][pid]['team_id']==result['winner_team_id'] else -1)
                 for pid in self.roster}
@@ -106,7 +106,7 @@ class L2MatchRunner:
         """Record a retry or late input at the current published boundary."""
         if self.terminated or self.truncated or self.failure is not None:
             raise ValueError('Episode is already finished')
-        state=self.match.state; current=state['execution']['round']
+        state=self.match._published_state(); current=state['execution']['round']
         if current is not None and current['observed_tick']==state['tick'] and not current['sealed']:
             raise ValueError('Runner cannot record external input during an unsealed round')
         tick=state['tick']; encoded=encode_packet(packet)
@@ -157,7 +157,7 @@ class L2MatchRunner:
                  for pid in self.roster if pid in decisions]
         encoded=[encode_packet(packet) for packet in packets]
         receipts=self.match.receive_actions_batch(packets)
-        submitted=set(self.match.state['execution']['round']['submitted']); replacements=[]
+        submitted=set(self.match._published_state()['execution']['round']['submitted']); replacements=[]
         for packet,receipt in zip(packets,receipts):
             pid=packet['player_id']
             if receipt['packet_errors'] and pid not in submitted:
@@ -177,7 +177,7 @@ class L2MatchRunner:
             raise ValueError('Episode is already finished')
         stage='policy_validation'
         try:
-            state=self.match.state; current=state['execution']['round']
+            state=self.match._published_state(); current=state['execution']['round']
             for pid in self.roster:
                 policy=self.policies[pid]
                 if (getattr(policy,'name',None)!=self.identities[pid]['name'] or
@@ -204,7 +204,7 @@ class L2MatchRunner:
                 if self.terminated or self.truncated:
                     self._close(); break
         except Exception as error:
-            self.failure={'type':type(error).__name__,'message':str(error),'tick':self.match.state['tick'],
+            self.failure={'type':type(error).__name__,'message':str(error),'tick':self.match._published_state()['tick'],
                           'stage':stage}
             if stage in ('policy_validation','round_collection','recording'):
                 self._failure_snapshot=deepcopy(self._last_complete_snapshot)
@@ -220,7 +220,7 @@ class L2MatchRunner:
         return self.summary()
 
     def summary(self):
-        state=self.match.state
+        state=self.match._published_state()
         return {'match_id':state['match_id'],'start_tick':self.episode['start_tick'],'tick':state['tick'],
                 'terminated':self.terminated,'truncated':self.truncated,'result':deepcopy(state['result']),
                 'rewards':self.rewards(),'failure':deepcopy(self.failure)}
@@ -289,7 +289,7 @@ class L2MatchRunner:
                 not all(isinstance(raw[key],list) for key in ('initial_events','rounds','frames','external_inputs','snapshots')) or
                 not isinstance(raw['startup_errors'],dict) or not isinstance(raw['end_errors'],list)):
             raise ValueError('Invalid L2 runner checkpoint progress')
-        state=match.state; start=initial.state['tick']; frames=raw['frames']; rounds=raw['rounds']
+        state=match._published_state(); start=initial._published_state()['tick']; frames=raw['frames']; rounds=raw['rounds']
         if frames:
             if any(not isinstance(frame,dict) or frame.get('tick')!=start+index+1
                    for index,frame in enumerate(frames)):
