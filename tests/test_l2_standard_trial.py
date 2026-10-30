@@ -1,0 +1,66 @@
+"""The standard-trial driver keeps stoppage, failure and game outcome separate."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+
+ROOT=Path(__file__).resolve().parents[1]
+SCRIPT=ROOT/'examples'/'l2-standard-trial.py'
+LIMITS=ROOT/'examples'/'l2-temporary-limits-high-work.json'
+
+
+class L2StandardTrialTests(unittest.TestCase):
+    def command(self,root,name,*extra,limits=LIMITS):
+        env={**os.environ,'OPENBLAS_NUM_THREADS':'1'}
+        return subprocess.run([sys.executable,str(SCRIPT),'--output',str(root/name),
+                               '--limits',str(limits),'--episode-limit','3','--snapshot-every','2',
+                               '--checkpoint-every','1','--progress-every','1',*extra],
+                              cwd=root,env=env,capture_output=True,text=True,timeout=90)
+
+    def test_stop_resume_and_full_trace_match_uninterrupted(self):
+        with tempfile.TemporaryDirectory(prefix='l2-trial-') as directory:
+            root=Path(directory)
+            first=self.command(root,'first','--stop-after','1')
+            self.assertEqual(first.returncode,0,first.stderr)
+            stopped=json.loads((root/'first'/'summary.json').read_text())
+            self.assertTrue(stopped['monitor_stopped']);self.assertEqual(stopped['game']['tick'],1)
+            self.assertFalse(stopped['game']['terminated']);self.assertFalse(stopped['game']['truncated'])
+            checkpoint=root/'first'/'checkpoint.json'
+            resumed=self.command(root,'resumed','--resume',str(checkpoint))
+            self.assertEqual(resumed.returncode,0,resumed.stderr)
+            direct=self.command(root,'direct')
+            self.assertEqual(direct.returncode,0,direct.stderr)
+            resumed_trace=json.loads((root/'resumed'/'trace'/'trace.json').read_text())
+            direct_trace=json.loads((root/'direct'/'trace'/'trace.json').read_text())
+            self.assertEqual(resumed_trace,direct_trace)
+            report=json.loads((root/'resumed'/'summary.json').read_text())
+            self.assertFalse(report['monitor_stopped']);self.assertTrue(report['game']['truncated'])
+            self.assertEqual(report['replay']['checked_ticks'],3);self.assertEqual(report['policy_faults'],0)
+
+    def test_temporary_limits_cannot_start_standard_length(self):
+        with tempfile.TemporaryDirectory(prefix='l2-trial-') as directory:
+            root=Path(directory);env={**os.environ,'OPENBLAS_NUM_THREADS':'1'}
+            result=subprocess.run([sys.executable,str(SCRIPT),'--output',str(root/'run'),
+                                   '--limits',str(LIMITS),'--episode-limit','18000'],
+                                  cwd=root,env=env,capture_output=True,text=True,timeout=30)
+            self.assertNotEqual(result.returncode,0)
+            self.assertIn('requires formal',result.stderr);self.assertFalse((root/'run').exists())
+
+    def test_world_fault_is_saved_and_reproduced_without_game_result(self):
+        with tempfile.TemporaryDirectory(prefix='l2-trial-') as directory:
+            root=Path(directory);limits=json.loads(LIMITS.read_text());limits['work_items_per_tick']=1
+            fixture=root/'low-limits.json';fixture.write_text(json.dumps(limits),encoding='utf-8')
+            result=self.command(root,'fault',limits=fixture)
+            self.assertNotEqual(result.returncode,0,result.stderr)
+            report=json.loads((root/'fault'/'summary.json').read_text())
+            self.assertEqual(report['game']['failure']['type'],'WorldFault')
+            self.assertIsNone(report['game']['result'])
+            self.assertFalse(report['game']['terminated']);self.assertFalse(report['game']['truncated'])
+            self.assertTrue(report['replay']['failure_reproduced'])
+
+
+if __name__=='__main__': unittest.main()
