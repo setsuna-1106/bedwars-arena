@@ -17,6 +17,8 @@ OPENBLAS_NUM_THREADS=1 venv/bin/python examples/l2-scripts-opening.py \
 
 该示例使用显式 `temporary_test` 容量和 240 tick 外部短时限。一次本机运行中，四队建设者各购买两组羊毛，攻床者开始收集铁；共 56 次资源生成与拾取、8 次购买、0 次策略故障。第 240 tick 外部截断，无自然结果；从 tick 0 重放的 240 个边界均一致。运行耗时 52.7 秒、重放耗时 53.9 秒，属于短样本且与其他测试并行，不能外推标准矩阵耗时或证明策略能取胜。记录与摘要保留在 `artifacts/l2-s6-scripts-opening-v2/`，不提交 Git。
 
+同种子延长至 380 tick 的另一段标准出生开局中，四队合计放置 47 块桥面，8 次购买、0 次策略故障；外部时限截断，尚无自然结果，380 tick 全部重放一致。并行执行其他检查时该段运行耗时 196.2 秒、重放耗时 111.9 秒；记录位于 `artifacts/l2-s6-scripts-opening-v3/`，同样不是正式性能测试。
+
 全项目 `scripts/check.py` 通过 295 项测试；独立 Python 3.12.14 环境安装本阶段 wheel 后，11 项脚本测试全部通过。wheel SHA-256 为 `a069c76ed84b2396aba71e57e7fccefe60628d25aba29973625dfb8a96dc4281`，包代码 SHA-256 为 `4de65e8539744d321f05a67a95b2f0b9496901477b91c7039b4914a94c4261d6`；安装包和独立环境保留在 `artifacts/l2-s6-scripts-final/`。
 
 正式执行容量、长局策略表现、自然胜负、玩家视角回放、L2 PPO 与 24 局标准矩阵仍需完成；`validate-l2` 不因此标为完整可用。
