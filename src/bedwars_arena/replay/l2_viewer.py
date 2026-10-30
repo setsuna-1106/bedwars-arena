@@ -23,7 +23,7 @@ def _world(state):
 
 class _Collector:
     def __init__(self,trace):
-        self.trace=trace; self.world=None; self.initial_world=None; self.frames=[]
+        self.trace=trace; self.world=None; self.initial_world=None; self.frames=[]; self.views={'teams':{},'players':{}}
 
     def initial(self,state):
         self.world=_world(state); self.initial_world=deepcopy(self.world)
@@ -46,7 +46,24 @@ class _Collector:
             teams[team]=shared
             players[pid]={key:deepcopy(observation[key]) for key in _PERSONAL}
             players[pid]['team_id']=team
-        self.frames[-1]['views']={'teams':teams,'players':players}
+        changes={'teams':{},'players':{}}
+        for team,shared in teams.items():
+            shared['visible_cells']={f"{cell['x']},{cell['z']}":cell for cell in shared['visible_cells']}
+            previous=self.views['teams'].get(team,{});delta={}
+            for key,value in shared.items():
+                if key=='visible_cells':
+                    before=previous.get(key,{})
+                    cells={name:deepcopy(value[name]) if name in value else None
+                           for name in sorted(before.keys()|value.keys()) if before.get(name)!=value.get(name)}
+                    if cells: delta[key]=cells
+                elif key not in previous or previous[key]!=value: delta[key]=deepcopy(value)
+            if delta: changes['teams'][team]=delta
+        for pid,personal in players.items():
+            previous=self.views['players'].get(pid,{})
+            delta={key:deepcopy(value) for key,value in personal.items() if key not in previous or previous[key]!=value}
+            if delta: changes['players'][pid]=delta
+        self.views={'teams':teams,'players':players}
+        self.frames[-1]['views']=changes
 
     def frame(self,state,record):
         current=_world(state); delta={}
@@ -71,10 +88,39 @@ def build_l2_viewer_data(trace,definitions=None):
         verification=_verify_trace(trace,definitions,observer=collector)
     except (KeyError,TypeError,IndexError,json.JSONDecodeError) as error:
         raise ValueError(f'Invalid or incomplete L2 trace: {error}') from error
-    return {'kind':'bedwars-l2-viewer','schema_version':1,
+    return {'kind':'bedwars-l2-viewer','schema_version':2,
             'definition_ref':deepcopy(trace['definition_ref']), 'definitions':deepcopy(trace['definitions']),
             'summary':deepcopy(trace['summary']), 'verification':verification,
             'initial_world':collector.initial_world,'frames':collector.frames}
+
+
+def materialize_l2_observation(data,tick,player_id):
+    """Reconstruct the last actual player observation at or before a viewer tick."""
+    if not isinstance(data,dict) or data.get('kind')!='bedwars-l2-viewer' or data.get('schema_version')!=2:
+        raise ValueError('Unsupported L2 viewer data')
+    if type(tick) is not int or tick not in {frame['tick'] for frame in data['frames']}:
+        raise ValueError('Unknown L2 viewer tick')
+    views={'teams':{},'players':{}}
+    for frame in data['frames']:
+        if frame['tick']>tick: break
+        changes=frame['views']
+        if changes is None: continue
+        for team,delta in changes['teams'].items():
+            current=views['teams'].setdefault(team,{})
+            for key,value in delta.items():
+                if key!='visible_cells': current[key]=deepcopy(value);continue
+                cells=current.setdefault('visible_cells',{})
+                for cell,entry in value.items():
+                    if entry is None: cells.pop(cell,None)
+                    else: cells[cell]=deepcopy(entry)
+        for pid,delta in changes['players'].items():
+            views['players'].setdefault(pid,{}).update(deepcopy(delta))
+    personal=views['players'].get(player_id)
+    if personal is None: return None
+    shared=deepcopy(views['teams'][personal['team_id']])
+    shared['visible_cells']=sorted(shared.get('visible_cells',{}).values(),key=lambda cell:(cell['x'],cell['z']))
+    return {**shared,**deepcopy(personal),'definitions':deepcopy(data['definition_ref']),
+            'static_map':deepcopy(data['definitions']['map']),'rules':deepcopy(data['definitions']['profile'])}
 
 
 def _write_l2_viewer(payload,output):
