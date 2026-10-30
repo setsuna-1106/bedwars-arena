@@ -89,7 +89,7 @@ def _feedback(state,player_id,round_id,*,context=None):
             for tick,payload in context['alarms'].get(team_id,())]
     hits.sort(key=lambda value:value['tick'])
     alarms.sort(key=lambda value:(value['tick'],value['trap_type']))
-    if len(hits)+len(alarms)>state['execution_limits']['pending_feedback_per_player']:
+    if sum(map(len,(results,errors,outcomes,hits,alarms)))>state['execution_limits']['pending_feedback_per_player']:
         raise ValueError('L2 feedback budget exceeded')
     return {'request_results':results,'packet_errors':errors,'action_outcomes':outcomes,
             'hit_events':hits,'trap_alarms':alarms}

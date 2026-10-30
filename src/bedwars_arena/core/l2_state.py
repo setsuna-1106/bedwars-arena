@@ -630,11 +630,27 @@ def validate_l2_state(state, definitions, *, boundary=False):
     pending_order = [(item['tick'],item['phase'],l2_actions.ORDER[item['group']],
                       roster_order[item['player_id']],item['request_id']) for item in execution['pending_requests']]
     if pending_order != sorted(pending_order): raise ValueError('L2 pending request order mismatch')
-    for pid in entries:
-        if len(execution['packet_errors'].get(pid,[])) + len(execution['action_outcomes'].get(pid,[])) > limits['pending_feedback_per_player']:
-            raise ValueError('L2 feedback budget exceeded')
     if len(execution['pending_tasks']) > limits['active_scheduled_tasks'] or len(execution['pending_intents']) > limits['pending_intents'] or len(execution['seen_messages']) > limits['seen_messages_and_requests']:
         raise ValueError('L2 execution budget exceeded')
+    # A new round makes the previous boundary's feedback available. Retained
+    # history remains recoverable, but only newer results/events and packet
+    # errors from that round count against the pending feedback limit.
+    if current is None:
+        feedback_since=max((tick for tick in execution['round_history'].values() if tick<now),default=now)
+    else:
+        feedback_since=current['observed_tick']
+    feedback_rounds={name for name,tick in execution['round_history'].items() if tick==feedback_since}
+    feedback_counts={pid:0 for pid in entries}
+    for pid in entries:
+        feedback_counts[pid] += sum(
+            value['result']['processed_tick'] is not None and
+            feedback_since<value['result']['processed_tick']<=now
+            for value in execution['request_records'].get(pid,{}).values())
+        feedback_counts[pid] += sum(
+            isinstance(error,dict) and error.get('decision_round_id') in feedback_rounds and
+            isinstance(error.get('reason'),str) for error in execution['packet_errors'].get(pid,[]))
+        feedback_counts[pid] += sum(feedback_since<outcome['at_tick']<=now
+                                    for outcome in execution['action_outcomes'].get(pid,[]))
     facts = 0; commit_ids = set()
     for msg_id, encoded in execution['seen_messages'].items():
         if not isinstance(encoded,str): raise ValueError('Invalid message fingerprint')
@@ -648,9 +664,21 @@ def validate_l2_state(state, definitions, *, boundary=False):
             if not ID_PATTERN.fullmatch(raw['commit_id']) or int(raw['commit_id'][1:],16) >= next_id:
                 raise ValueError('Invalid commit ID')
             commit_ids.add(raw['commit_id'])
+            if feedback_since<raw['happened_at']<=now:
+                payload=raw['payload']
+                if raw['kind'] in ('melee_hit','arrow_hit','tnt_hit'):
+                    actor=payload.get('player_id')
+                    if isinstance(actor,str) and actor in feedback_counts and payload.get('target_player_id')!=actor:
+                        feedback_counts[actor] += 1
+                elif raw['kind']=='trap_triggered':
+                    team=payload.get('team_id')
+                    for pid,player_team in entries.items():
+                        if team==player_team: feedback_counts[pid] += 1
         else: raise ValueError('Invalid message category')
         if raw.get('caused_by') is not None and raw['caused_by']['id'] not in execution['seen_messages']:
             raise ValueError('Unknown message cause')
+    if any(count>limits['pending_feedback_per_player'] for count in feedback_counts.values()):
+        raise ValueError('L2 feedback budget exceeded')
     if (execution['log_cursor'] != facts or instances & execution['seen_messages'].keys() or
             commit_ids & (instances | execution['seen_messages'].keys())):
         raise ValueError('Invalid fact count or ID collision')
