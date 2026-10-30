@@ -41,13 +41,35 @@ def _visible_enemy(player):
             'held_item':life['held_item']}
 
 
-def _feedback(state,player_id,round_id):
+def _feedback_context(state,round_id):
+    """Collect the common event window once for an immutable observation frame."""
     execution=state['execution']
     earlier=[tick for identifier,tick in execution['round_history'].items()
              if identifier!=round_id and tick<state['tick']]
     since=max(earlier,default=state['tick'])
     previous_ids={identifier for identifier,tick in execution['round_history'].items()
                   if identifier!=round_id and tick==since}
+    hits={};alarms={}
+    for encoded in execution['seen_messages'].values():
+        raw=json.loads(encoded)
+        if raw['category']!='fact' or raw['kind'] not in ('melee_hit','arrow_hit','tnt_hit','trap_triggered'):
+            continue
+        if not since<raw['happened_at']<=state['tick']: continue
+        payload=raw['payload']
+        if raw['kind']=='trap_triggered':
+            team=payload.get('team_id')
+            if isinstance(team,str): alarms.setdefault(team,[]).append((raw['happened_at'],payload))
+        else:
+            player=payload.get('player_id')
+            if isinstance(player,str) and payload.get('target_player_id')!=player:
+                hits.setdefault(player,[]).append(raw['happened_at'])
+    return {'since':since,'previous_ids':previous_ids,'hits':hits,'alarms':alarms}
+
+
+def _feedback(state,player_id,round_id,*,context=None):
+    execution=state['execution']
+    context=_feedback_context(state,round_id) if context is None else context
+    since=context['since'];previous_ids=context['previous_ids']
     results=[]
     for _,entry in sorted(execution['request_records'].get(player_id,{}).items()):
         value=entry['result']
@@ -61,16 +83,10 @@ def _feedback(state,player_id,round_id):
     outcomes=[{'request_id':item['request_id'],'at_tick':item['at_tick'],
                'status':item['status'],'reason':public_reason(item['reason'])}
               for item in execution['action_outcomes'].get(player_id,[]) if since<item['at_tick']<=state['tick']]
-    hits=[]; alarms=[]; team_id=state['players'][player_id]['team_id']
-    for encoded in execution['seen_messages'].values():
-        raw=json.loads(encoded)
-        if (raw['category']=='fact' and raw['kind'] in ('melee_hit','arrow_hit','tnt_hit') and
-                since<raw['happened_at']<=state['tick'] and raw['payload'].get('player_id')==player_id and
-                raw['payload'].get('target_player_id')!=player_id):
-            hits.append({'kind':'hit','tick':raw['happened_at']})
-        if (raw['category']=='fact' and raw['kind']=='trap_triggered' and
-                since<raw['happened_at']<=state['tick'] and raw['payload'].get('team_id')==team_id):
-            alarms.append({'team_id':team_id,'trap_type':raw['payload']['trap_type'],'tick':raw['happened_at']})
+    team_id=state['players'][player_id]['team_id']
+    hits=[{'kind':'hit','tick':tick} for tick in context['hits'].get(player_id,())]
+    alarms=[{'team_id':team_id,'trap_type':payload['trap_type'],'tick':tick}
+            for tick,payload in context['alarms'].get(team_id,())]
     hits.sort(key=lambda value:value['tick'])
     alarms.sort(key=lambda value:(value['tick'],value['trap_type']))
     if len(hits)+len(alarms)>state['execution_limits']['pending_feedback_per_player']:
@@ -89,6 +105,7 @@ class L2ObservationFrame:
         self._state=state if _borrow_published else deepcopy(state)
         self._definitions=definitions; self._round_id=round_id
         self._enabled_actions=frozenset(enabled_actions)
+        self._feedback_context=None
         self._visibility=L2Visibility(self._state,definitions)
         self._references=references.update(self._visibility)
         self._visible_ids={team['team_id']:set(self._visibility.dynamic_instances(team['team_id']))
@@ -104,6 +121,8 @@ class L2ObservationFrame:
     def observe(self,player_id):
         state=self._state; definitions=self._definitions
         if player_id not in state['players']: raise ValueError('Unknown player')
+        if self._feedback_context is None:
+            self._feedback_context=_feedback_context(state,self._round_id)
         me=state['players'][player_id]; team_id=me['team_id']
         visibility=self._visibility; profile=definitions.profile.data; map_data=definitions.map.data
         cells=[]
@@ -166,7 +185,7 @@ class L2ObservationFrame:
                 'definitions':deepcopy(state['definition_ref']),'static_map':deepcopy(map_data),
                 'rules':deepcopy(profile),'teams':teams,'own_team':own_team,'teammates':own,
                 'visible_enemies':enemies,'visible_cells':cells,'visible_objects':objects,
-                'accessible_chests':chests,'feedback':_feedback(state,player_id,self._round_id),
+                'accessible_chests':chests,'feedback':_feedback(state,player_id,self._round_id,context=self._feedback_context),
                 'world_result':deepcopy(state['result'])}
         observation['action_mask']=action_mask(observation,self._enabled_actions)
         return observation
