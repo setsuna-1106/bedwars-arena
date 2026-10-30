@@ -612,7 +612,11 @@ def validate_l2_state(state, definitions, *, boundary=False):
                 raise ValueError('Invalid L2 action outcome')
             completed.add(action_id)
     current = execution['round']
-    if current is not None and current['sealed'] and current['observed_tick'] == state['tick']:
+    # The sealed roster belongs to the observed complete boundary. During the
+    # next tick a phase-10 respawn may add a live player before state.tick is
+    # published; that new life was not eligible to submit in the old round.
+    if (current is not None and current['sealed'] and current['observed_tick']==state['tick']
+            and cursor['tick']==state['tick']):
         required = {pid for pid,p in state['players'].items() if p['life']['kind'] == 'alive'}
         if not required.issubset(current['submitted']):
             raise ValueError('Sealed round is missing required players')
