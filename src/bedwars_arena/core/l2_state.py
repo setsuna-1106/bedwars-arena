@@ -401,7 +401,6 @@ def validate_l2_state(state, definitions, *, boundary=False):
     if state['definition_ref'] != l2_definition_ref(definitions): raise ValueError('L2 definition reference mismatch')
     limits = validate_limits(state['execution_limits'])
     if state['preset_source'] is not None: identifier(state['preset_source'],'preset source')
-    if state['result'] is not None: raise ValueError('L2 result handling is not implemented')
     if not all(isinstance(state[k],dict) for k in ('players','teams','terrain','generators','containers','entities','execution')):
         raise ValueError('Invalid world collections')
     profile, map_data, scenario = definitions.profile.data, definitions.map.data, definitions.scenario.data
@@ -685,6 +684,19 @@ def validate_l2_state(state, definitions, *, boundary=False):
                          ('explode_tnt',entity['detonate_at']))
         if not has_task(task_kind,due,{'entity_id':entity_id}):
             raise ValueError('Entity missing matching schedule')
+    bed_tick=profile['schedule']['global_bed_destruction_tick']; end_tick=profile['schedule']['game_end_tick']
+    for kind,due,phase in (('global_bed_destruction',bed_tick,50),('game_end',end_tick,90)):
+        matching=[task for task in tasks if task.kind==kind]
+        if (len(matching)>1 or any(task.execute_at!=due or task.payload or task.task_id in execution['cancelled']
+                                  for task in matching)):
+            raise ValueError(f'Invalid mandatory L2 schedule task: {kind}')
+        if (now,cursor['phase'])<(due,phase) and state['result'] is None and not has_task(kind,due,{}):
+            raise ValueError(f'Missing mandatory L2 schedule task: {kind}')
+    if (now,cursor['phase'])>(bed_tick,50) and any(
+            team['bed_state']['status']=='present' for team in state['teams'].values()):
+        raise ValueError('L2 beds remain after scheduled destruction')
+    if boundary and now>=end_tick and state['result'] is None:
+        raise ValueError('L2 Game End boundary has no result')
     intents = [Intent.from_dict(value) for value in execution['pending_intents']]
     if boundary and intents: raise ValueError('Complete L2 boundary cannot have pending intents')
     if len({intent.intent_id for intent in intents}) != len(intents): raise ValueError('Duplicate intents')
@@ -699,6 +711,33 @@ def validate_l2_state(state, definitions, *, boundary=False):
             validate_void_candidate(intent.to_dict()['payload'],state)
     if set(execution['attributed_beds']) != team_ids: raise ValueError('Invalid bed counters')
     for count in execution['attributed_beds'].values(): integer(count,'bed counter')
+    if state['result'] is not None:
+        from .l2_outcome import active_teams, scores_for, score_leaders
+        result=state['result']; _fields(result,('kind','winner_team_id','reason','tick','leaders','scores'),'L2 result')
+        integer(result['tick'],'result tick',1)
+        if not isinstance(result['leaders'],list) or not isinstance(result['scores'],dict):
+            raise ValueError('Invalid L2 result comparison')
+        for score in result['scores'].values():
+            _fields(score,('remaining_players','attributed_beds'),'L2 result score')
+            integer(score['remaining_players'],'remaining players')
+            integer(score['attributed_beds'],'attributed beds')
+        if result['tick']!=now or cursor['phase']!=90:
+            raise ValueError('L2 result must be at its completed outcome phase')
+        active=active_teams(state,definitions)
+        if result['reason']=='game_end':
+            if result['tick']!=profile['schedule']['game_end_tick'] or len(active)<2:
+                raise ValueError('Invalid L2 Game End time or teams')
+            scores=scores_for(state,active); leaders=score_leaders(scores)
+        elif result['reason'] in ('elimination','mutual_elimination'):
+            if (result['reason']=='elimination' and len(active)!=1 or
+                    result['reason']=='mutual_elimination' and active):
+                raise ValueError('L2 elimination result does not match lives')
+            scores={}; leaders=active
+        else: raise ValueError('Invalid L2 result reason')
+        winner=leaders[0] if len(leaders)==1 else None
+        if (result['scores']!=scores or result['leaders']!=leaders or result['winner_team_id']!=winner or
+                result['kind']!=('win' if winner is not None else 'draw')):
+            raise ValueError('L2 result does not match the recorded comparison')
     if (not isinstance(execution['rng_seed_hex'],str) or not re.fullmatch(r'[0-9a-f]{16}',execution['rng_seed_hex']) or
             not isinstance(execution['rng_states'],dict) or set(execution['rng_states']) != set(RNG_STREAMS)):
         raise ValueError('Invalid L2 RNG streams')

@@ -159,10 +159,12 @@ class L2ObservationFrame:
                 chests.append({'team_id':owner,'inventory':deepcopy(state['containers'][owner]['inventory'])})
         observation={'protocol_version':1,'match_id':state['match_id'],'decision_round_id':self._round_id,
                 'observed_tick':state['tick'],'self_player_id':player_id,'team_id':team_id,
+                'action_required':me['life']['kind']=='alive' and bool(self._enabled_actions),
                 'definitions':deepcopy(state['definition_ref']),'static_map':deepcopy(map_data),
                 'rules':deepcopy(profile),'teams':teams,'own_team':own_team,'teammates':own,
                 'visible_enemies':enemies,'visible_cells':cells,'visible_objects':objects,
-                'accessible_chests':chests,'feedback':_feedback(state,player_id,self._round_id)}
+                'accessible_chests':chests,'feedback':_feedback(state,player_id,self._round_id),
+                'world_result':deepcopy(state['result'])}
         observation['action_mask']=action_mask(observation,self._enabled_actions)
         return observation
 
@@ -184,6 +186,8 @@ class L2MatchBoundary:
         if current is not None:
             if not current['sealed']: raise ValueError('Cannot restore an unsealed match boundary')
             if current['observed_tick']==state['tick']:
+                if state['result'] is not None or state['tick']-self._start_tick>=self._limit:
+                    raise ValueError('Finished episode cannot have a current sealed round')
                 frame=L2ObservationFrame(world.definitions,state,self._references,current['id'],
                                          enabled_actions=getattr(world,'policy_action_kinds',()))
                 if frame.references.data != self._references.data:
@@ -200,7 +204,12 @@ class L2MatchBoundary:
     @property
     def state(self): return self._world.state
 
+    def _ended(self):
+        state=self._world.state
+        return state['result'] is not None or state['tick']-self._start_tick>=self._limit
+
     def open_round(self,round_id):
+        if self._ended(): raise ValueError('Finished episode cannot open a new round')
         # Allocate every team's visible references before changing the world. Failure is atomic.
         frame=L2ObservationFrame(self._world.definitions,self._world.state,self._references,round_id,
                                  enabled_actions=getattr(self._world,'policy_action_kinds',()))
@@ -209,6 +218,12 @@ class L2MatchBoundary:
         self._frame=frame
 
     def observe(self,player_id):
+        if self._frame is None and self._ended():
+            state=self._world.state; name=f"terminal-{state['tick']}"; index=0
+            while name in state['execution']['round_history']:
+                index+=1; name=f"terminal-{state['tick']}-{index}"
+            frame=L2ObservationFrame(self._world.definitions,state,self._references,name,enabled_actions=())
+            self._references=frame.references; self._frame=frame
         if self._frame is None: raise ValueError('Open a decision round first')
         return self._frame.observe(player_id)
 
@@ -221,21 +236,29 @@ class L2MatchBoundary:
         references=PublicReferenceState(self._world.definitions,state,self._references.data)
         return references.resolve(team_id,reference,set(visibility.dynamic_instances(team_id)))
 
-    def receive_actions_batch(self,packets): return self._world.receive_actions_batch(packets)
-    def receive_actions(self,packet): return self._world.receive_actions(packet)
-    def seal_round(self): self._world.seal_round()
+    def receive_actions_batch(self,packets):
+        if self._ended(): raise ValueError('Finished episode cannot accept input')
+        return self._world.receive_actions_batch(packets)
+
+    def receive_actions(self,packet):
+        if self._ended(): raise ValueError('Finished episode cannot accept input')
+        return self._world.receive_actions(packet)
+
+    def seal_round(self):
+        if self._ended(): raise ValueError('Finished episode cannot seal input')
+        self._world.seal_round()
 
     def advance(self):
         """Advance a supported engine one tick without returning private state."""
         state=self._world.state
-        if state['tick']-self._start_tick >= self._limit:
-            raise ValueError('External episode limit already reached')
+        if self._ended(): raise ValueError('Episode is already finished or its external limit reached')
         advance=getattr(self._world,'step',None)
         if not callable(advance): raise ValueError('L2 world tick processor is unavailable')
         bind=getattr(self._world,'set_public_references',None)
         if callable(bind): bind(self._references.data)
         published=advance(); self._frame=None
-        return {'tick':published['tick'],'truncated':published['tick']-self._start_tick>=self._limit}
+        return {'tick':published['tick'],'terminated':published['result'] is not None,
+                'truncated':published['tick']-self._start_tick>=self._limit}
 
     def snapshot(self):
         current=self._world.state['execution']['round']

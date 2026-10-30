@@ -40,7 +40,7 @@ class L2S3EngineTests(unittest.TestCase):
             packets.append({'protocol_version':1,'match_id':'s3-engine','player_id':pid,'decision_round_id':'r0',
                             'observed_tick':0,'life_index':player['life_index'],'requests':requests})
         match.receive_actions_batch(packets); match.seal_round()
-        self.assertEqual(match.advance(),{'tick':1,'truncated':False})
+        self.assertEqual(match.advance(),{'tick':1,'terminated':False,'truncated':False})
         self.assertEqual(match.state['players']['blue_1']['life']['vitality']['health'],16)
         self.assertAlmostEqual(match.state['players']['red_1']['life']['spatial']['x'],0.2)
         with self.assertRaisesRegex(ValueError,'Open a decision round'): match.observe('red_1')
@@ -121,7 +121,7 @@ class L2S3EngineTests(unittest.TestCase):
         with self.assertRaisesRegex(WorldFault,'S4'): world.step()
         self.assertEqual(world.snapshot(),before)
         match=L2MatchBoundary(self.create(),episode_limit_ticks=1)
-        self.assertEqual(match.advance(),{'tick':1,'truncated':True})
+        self.assertEqual(match.advance(),{'tick':1,'terminated':False,'truncated':True})
         with self.assertRaisesRegex(ValueError,'limit'): match.advance()
 
 
