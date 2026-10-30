@@ -27,15 +27,17 @@ def read_trace(directory):
         raise ValueError(f'Cannot read L2 trace: {error}') from error
 
 
-def _replay_round(match,record,roster,observed_tick):
+def _replay_round(match,record,roster,observed_tick,observer=None):
     if (not isinstance(record,dict) or set(record)!={'observed_tick','round_id','observation_sha256',
                                                      'batch','receipts','replacements','faults'} or
             record['observed_tick']!=observed_tick):
         raise ValueError('L2 round belongs to a different boundary')
     state=match.state; active=[pid for pid in roster if state['players'][pid]['life']['kind']=='alive']
     match.open_round(record['round_id'])
-    observations={pid:_hash(match.observe(pid)) for pid in roster}
-    _compare(record['observation_sha256'],observations,observed_tick,'$.observations')
+    observations={pid:match.observe(pid) for pid in roster}
+    _compare(record['observation_sha256'],{pid:_hash(value) for pid,value in observations.items()},
+             observed_tick,'$.observations')
+    if observer is not None: observer.observations(observed_tick,observations)
     if (not isinstance(record['batch'],list) or not isinstance(record['receipts'],list) or
             len(record['batch'])!=len(active) or len(record['receipts'])!=len(active)):
         raise ValueError('Invalid L2 batch')
@@ -88,7 +90,7 @@ def _replay_external(match,item,tick):
     return None
 
 
-def _verify_trace(trace,definitions,*,from_tick=None,allow_active=False):
+def _verify_trace(trace,definitions,*,from_tick=None,allow_active=False,observer=None):
     """Replay recorded requests, never policies; snapshots must be indexed boundaries.
 
     Engine failures during advance are reproduced. Policy/collection failures
@@ -174,6 +176,7 @@ def _verify_trace(trace,definitions,*,from_tick=None,allow_active=False):
         if not isinstance(identity,dict) or set(identity)!={'name','version'}:
             raise ValueError('Invalid L2 policy identity')
         identifier(identity['name'],'policy name'); identifier(identity['version'],'policy version')
+    if observer is not None: observer.initial(match.state)
     checked=0
     for frame in trace['frames'][frame_cursor:]:
         tick=match.state['tick']+1
@@ -193,11 +196,12 @@ def _verify_trace(trace,definitions,*,from_tick=None,allow_active=False):
             raise ValueError('Invalid L2 frame round cursor')
         if target_cursor>round_cursor:
             if round_cursor>=len(trace['rounds']): raise ValueError('Missing L2 round')
-            _replay_round(match,trace['rounds'][round_cursor],roster,tick-1); round_cursor+=1
+            _replay_round(match,trace['rounds'][round_cursor],roster,tick-1,observer); round_cursor+=1
         result=match.advance()
         _compare({key:frame[key] for key in ('tick','terminated','truncated')},result,tick,'$.outcome')
         _compare(frame['events'],list(match._world.last_facts),tick,'$.events')
         _compare(frame['match_sha256'],_hash(match.snapshot()),tick,'$.match_sha256')
+        if observer is not None: observer.frame(match.state,frame)
         checked+=1
     external_failure=None
     while external_cursor<len(trace['external_inputs']):

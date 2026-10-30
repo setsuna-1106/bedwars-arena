@@ -54,6 +54,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     replay.add_argument('--from-tick',type=int,help='从已索引的完整快照恢复；默认从起始边界')
     replay.add_argument('--html',help='校验通过后导出独立 HTML 回放；不能覆盖已有文件')
     replay.add_argument('--json',action='store_true',help='输出 JSON 报告')
+    replay_l2=commands.add_parser('replay-l2',help='重放 L2 内部记录，可导出本地诊断回放')
+    replay_l2.add_argument('record',help='L2 内部 trace 目录')
+    replay_l2.add_argument('--from-tick',type=int,help='从已索引完整快照验证后缀；默认验证全部')
+    replay_l2.add_argument('--html',help='完整重放通过后导出独立 HTML；不能覆盖已有文件')
+    replay_l2.add_argument('--json',action='store_true',help='输出 JSON 报告')
     train=commands.add_parser('train-l1',help='使用共享参数 PPO 采样、更新、评估并保存检查点')
     train.add_argument('--output',required=True,help='必须尚不存在的训练记录目录')
     train.add_argument('--resume',help='从完整训练检查点继续')
@@ -109,7 +114,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.json:
             print(json.dumps(result, ensure_ascii=False, indent=2))
         else:
-            print('L2 定义校验通过；玩法处理器和正式工程容量尚未完成，无法启动对局。')
+            print('L2 定义校验通过；受控对局可用，正式工程容量和完整交付尚未完成。')
             for name, definition in result['definitions'].items():
                 print(f"{name}: {definition['id']} v{definition['version']}  sha256={definition['sha256']}")
         return 0
@@ -149,6 +154,30 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 1
         except (ValueError,OSError,L1DefinitionError) as error:
             parser.exit(2,f'重放失败：{error}\n')
+
+    if args.command == 'replay-l2':
+        from bedwars_arena.replay.l2_verify import read_trace, verify_trace
+        from bedwars_arena.replay.verify import ReplayMismatch
+        try:
+            trace=read_trace(args.record)
+            if args.html:
+                from bedwars_arena.replay.l2_viewer import build_l2_viewer_data, _write_l2_viewer
+                data=build_l2_viewer_data(trace)
+                result=(data['verification'] if args.from_tick is None else
+                        verify_trace(trace,from_tick=args.from_tick))
+                result['html']=str(_write_l2_viewer(data,args.html).resolve())
+                result['html_verified_from_tick']=data['verification']['verified_from_tick']
+            else:
+                result=verify_trace(trace,from_tick=args.from_tick)
+            print(json.dumps(result,ensure_ascii=False,indent=2,allow_nan=False))
+            return 0
+        except ReplayMismatch as error:
+            result={'valid':False,'tick':error.tick,'path':error.path,
+                    'expected':error.expected,'actual':error.actual}
+            print(json.dumps(result,ensure_ascii=False,indent=2,default=repr),file=sys.stderr)
+            return 1
+        except (ValueError,OSError) as error:
+            parser.exit(2,f'L2 重放失败：{error}\n')
 
     if args.command == 'train-l1':
         try:
