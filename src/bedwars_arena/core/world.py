@@ -73,7 +73,11 @@ class WorldEngine:
             raise ValueError('Decision round ID already used')
         if execution['pending_requests']:
             raise ValueError('Cannot open a round while earlier input is pending')
-        candidate=deepcopy(self._state)
+        # Copy the only mutable paths changed here; publication still detaches
+        # the complete boundary, and a failed validation leaves the old state intact.
+        candidate=self._state.copy()
+        candidate['execution']=execution.copy()
+        candidate['execution']['round_history']=execution['round_history'].copy()
         candidate['execution']['round']={'id':decision_round_id,'observed_tick':candidate['tick'],
                                          'sealed':False,'submitted':[]}
         candidate['execution']['round_history'][decision_round_id]=candidate['tick']
@@ -113,7 +117,9 @@ class WorldEngine:
                   if p['life']['kind']=='alive' and (pid,p['life_index']) not in pending}
         if not required.issubset(current['submitted']):
             raise ValueError('Required player packets are missing')
-        candidate=deepcopy(self._state)
+        candidate=self._state.copy()
+        candidate['execution']=self._state['execution'].copy()
+        candidate['execution']['round']=current.copy()
         candidate['execution']['round']['sealed']=True
         self._publish_input(candidate)
 

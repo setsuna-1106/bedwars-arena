@@ -847,7 +847,10 @@ class L2Boundary:
             raise ValueError('A round already exists at this boundary')
         if round_id in execution['round_history'] or execution['pending_requests']:
             raise ValueError('Round ID already used or earlier input remains pending')
-        candidate = deepcopy(self._state)
+        # Round publication changes only execution and its history.
+        candidate = self._state.copy()
+        candidate['execution'] = execution.copy()
+        candidate['execution']['round_history'] = execution['round_history'].copy()
         candidate['execution']['round'] = {'id':round_id,'observed_tick':candidate['tick'],
                                            'sealed':False,'submitted':[]}
         candidate['execution']['round_history'][round_id] = candidate['tick']
@@ -877,7 +880,9 @@ class L2Boundary:
             raise ValueError('No open round at this boundary')
         required = {pid for pid,p in self._state['players'].items() if p['life']['kind'] == 'alive'}
         if not required.issubset(current['submitted']): raise ValueError('Required player packets are missing')
-        candidate = deepcopy(self._state)
+        candidate = self._state.copy()
+        candidate['execution'] = self._state['execution'].copy()
+        candidate['execution']['round'] = current.copy()
         candidate['execution']['round']['sealed'] = True
         self._publish_input(candidate)
 

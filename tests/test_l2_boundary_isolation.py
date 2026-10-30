@@ -1,10 +1,13 @@
 """Internal read sharing must not expose or mutate published observations."""
 from copy import deepcopy
 import unittest
+from unittest.mock import patch
 
+from bedwars_arena.core.definitions import load_l1_definitions
 from bedwars_arena.core.l2_definitions import load_l2_definitions
 from bedwars_arena.core.l2_match_engine import L2MatchEngine
 from bedwars_arena.core.l2_state import L2Boundary
+from bedwars_arena.core.world import WorldEngine
 from bedwars_arena.interfaces.l2_observations import L2MatchBoundary, L2ObservationFrame
 from bedwars_arena.interfaces.l2_public_refs import PublicReferenceState
 from test_l2_life import LIMITS
@@ -43,6 +46,34 @@ class L2BoundaryIsolationTests(unittest.TestCase):
         match=L2MatchBoundary(world,episode_limit_ticks=2);match.open_round('r0')
         self.assertEqual(match.observe('red_1')['observed_tick'],0)
         self.assertNotIn('iron',match.observe('red_1')['teammates'][0]['inventory'])
+
+    def test_failed_round_transitions_preserve_old_boundaries(self):
+        worlds=[WorldEngine.create(load_l1_definitions(),seed=114,match_id='round-l1'),
+                L2MatchEngine.create(self.definitions,seed=114,limits=LIMITS,match_id='round-l2'),
+                L2Boundary.create(self.definitions,seed=114,limits=LIMITS,match_id='round-boundary')]
+        for world in worlds:
+            with self.subTest(world=type(world).__name__):
+                def validation_failure():
+                    if type(world) is L2Boundary:
+                        return patch('bedwars_arena.core.l2_state.validate_l2_state',side_effect=ValueError('injected'))
+                    return patch.object(world,'_validate_boundary',side_effect=ValueError('injected'))
+                old=world._state;before=deepcopy(old)
+                with validation_failure(), self.assertRaisesRegex(ValueError,'injected'):
+                    world.open_round('r0')
+                self.assertEqual(world._state,before);self.assertEqual(world.state,before)
+                world.open_round('r0');self.assertEqual(old,before)
+                state=world.state
+                packets=[{'protocol_version':1,'match_id':state['match_id'],'player_id':pid,
+                          'decision_round_id':'r0','observed_tick':state['tick'],
+                          'life_index':player['life_index'],'requests':[]}
+                         for pid,player in state['players'].items()]
+                world.receive_actions_batch(packets)
+                old=world._state;before=deepcopy(old)
+                with validation_failure(), self.assertRaisesRegex(ValueError,'injected'):
+                    world.seal_round()
+                self.assertEqual(world._state,before);self.assertEqual(world.state,before)
+                world.seal_round();self.assertEqual(old,before)
+                self.assertTrue(world.state['execution']['round']['sealed'])
 
 
 if __name__=='__main__': unittest.main()
