@@ -392,6 +392,12 @@ def _validate_player(player, profile, cursor, instances, next_id):
         if life['last_attacker']['attacked_at'] > tick: raise ValueError('Future attacker')
 
 
+def _ground_supported(body, cells):
+    """Whether a rectangle overlaps any unit ground cell, excluding edge contact."""
+    return any((x,z) in cells for x in range(math.floor(body[0]),math.ceil(body[1]))
+               for z in range(math.floor(body[2]),math.ceil(body[3])))
+
+
 def validate_l2_state(state, definitions, *, boundary=False):
     """Validate L2 values and references before a boundary or transaction is published."""
     _fields(state,('match_id','definition_ref','tick','players','teams','terrain','generators',
@@ -475,8 +481,8 @@ def validate_l2_state(state, definitions, *, boundary=False):
         if y == 0 and _terrain_key(x,-1,z) not in state['terrain']:
             raise ValueError('Wall has no supporting ground')
     obstacles = walls + beds
-    ground = [(x,x+1,z,z+1) for x,y,z in original if y == -1]
-    ground.extend((x,x+1,z,z+1) for x,y,z in placed if y == -1)
+    ground = {(x,z) for x,y,z in original if y == -1}
+    ground.update((x,z) for x,y,z in placed if y == -1)
     for player in state['players'].values():
         life = player['life']
         if life['kind'] != 'alive': continue
@@ -489,7 +495,7 @@ def validate_l2_state(state, definitions, *, boundary=False):
                            intent['payload'].get('player_id')==player['player_id'] and
                            intent['payload'].get('life_index')==player['life_index']
                            for intent in execution['pending_intents'])
-        if not any(_overlap(body,box) for box in ground) and not pending_void:
+        if not _ground_supported(body,ground) and not pending_void:
             raise ValueError('Alive player has no ground support')
     generator_defs = {g['generator_id']:g for g in map_data['generators']}
     if set(state['generators']) != set(generator_defs): raise ValueError('Generator set mismatch')
@@ -565,7 +571,7 @@ def validate_l2_state(state, definitions, *, boundary=False):
         # still requires safe_ground; later terrain does not destroy inventory.
         if entity['spatial']['y'] != profile['ground_items']['center_y'] or not _inside(body,bounds) or any(_overlap(body,ob) for ob in beds):
             raise ValueError('Invalid ground entity position')
-        if not any(_overlap(body,box) for box in ground): raise ValueError('Ground entity is unsupported')
+        if not _ground_supported(body,ground): raise ValueError('Ground entity is unsupported')
         for key in ('created_at','pickup_ready_at','expires_at'): integer(entity[key],key)
         if entity['created_at'] > now or entity['pickup_ready_at'] < entity['created_at'] or _past_due(entity['expires_at'],0,cursor):
             raise ValueError('Invalid ground entity timing')
@@ -664,8 +670,13 @@ def validate_l2_state(state, definitions, *, boundary=False):
             raise ValueError('Invalid task time or ledger')
         if task.kind not in task_phases or task.phase != task_phases[task.kind]:
             raise ValueError('Unsupported L2 task or phase')
+    active_tasks = {}
+    cancelled = set(execution['cancelled'])
+    for task in tasks:
+        if task.task_id not in cancelled:
+            active_tasks.setdefault((task.kind,task.execute_at),[]).append(task)
     def has_task(kind,due,payload):
-        return any(task.kind == kind and task.execute_at == due and task.payload == payload and task.task_id not in execution['cancelled'] for task in tasks)
+        return any(task.payload == payload for task in active_tasks.get((kind,due),()))
     for gid,gen in state['generators'].items():
         if not has_task('generator_spawn',gen['next_spawn_at'],{'generator_id':gid,'schedule_id':gen['schedule_id']}):
             raise ValueError('Generator missing schedule')

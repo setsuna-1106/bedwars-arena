@@ -1,10 +1,12 @@
 """L2 boundary construction and atomic restoration; no gameplay ticks."""
 
 from copy import deepcopy
+import random
 import unittest
 
+from bedwars_arena.core.definitions import _overlap
 from bedwars_arena.core.l2_definitions import load_l2_definitions
-from bedwars_arena.core.l2_state import L2Boundary, live_damage_target
+from bedwars_arena.core.l2_state import L2Boundary, _ground_supported, live_damage_target, validate_l2_state
 from bedwars_arena.core.transactions import ChangeSet
 
 
@@ -109,6 +111,30 @@ class L2BoundaryTests(unittest.TestCase):
         limits = deepcopy(LIMITS); limits['active_scheduled_tasks'] = 38
         with self.assertRaisesRegex(ValueError,'budget exceeded'):
             self.world(limits=limits)
+
+    def test_local_ground_support_matches_rectangle_overlap(self):
+        cells={(-2,-1),(-1,-1),(0,0),(3,4)}
+        cases=[(-1,0,-1,0),(1,2,0,1),(-2,-1,0,1),(-0.1,0.1,-0.1,0.1),
+               (-1.0,-0.5,-1.0,-0.5),(2.5,3.0,4.0,5.0),(3.0,3.1,4.0,4.1)]
+        rng=random.Random(731)
+        for _ in range(1000):
+            x,z=rng.uniform(-5,5),rng.uniform(-5,5)
+            cases.append((x,x+rng.uniform(0.01,2),z,z+rng.uniform(0.01,2)))
+        for body in cases:
+            expected=any(_overlap(body,(x,x+1,z,z+1)) for x,z in cells)
+            self.assertEqual(_ground_supported(body,cells),expected,body)
+
+    def test_cancelled_entity_expiry_is_not_a_matching_schedule(self):
+        world=self.world({'ground_items':[{'item_key':'iron','quantity':1,'x':1,'z':1},
+                                          {'item_key':'iron','quantity':1,'x':2,'z':1}]})
+        state=world.state;entities=list(state['entities'])
+        tasks=[task for task in state['execution']['pending_tasks']
+               if task['kind']=='expire_ground_item' and task['payload']['entity_id'] in entities]
+        self.assertEqual(len(tasks),2)
+        validate_l2_state(state,self.definitions,boundary=True)
+        state['execution']['cancelled'].append(tasks[0]['id'])
+        with self.assertRaisesRegex(ValueError,'Entity missing matching schedule'):
+            validate_l2_state(state,self.definitions,boundary=True)
 
     def test_delayed_damage_keeps_original_source_and_target_life(self):
         world = self.world({'entities':[{'kind':'arrow','player_id':'red_1','x':0,'z':10,
