@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "purpose": "temporary_test",
+  "active_scheduled_tasks": 1024,
+  "pending_intents": 512,
+  "ground_entities": 512,
+  "other_entities": 128,
+  "seen_messages_and_requests": 50000,
+  "work_items_per_tick": 16384,
+  "input_bytes_per_player_per_round": 4096,
+  "public_references_per_team": 4096,
+  "pending_feedback_per_player": 1024
+}

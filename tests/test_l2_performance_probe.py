@@ -1,0 +1,47 @@
+"""The optional L2 work probe must measure completed ticks without changing them."""
+from copy import deepcopy
+import importlib.util
+from pathlib import Path
+import sys
+import unittest
+
+from bedwars_arena.core.l2_definitions import load_l2_definitions
+from bedwars_arena.core.world import WorldEngine, WorldFault
+from test_l2_life import LIMITS
+
+
+spec=importlib.util.spec_from_file_location('l2_performance_probe',
+    Path(__file__).resolve().parents[1]/'examples'/'l2-performance-probe.py')
+probe=importlib.util.module_from_spec(spec);spec.loader.exec_module(probe)
+
+
+class L2PerformanceProbeTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls): cls.definitions=load_l2_definitions()
+
+    def test_measured_opening_and_high_load_match_uninstrumented_runs(self):
+        for scenario in ('opening','high-load'):
+            with self.subTest(scenario=scenario): probe.self_check(self.definitions,scenario,LIMITS,True)
+
+    def test_completed_tick_counter_matches_independent_profile(self):
+        if sys.getprofile() is not None: self.skipTest('An external profiler is already active')
+        runner,_=probe.make_runner(self.definitions,'opening',instrumented=True,episode_limit=3)
+        meter=probe.WorkMeter();meter.attach(runner.world);observed=[]
+        def profile(frame,event,arg):
+            if event=='return' and frame.f_code is WorldEngine.step.__code__ and arg is not None:
+                observed.append(frame.f_locals['work'])
+        sys.setprofile(profile)
+        try:runner.run()
+        finally:sys.setprofile(None)
+        self.assertEqual(len(observed),3);self.assertEqual(meter.observed_ticks,3)
+        self.assertEqual(meter.last,observed[-1]);self.assertEqual(meter.peak,max(observed))
+
+    def test_failed_tick_does_not_increment_completed_work(self):
+        limits=deepcopy(LIMITS);limits['work_items_per_tick']=13
+        runner,_=probe.make_runner(self.definitions,'opening',instrumented=True,episode_limit=3,limits=limits)
+        meter=probe.WorkMeter();meter.attach(runner.world)
+        with self.assertRaises(WorldFault):runner.decision_step()
+        self.assertEqual(meter.report(),{'last':None,'peak':0,'observed_ticks':0})
+
+
+if __name__=='__main__': unittest.main()

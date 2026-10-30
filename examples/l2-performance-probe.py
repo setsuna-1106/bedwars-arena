@@ -35,6 +35,27 @@ class Timings:
         return call
 
 
+class WorkMeter:
+    """Capture the final phase's work counter only when the tick succeeds."""
+    def __init__(self): self.last=None;self.peak=0;self.observed_ticks=0;self.pending=None
+
+    def attach(self,world):
+        original_intents=world._handle_intents;original_step=world.step
+        def intents(tick,phase,work,budget):
+            value=original_intents(tick,phase,work,budget)
+            if phase==90: self.pending=value
+            return value
+        def step():
+            self.pending=None;result=original_step()
+            if type(self.pending) is not int: raise ValueError('Work meter missed the completed tick')
+            self.last=self.pending;self.peak=max(self.peak,self.pending);self.observed_ticks+=1
+            return result
+        world._handle_intents=intents;world.step=step
+
+    def report(self):
+        return {'last':self.last,'peak':self.peak,'observed_ticks':self.observed_ticks}
+
+
 class TimedPolicy:
     def __init__(self,inner,timings):
         self.inner=inner; self.name=inner.name; self.version=inner.version; self.timings=timings
@@ -56,9 +77,9 @@ def high_load(definitions):
     return {'players':players,'entities':entities,'ground_items':ground}
 
 
-def make_runner(definitions,scenario,*,instrumented,episode_limit=20000):
+def make_runner(definitions,scenario,*,instrumented,episode_limit=20000,limits=LIMITS):
     preset=None if scenario=='opening' else high_load(definitions)
-    world=L2MatchEngine.create(definitions,seed=53,limits=LIMITS,match_id=f'probe-{scenario}',preset=preset)
+    world=L2MatchEngine.create(definitions,seed=53,limits=limits,match_id=f'probe-{scenario}',preset=preset)
     match=L2MatchBoundary(world,episode_limit_ticks=episode_limit,decision_interval=1)
     timings=Timings(); policies=make_l2_script_policies(definitions)
     if instrumented:
@@ -69,7 +90,7 @@ def make_runner(definitions,scenario,*,instrumented,episode_limit=20000):
     return runner,timings
 
 
-def sample(runner,timings,elapsed):
+def sample(runner,timings,elapsed,work_meter):
     snapshot=runner.match.snapshot(); state=snapshot['world']['state']; execution=state['execution']
     entities=Counter(item['kind'] for item in state['entities'].values())
     refs={team:len(value['instances']) for team,value in snapshot['public_references']['teams'].items()}
@@ -82,13 +103,17 @@ def sample(runner,timings,elapsed):
             'seen_messages':len(execution['seen_messages']),
             'request_records':sum(len(value) for value in execution['request_records'].values()),
             'public_references_by_team':refs,'rounds_recorded':len(runner.rounds),'frames_recorded':len(runner.frames),
-            'work_items_per_tick':None,'timings':deepcopy(timings.values)}
+            'work_items_per_tick':None if work_meter is None else work_meter.report(),
+            'timings':deepcopy(timings.values)}
 
 
-def self_check(definitions,scenario):
-    plain,_=make_runner(definitions,scenario,instrumented=False,episode_limit=5)
-    measured,_=make_runner(definitions,scenario,instrumented=True,episode_limit=5)
-    plain.run(); measured.run()
+def self_check(definitions,scenario,limits,measure_work):
+    plain,_=make_runner(definitions,scenario,instrumented=False,episode_limit=5,limits=limits)
+    measured,_=make_runner(definitions,scenario,instrumented=True,episode_limit=5,limits=limits)
+    plain.run();meter=WorkMeter() if measure_work else None
+    if meter is not None: meter.attach(measured.world)
+    measured.run()
+    if meter is not None and meter.observed_ticks!=5: raise ValueError('Work meter missed a completed tick')
     if plain.trace()!=measured.trace(): raise ValueError('Probe changed recorded behavior')
 
 
@@ -98,14 +123,19 @@ def main():
     parser.add_argument('--scenario',choices=('opening','high-load'),default='opening')
     parser.add_argument('--wall-seconds',type=float,required=True,help='Monitoring budget, not a game time limit')
     parser.add_argument('--sample-every',type=int,default=25)
+    parser.add_argument('--limits',help='Explicit temporary limits JSON; default is the probe fixture')
+    parser.add_argument('--measure-work',action='store_true',help='Record deterministic work for completed ticks')
     args=parser.parse_args()
     if not 0<args.wall_seconds<=1800 or args.sample_every<1: parser.error('Invalid measurement budget')
-    definitions=load_l2_definitions(); self_check(definitions,args.scenario)
+    limits=LIMITS if args.limits is None else json.loads(Path(args.limits).read_text(encoding='utf-8'))
+    definitions=load_l2_definitions(); self_check(definitions,args.scenario,limits,args.measure_work)
     root=Path(args.output); root.mkdir(parents=True,exist_ok=False)
-    runner,timings=make_runner(definitions,args.scenario,instrumented=True); start=time.perf_counter(); failure=None
+    runner,timings=make_runner(definitions,args.scenario,instrumented=True,limits=limits)
+    work_meter=WorkMeter() if args.measure_work else None;start=time.perf_counter();failure=None
+    if work_meter is not None: work_meter.attach(runner.world)
     with (root/'samples.jsonl').open('x',encoding='utf-8') as stream:
         def write_sample():
-            value=sample(runner,timings,time.perf_counter()-start)
+            value=sample(runner,timings,time.perf_counter()-start,work_meter)
             stream.write(json.dumps(value,ensure_ascii=False,allow_nan=False)+'\n');stream.flush()
         write_sample()
         try:
@@ -121,10 +151,12 @@ def main():
             json.dump(runner.checkpoint(),out,ensure_ascii=False,separators=(',',':'),allow_nan=False)
     else:
         runner.write_trace(root/'trace')
-    summary={'scenario':args.scenario,'purpose':'temporary_test','wall_budget_seconds':args.wall_seconds,
+    summary={'scenario':args.scenario,'purpose':'temporary_test','limits':limits,'wall_budget_seconds':args.wall_seconds,
              'elapsed_seconds':round(elapsed,3),'monitor_stopped':failure is None and not (runner.terminated or runner.truncated),
              'game_summary':runner.summary(),'failure':failure,'timings':timings.values,
-             'limitations':['Sampling is periodic; transient maxima and per-tick work are not measured.',
+             'work_items_per_tick':None if work_meter is None else work_meter.report(),
+             'limitations':['Sampling is periodic; transient structure maxima may be missed.',
+                            'Work counts cover completed ticks only; the meter adds some overhead.',
                             'Monitoring overhead and concurrent system load affect elapsed time.']}
     (root/'summary.json').write_text(json.dumps(summary,ensure_ascii=False,indent=2,allow_nan=False)+'\n',encoding='utf-8')
     print(json.dumps(summary,ensure_ascii=False,indent=2)); return 1 if failure else 0
