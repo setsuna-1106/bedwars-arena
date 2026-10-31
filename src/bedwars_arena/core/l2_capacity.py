@@ -51,6 +51,59 @@ def _bytes(value):
                           allow_nan=False).encode('utf-8'))
 
 
+def _pending_feedback_payloads(state,counts):
+    """Reconstruct the next publishable feedback for byte accounting only."""
+    from bedwars_arena.interfaces.l2_feedback import public_reason
+    from bedwars_arena.interfaces.l2_observations import _feedback, _feedback_context
+    execution=state['execution'];current=execution['round'];tick=state['tick']
+    if current is not None and current['observed_tick']==tick:
+        round_ids={name for name,at in execution['round_history'].items() if at==tick}
+        payloads={pid:{'request_results':[],
+            'packet_errors':[{'reason':public_reason(error['reason']),'decision_round_id':error.get('decision_round_id')}
+                for error in execution['packet_errors'].get(pid,[]) if isinstance(error,dict) and
+                error.get('decision_round_id') in round_ids and isinstance(error.get('reason'),str)],
+            'action_outcomes':[],'hit_events':[],'trap_alarms':[]} for pid in state['players']}
+    else:
+        name='capacity-audit'
+        while name in execution['round_history']: name+='-x'
+        context=_feedback_context(state,name)
+        payloads={pid:_feedback(state,pid,name,context=context,_enforce_budget=False) for pid in state['players']}
+    if any(sum(map(len,payload.values()))!=counts[pid] for pid,payload in payloads.items()):
+        raise ValueError('Pending feedback accounting does not match the observation window')
+    return payloads
+
+
+def _packet_bytes(encoded):
+    """Measure a recorded packet using the receiver's envelope encoding."""
+    if not isinstance(encoded,dict) or not isinstance(encoded.get('json'),str): return None
+    try:
+        packet=json.loads(encoded['json'])
+        return len(json.dumps(packet,ensure_ascii=False,sort_keys=True,separators=(',',':'),
+                              allow_nan=True).encode('utf-8'))
+    except (ValueError,TypeError,UnicodeError,OverflowError,RecursionError):
+        return None
+
+
+def _input_metrics(records):
+    primary=[];replacement=[];external=[];complete_rounds=[];incomplete_rounds=0
+    for row in records['rounds']:
+        sizes=[_packet_bytes(packet) for packet in row['batch']]
+        primary.extend(sizes)
+        if all(size is not None for size in sizes): complete_rounds.append(sum(sizes))
+        else: incomplete_rounds+=1
+        replacement.extend(_packet_bytes(entry['packet']) for entry in row['replacements'])
+    external.extend(_packet_bytes(entry.get('packet')) if isinstance(entry,dict) else None
+                    for entry in records['external_inputs'])
+    def summary(sizes):
+        values=[size for size in sizes if size is not None]
+        return {'measured_packets':len(values),'unmeasurable_packets':len(sizes)-len(values),
+                'total_utf8_bytes':sum(values),'max_packet_utf8_bytes':max(values,default=0)}
+    return {'primary_packets':summary(primary),'replacement_packets':summary(replacement),
+            'external_packets':summary(external),'complete_primary_rounds':len(complete_rounds),
+            'incomplete_primary_rounds':incomplete_rounds,
+            'max_complete_primary_round_utf8_bytes':max(complete_rounds,default=None)}
+
+
 def measure_l2_capacity(snapshot,*,records=None):
     """Measure a trusted internal match snapshot; this does not validate it."""
     if not isinstance(snapshot,dict) or snapshot.get('kind')!='bedwars-l2-match-boundary':
@@ -65,13 +118,21 @@ def measure_l2_capacity(snapshot,*,records=None):
                  ('request_records','action_outcomes','packet_errors') else len(value))
            for name,value in groups.items()}
     entities=Counter(entity['kind'] for entity in state['entities'].values())
+    entity_groups={kind:{key:value for key,value in state['entities'].items() if value['kind']==kind}
+                   for kind in entities}
     references=snapshot['public_references']['teams']
-    result={'schema_version':1,'tick':state['tick'],'snapshot_utf8_bytes':_bytes(snapshot),
+    feedback_counts=pending_feedback_counts(state)
+    feedback_payloads=_pending_feedback_payloads(state,feedback_counts)
+    result={'schema_version':2,'tick':state['tick'],'snapshot_utf8_bytes':_bytes(snapshot),
             'execution_counts':count,'execution_utf8_bytes':{name:_bytes(value) for name,value in groups.items()},
-            'pending_feedback_by_player':pending_feedback_counts(state),
+            'pending_feedback_by_player':feedback_counts,
+            'pending_feedback_utf8_bytes_by_player':{pid:_bytes(payload) for pid,payload in feedback_payloads.items()},
             'feedback_history_by_player':{pid:{'action_outcomes':len(execution['action_outcomes'].get(pid,[])),
-                'packet_errors':len(execution['packet_errors'].get(pid,[]))} for pid in state['players']},
+                'packet_errors':len(execution['packet_errors'].get(pid,[])),
+                'action_outcomes_utf8_bytes':_bytes(execution['action_outcomes'].get(pid,[])),
+                'packet_errors_utf8_bytes':_bytes(execution['packet_errors'].get(pid,[]))} for pid in state['players']},
             'entities_by_kind':dict(entities),
+            'entities_utf8_bytes_by_kind':{kind:_bytes(value) for kind,value in entity_groups.items()},
             'public_references_by_team':{team:{'count':len(value['instances']),'utf8_bytes':_bytes(value)}
                                          for team,value in references.items()}}
     if records is not None:
@@ -79,4 +140,5 @@ def measure_l2_capacity(snapshot,*,records=None):
         if not isinstance(records,dict) or set(records)!=set(keys) or not all(isinstance(records[k],list) for k in keys):
             raise ValueError('Expected four L2 record collections')
         result['record_collections']={key:{'count':len(records[key]),'utf8_bytes':_bytes(records[key])} for key in keys}
+        result['recorded_input_bytes']=_input_metrics(records)
     return result

@@ -66,7 +66,7 @@ def _feedback_context(state,round_id):
     return {'since':since,'previous_ids':previous_ids,'hits':hits,'alarms':alarms}
 
 
-def _feedback(state,player_id,round_id,*,context=None):
+def _feedback(state,player_id,round_id,*,context=None,_enforce_budget=True):
     execution=state['execution']
     context=_feedback_context(state,round_id) if context is None else context
     since=context['since'];previous_ids=context['previous_ids']
@@ -89,7 +89,7 @@ def _feedback(state,player_id,round_id,*,context=None):
             for tick,payload in context['alarms'].get(team_id,())]
     hits.sort(key=lambda value:value['tick'])
     alarms.sort(key=lambda value:(value['tick'],value['trap_type']))
-    if sum(map(len,(results,errors,outcomes,hits,alarms)))>state['execution_limits']['pending_feedback_per_player']:
+    if _enforce_budget and sum(map(len,(results,errors,outcomes,hits,alarms)))>state['execution_limits']['pending_feedback_per_player']:
         raise ValueError('L2 feedback budget exceeded')
     return {'request_results':results,'packet_errors':errors,'action_outcomes':outcomes,
             'hit_events':hits,'trap_alarms':alarms}
