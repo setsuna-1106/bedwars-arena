@@ -48,7 +48,7 @@ def receive(state,definitions,packet,*,action_spec=None,max_bytes=None,_share_un
             errors.append(packet_error('MALFORMED',round_id));continue
         try:
             sig=fingerprint(packet,request)
-        except (ValueError,TypeError,UnicodeError,OverflowError):
+        except (ValueError,TypeError,UnicodeError,OverflowError,RecursionError):
             errors.append(packet_error('MALFORMED',round_id));continue
         if rid in ledger:
             if ledger[rid]['fingerprint']==sig:

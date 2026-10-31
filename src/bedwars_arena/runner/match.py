@@ -15,8 +15,9 @@ from bedwars_arena.replay.record import canonical, changes, encode_packet, state
 from bedwars_arena.replay.snapshot import encode_snapshot
 
 
-def _json_safe(value, seen=None):
+def _json_safe(value, seen=None, *, depth=0):
     if seen is None: seen=set()
+    if depth>64: return {'invalid_type':'excessive_nesting'}
     if value is None or type(value) in (bool,int):
         return value
     if type(value) is str:
@@ -29,13 +30,13 @@ def _json_safe(value, seen=None):
         if id(value) in seen: return {'invalid_type':'cycle'}
         seen.add(id(value))
         try:
-            if isinstance(value,list): return [_json_safe(x,seen) for x in value]
+            if isinstance(value,list): return [_json_safe(x,seen,depth=depth+1) for x in value]
             if all(isinstance(k,str) for k in value):
                 try:
                     for key in value: key.encode('utf-8')
                 except UnicodeEncodeError:
                     return {'invalid_type':'invalid_object_key','representation':ascii(value)}
-                return {k:_json_safe(v,seen) for k,v in value.items()}
+                return {k:_json_safe(v,seen,depth=depth+1) for k,v in value.items()}
         finally:
             seen.remove(id(value))
     return {'invalid_type':type(value).__name__,

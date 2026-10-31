@@ -98,7 +98,7 @@ def validate_envelope(packet, *, match_id, players, max_bytes):
         return 'MALFORMED'
     try:
         encoded=json.dumps(packet,ensure_ascii=False,sort_keys=True,separators=(',',':'),allow_nan=True).encode('utf-8')
-    except (TypeError,ValueError,UnicodeError,OverflowError):
+    except (TypeError,ValueError,UnicodeError,OverflowError,RecursionError):
         return 'MALFORMED'
     if len(encoded) > max_bytes:
         return 'MALFORMED'
