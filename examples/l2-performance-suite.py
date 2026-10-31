@@ -14,6 +14,7 @@ def main():
     parser.add_argument('--sample-every',type=int,default=25)
     parser.add_argument('--limits',help='Explicit temporary limits JSON for both runs')
     parser.add_argument('--measure-work',action='store_true',help='Record deterministic work for completed ticks')
+    parser.add_argument('--measure-capacity',action='store_true',help='Sample logical counts and UTF-8 sizes')
     args=parser.parse_args()
     if not 0<args.wall_seconds<=1800 or args.sample_every<1: parser.error('Invalid suite budget')
     root=Path(args.output);root.mkdir(parents=True,exist_ok=False)
@@ -23,6 +24,7 @@ def main():
                  '--wall-seconds',str(args.wall_seconds/2),'--sample-every',str(args.sample_every)]
         if args.limits: command.extend(['--limits',args.limits])
         if args.measure_work: command.append('--measure-work')
+        if args.measure_capacity: command.append('--measure-capacity')
         with (root/f'{scenario}.log').open('x',encoding='utf-8') as output:
             result=subprocess.run(command,stdout=output,stderr=subprocess.STDOUT,check=False)
         results.append({'scenario':scenario,'exit_code':result.returncode,'log':str((root/f'{scenario}.log').resolve())})

@@ -9,6 +9,7 @@ import resource
 import time
 
 from bedwars_arena.agents.l2_scripts import make_l2_script_policies
+from bedwars_arena.core.l2_capacity import measure_l2_capacity
 from bedwars_arena.core.l2_definitions import load_l2_definitions
 from bedwars_arena.core.l2_match_engine import L2MatchEngine
 from bedwars_arena.interfaces.l2_observations import L2MatchBoundary
@@ -90,13 +91,13 @@ def make_runner(definitions,scenario,*,instrumented,episode_limit=20000,limits=L
     return runner,timings
 
 
-def sample(runner,timings,elapsed,work_meter):
+def sample(runner,timings,elapsed,work_meter,measure_capacity=False):
     snapshot=runner.match.snapshot(); state=snapshot['world']['state']; execution=state['execution']
     entities=Counter(item['kind'] for item in state['entities'].values())
     refs={team:len(value['instances']) for team,value in snapshot['public_references']['teams'].items()}
     rss=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     if platform.system()!='Darwin': rss*=1024
-    return {'tick':state['tick'],'elapsed_seconds':round(elapsed,3),'rss_peak_bytes':rss,
+    result={'tick':state['tick'],'elapsed_seconds':round(elapsed,3),'rss_peak_bytes':rss,
             'snapshot_bytes':len(json.dumps(snapshot,ensure_ascii=False,separators=(',',':')).encode()),
             'tasks':len(execution['pending_tasks']),'tasks_by_kind':dict(Counter(t['kind'] for t in execution['pending_tasks'])),
             'pending_intents':len(execution['pending_intents']),'entities':dict(entities),
@@ -105,6 +106,10 @@ def sample(runner,timings,elapsed,work_meter):
             'public_references_by_team':refs,'rounds_recorded':len(runner.rounds),'frames_recorded':len(runner.frames),
             'work_items_per_tick':None if work_meter is None else work_meter.report(),
             'timings':deepcopy(timings.values)}
+    if measure_capacity:
+        records={key:getattr(runner,key) for key in ('rounds','frames','external_inputs','snapshots')}
+        result['capacity']=measure_l2_capacity(snapshot,records=records)
+    return result
 
 
 def self_check(definitions,scenario,limits,measure_work):
@@ -125,6 +130,7 @@ def main():
     parser.add_argument('--sample-every',type=int,default=25)
     parser.add_argument('--limits',help='Explicit temporary limits JSON; default is the probe fixture')
     parser.add_argument('--measure-work',action='store_true',help='Record deterministic work for completed ticks')
+    parser.add_argument('--measure-capacity',action='store_true',help='Sample logical counts and UTF-8 sizes')
     args=parser.parse_args()
     if not 0<args.wall_seconds<=1800 or args.sample_every<1: parser.error('Invalid measurement budget')
     limits=LIMITS if args.limits is None else json.loads(Path(args.limits).read_text(encoding='utf-8'))
@@ -135,7 +141,7 @@ def main():
     if work_meter is not None: work_meter.attach(runner.world)
     with (root/'samples.jsonl').open('x',encoding='utf-8') as stream:
         def write_sample():
-            value=sample(runner,timings,time.perf_counter()-start,work_meter)
+            value=sample(runner,timings,time.perf_counter()-start,work_meter,args.measure_capacity)
             stream.write(json.dumps(value,ensure_ascii=False,allow_nan=False)+'\n');stream.flush()
         write_sample()
         try:
@@ -155,6 +161,7 @@ def main():
              'elapsed_seconds':round(elapsed,3),'monitor_stopped':failure is None and not (runner.terminated or runner.truncated),
              'game_summary':runner.summary(),'failure':failure,'timings':timings.values,
              'work_items_per_tick':None if work_meter is None else work_meter.report(),
+             'capacity_measurement':args.measure_capacity,
              'limitations':['Sampling is periodic; transient structure maxima may be missed.',
                             'Work counts cover completed ticks only; the meter adds some overhead.',
                             'Monitoring overhead and concurrent system load affect elapsed time.']}

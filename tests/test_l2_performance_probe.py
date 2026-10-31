@@ -43,5 +43,15 @@ class L2PerformanceProbeTests(unittest.TestCase):
         with self.assertRaises(WorldFault):runner.decision_step()
         self.assertEqual(meter.report(),{'last':None,'peak':0,'observed_ticks':0})
 
+    def test_capacity_sample_preserves_a_recorded_episode(self):
+        plain,_=probe.make_runner(self.definitions,'opening',instrumented=False,episode_limit=3)
+        measured,timings=probe.make_runner(self.definitions,'opening',instrumented=True,episode_limit=3)
+        plain.run();measured.decision_step()
+        report=probe.sample(measured,timings,0,None,measure_capacity=True)
+        self.assertEqual(report['capacity']['tick'],1)
+        self.assertGreater(report['capacity']['snapshot_utf8_bytes'],0)
+        measured.run()
+        self.assertEqual(plain.trace(),measured.trace())
+
 
 if __name__=='__main__': unittest.main()
