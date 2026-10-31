@@ -1,6 +1,8 @@
 """Oversized or deeply nested policy input must be rejected without world failure."""
 import json
+import random
 import unittest
+from unittest.mock import patch
 
 from bedwars_arena.core.l2_definitions import load_l2_definitions
 from bedwars_arena.core.l2_match_engine import L2MatchEngine
@@ -33,6 +35,29 @@ class L2InputLimitTests(unittest.TestCase):
     def test_deep_envelope_is_rejected(self):
         packet=self.packet([nested_list(20000)])
         self.assertEqual(validate_envelope(packet,match_id='input-limit',players={'red_1':{}},max_bytes=4096),'MALFORMED')
+
+    def test_obviously_oversized_inputs_do_not_build_json(self):
+        cyclic=[];cyclic.append(cyclic)
+        for raw in ('x'*2_000_000,[0]*100_000,nested_list(20_000),cyclic):
+            with self.subTest(kind=type(raw).__name__):
+                with patch('bedwars_arena.interfaces.actions.json.dumps',side_effect=AssertionError('encoded')):
+                    self.assertEqual(validate_envelope(self.packet([raw]),match_id='input-limit',
+                                                       players={'red_1':{}},max_bytes=4096),'MALFORMED')
+
+    def test_preflight_preserves_exact_envelope_results(self):
+        rng=random.Random(638)
+        leaves=[None,True,0,-3,1.5,'','猫','\n','"','\\']
+        def value(depth):
+            if not depth or rng.randrange(3)==0: return rng.choice(leaves)
+            if rng.randrange(2): return [value(depth-1) for _ in range(rng.randrange(5))]
+            return {str(i):value(depth-1) for i in range(rng.randrange(5))}
+        for _ in range(120):
+            packet=self.packet([value(4)])
+            size=len(json.dumps(packet,ensure_ascii=False,sort_keys=True,separators=(',',':')).encode())
+            for limit in (size-1,size,size+1):
+                with patch('bedwars_arena.interfaces.actions._definitely_oversized_json',return_value=False):
+                    baseline=validate_envelope(packet,match_id='input-limit',players={'red_1':{}},max_bytes=limit)
+                self.assertEqual(validate_envelope(packet,match_id='input-limit',players={'red_1':{}},max_bytes=limit),baseline)
 
     def test_deep_policy_input_uses_fallback_and_replays(self):
         definitions=load_l2_definitions()

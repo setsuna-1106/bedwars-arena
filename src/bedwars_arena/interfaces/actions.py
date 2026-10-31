@@ -1,6 +1,7 @@
 """L1 request validation and recoverable request ledger (protocol v1)."""
 import json
 import math
+from itertools import chain
 
 from bedwars_arena.core.scheduler import _json
 from bedwars_arena.core.time import MAX_SAFE_INTEGER, identifier, integer
@@ -93,8 +94,41 @@ def packet_error(reason,round_id=None):
     return {'reason':reason,'decision_round_id':round_id}
 
 
+def _definitely_oversized_json(value,max_bytes):
+    """Prove a JSON encoding exceeds a limit without building the encoding.
+
+    Every exact built-in container contributes at least its two delimiters;
+    an exact string contributes at least one UTF-8 byte per character and two
+    quotes. Other values contribute one byte. Punctuation and escaping are
+    deliberately omitted, so an inconclusive result requires exact encoding.
+    Iterators make the traversal bounded by the byte limit even for cycles.
+    """
+    remaining=max_bytes
+    stack=[iter((value,))]
+    while stack:
+        try: item=next(stack[-1])
+        except StopIteration:
+            stack.pop()
+            continue
+        kind=type(item)
+        if kind is str:
+            remaining-=len(item)+2
+        elif kind is dict:
+            remaining-=2
+            stack.append(chain.from_iterable(item.items()))
+        elif kind in (list,tuple):
+            remaining-=2
+            stack.append(iter(item))
+        else:
+            remaining-=1
+        if remaining<0: return True
+    return False
+
+
 def validate_envelope(packet, *, match_id, players, max_bytes):
     if not isinstance(packet,dict) or set(packet) != FIELDS:
+        return 'MALFORMED'
+    if _definitely_oversized_json(packet,max_bytes):
         return 'MALFORMED'
     try:
         encoded=json.dumps(packet,ensure_ascii=False,sort_keys=True,separators=(',',':'),allow_nan=True).encode('utf-8')
