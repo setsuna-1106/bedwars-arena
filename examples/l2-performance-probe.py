@@ -12,7 +12,9 @@ from bedwars_arena.agents.l2_scripts import make_l2_script_policies
 from bedwars_arena.core.l2_capacity import measure_l2_capacity
 from bedwars_arena.core.l2_definitions import load_l2_definitions
 from bedwars_arena.core.l2_match_engine import L2MatchEngine
+from bedwars_arena.core.terrain import Terrain
 from bedwars_arena.interfaces.l2_observations import L2MatchBoundary
+from bedwars_arena.interfaces.l2_visibility import L2Visibility
 from bedwars_arena.runner.l2_match import L2MatchRunner
 
 
@@ -57,6 +59,77 @@ class WorkMeter:
         return {'last':self.last,'peak':self.peak,'observed_ticks':self.observed_ticks}
 
 
+class GeometryMeter:
+    """Count deterministic geometry work in this single-process probe only."""
+    _active=False
+    _missing=object()
+    _keys=('visibility_queries','observer_checks_upper','line_of_sight_calls',
+           'obstacle_candidates','support_calls','ground_cells_upper')
+
+    def __init__(self):
+        self.mode=None;self.current=self._empty();self.last=None;self.peak=self._empty();self.completed_ticks=0
+        self._original=None;self._instances=None
+
+    @classmethod
+    def _empty(cls):
+        return {mode:{key:0 for key in cls._keys} for mode in ('observation','world')}
+
+    def attach(self,world,match):
+        if GeometryMeter._active: raise ValueError('Geometry meter is already active')
+        GeometryMeter._active=True
+        self._original=(Terrain.obstacles,Terrain.supported,Terrain.line_of_sight,L2Visibility.visible)
+        self._instances=[(obj,name,obj.__dict__.get(name,self._missing))
+                         for obj,name in ((match,'open_round'),(match,'observe'),(world,'step'))]
+        obstacles,supported,line_of_sight,visible=self._original
+        def counted_obstacles(terrain):
+            result=obstacles(terrain)
+            if self.mode: self.current[self.mode]['obstacle_candidates']+=len(result)
+            return result
+        def counted_supported(terrain,box):
+            if self.mode:
+                self.current[self.mode]['support_calls']+=1
+                self.current[self.mode]['ground_cells_upper']+=len(terrain.ground)
+            return supported(terrain,box)
+        def counted_sight(terrain,*args,**kwargs):
+            if self.mode: self.current[self.mode]['line_of_sight_calls']+=1
+            return line_of_sight(terrain,*args,**kwargs)
+        def counted_visible(visibility,team_id,*args,**kwargs):
+            if self.mode:
+                self.current[self.mode]['visibility_queries']+=1
+                self.current[self.mode]['observer_checks_upper']+=len(visibility.observers.get(team_id,()))
+            return visible(visibility,team_id,*args,**kwargs)
+        Terrain.obstacles=counted_obstacles;Terrain.supported=counted_supported
+        Terrain.line_of_sight=counted_sight;L2Visibility.visible=counted_visible
+        def wrap(fn,mode,*,step=False):
+            def call(*args,**kwargs):
+                previous=self.mode;self.mode=mode
+                try: result=fn(*args,**kwargs)
+                finally: self.mode=previous
+                if step:
+                    self.last=deepcopy(self.current);self.completed_ticks+=1
+                    for area in self.peak:
+                        for key,value in self.current[area].items():
+                            self.peak[area][key]=max(self.peak[area][key],value)
+                    self.current=self._empty()
+                return result
+            return call
+        match.open_round=wrap(match.open_round,'observation')
+        match.observe=wrap(match.observe,'observation')
+        world.step=wrap(world.step,'world',step=True)
+
+    def close(self):
+        if self._original is not None:
+            Terrain.obstacles,Terrain.supported,Terrain.line_of_sight,L2Visibility.visible=self._original
+            for obj,name,original in self._instances:
+                if original is self._missing: delattr(obj,name)
+                else: setattr(obj,name,original)
+            self._instances=None
+            self._original=None;GeometryMeter._active=False
+
+    def report(self):
+        return {'completed_ticks':self.completed_ticks,'last':deepcopy(self.last),'peak':deepcopy(self.peak)}
+
+
 class TimedPolicy:
     def __init__(self,inner,timings):
         self.inner=inner; self.name=inner.name; self.version=inner.version; self.timings=timings
@@ -91,7 +164,7 @@ def make_runner(definitions,scenario,*,instrumented,episode_limit=20000,limits=L
     return runner,timings
 
 
-def sample(runner,timings,elapsed,work_meter,measure_capacity=False):
+def sample(runner,timings,elapsed,work_meter,measure_capacity=False,geometry_meter=None):
     snapshot=runner.match.snapshot(); state=snapshot['world']['state']; execution=state['execution']
     entities=Counter(item['kind'] for item in state['entities'].values())
     refs={team:len(value['instances']) for team,value in snapshot['public_references']['teams'].items()}
@@ -105,6 +178,7 @@ def sample(runner,timings,elapsed,work_meter,measure_capacity=False):
             'request_records':sum(len(value) for value in execution['request_records'].values()),
             'public_references_by_team':refs,'rounds_recorded':len(runner.rounds),'frames_recorded':len(runner.frames),
             'work_items_per_tick':None if work_meter is None else work_meter.report(),
+            'geometry_work':None if geometry_meter is None else geometry_meter.report(),
             'timings':deepcopy(timings.values)}
     if measure_capacity:
         records={key:getattr(runner,key) for key in ('rounds','frames','external_inputs','snapshots')}
@@ -112,13 +186,18 @@ def sample(runner,timings,elapsed,work_meter,measure_capacity=False):
     return result
 
 
-def self_check(definitions,scenario,limits,measure_work):
+def self_check(definitions,scenario,limits,measure_work,measure_geometry=False):
     plain,_=make_runner(definitions,scenario,instrumented=False,episode_limit=5,limits=limits)
     measured,_=make_runner(definitions,scenario,instrumented=True,episode_limit=5,limits=limits)
     plain.run();meter=WorkMeter() if measure_work else None
     if meter is not None: meter.attach(measured.world)
-    measured.run()
+    geometry=GeometryMeter() if measure_geometry else None
+    if geometry is not None: geometry.attach(measured.world,measured.match)
+    try: measured.run()
+    finally:
+        if geometry is not None: geometry.close()
     if meter is not None and meter.observed_ticks!=5: raise ValueError('Work meter missed a completed tick')
+    if geometry is not None and geometry.completed_ticks!=5: raise ValueError('Geometry meter missed a completed tick')
     if plain.trace()!=measured.trace(): raise ValueError('Probe changed recorded behavior')
 
 
@@ -131,26 +210,32 @@ def main():
     parser.add_argument('--limits',help='Explicit temporary limits JSON; default is the probe fixture')
     parser.add_argument('--measure-work',action='store_true',help='Record deterministic work for completed ticks')
     parser.add_argument('--measure-capacity',action='store_true',help='Sample logical counts and UTF-8 sizes')
+    parser.add_argument('--measure-geometry',action='store_true',help='Count visibility and geometry work')
     args=parser.parse_args()
     if not 0<args.wall_seconds<=1800 or args.sample_every<1: parser.error('Invalid measurement budget')
     limits=LIMITS if args.limits is None else json.loads(Path(args.limits).read_text(encoding='utf-8'))
-    definitions=load_l2_definitions(); self_check(definitions,args.scenario,limits,args.measure_work)
+    definitions=load_l2_definitions(); self_check(definitions,args.scenario,limits,args.measure_work,args.measure_geometry)
     root=Path(args.output); root.mkdir(parents=True,exist_ok=False)
     runner,timings=make_runner(definitions,args.scenario,instrumented=True,limits=limits)
     work_meter=WorkMeter() if args.measure_work else None;start=time.perf_counter();failure=None
     if work_meter is not None: work_meter.attach(runner.world)
-    with (root/'samples.jsonl').open('x',encoding='utf-8') as stream:
-        def write_sample():
-            value=sample(runner,timings,time.perf_counter()-start,work_meter,args.measure_capacity)
-            stream.write(json.dumps(value,ensure_ascii=False,allow_nan=False)+'\n');stream.flush()
-        write_sample()
-        try:
-            while time.perf_counter()-start<args.wall_seconds and not (runner.terminated or runner.truncated):
-                runner.decision_step()
-                if runner.match.state['tick']%args.sample_every==0: write_sample()
-        except Exception as error:
-            failure={'type':type(error).__name__,'message':str(error)}
-        write_sample()
+    geometry_meter=GeometryMeter() if args.measure_geometry else None
+    if geometry_meter is not None: geometry_meter.attach(runner.world,runner.match)
+    try:
+        with (root/'samples.jsonl').open('x',encoding='utf-8') as stream:
+            def write_sample():
+                value=sample(runner,timings,time.perf_counter()-start,work_meter,args.measure_capacity,geometry_meter)
+                stream.write(json.dumps(value,ensure_ascii=False,allow_nan=False)+'\n');stream.flush()
+            write_sample()
+            try:
+                while time.perf_counter()-start<args.wall_seconds and not (runner.terminated or runner.truncated):
+                    runner.decision_step()
+                    if runner.match.state['tick']%args.sample_every==0: write_sample()
+            except Exception as error:
+                failure={'type':type(error).__name__,'message':str(error)}
+            write_sample()
+    finally:
+        if geometry_meter is not None: geometry_meter.close()
     elapsed=time.perf_counter()-start
     if failure is None and not (runner.terminated or runner.truncated):
         with (root/'checkpoint.json').open('x',encoding='utf-8') as out:
@@ -162,8 +247,10 @@ def main():
              'game_summary':runner.summary(),'failure':failure,'timings':timings.values,
              'work_items_per_tick':None if work_meter is None else work_meter.report(),
              'capacity_measurement':args.measure_capacity,
+             'geometry_work':None if geometry_meter is None else geometry_meter.report(),
              'limitations':['Sampling is periodic; transient structure maxima may be missed.',
                             'Work counts cover completed ticks only; the meter adds some overhead.',
+                            'Geometry obstacle candidates are materialized counts; observer and support counts are upper bounds.',
                             'Monitoring overhead and concurrent system load affect elapsed time.']}
     (root/'summary.json').write_text(json.dumps(summary,ensure_ascii=False,indent=2,allow_nan=False)+'\n',encoding='utf-8')
     print(json.dumps(summary,ensure_ascii=False,indent=2)); return 1 if failure else 0

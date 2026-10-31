@@ -6,7 +6,9 @@ import sys
 import unittest
 
 from bedwars_arena.core.l2_definitions import load_l2_definitions
+from bedwars_arena.core.terrain import Terrain
 from bedwars_arena.core.world import WorldEngine, WorldFault
+from bedwars_arena.interfaces.l2_visibility import L2Visibility
 from test_l2_life import LIMITS
 
 
@@ -21,7 +23,7 @@ class L2PerformanceProbeTests(unittest.TestCase):
 
     def test_measured_opening_and_high_load_match_uninstrumented_runs(self):
         for scenario in ('opening','high-load'):
-            with self.subTest(scenario=scenario): probe.self_check(self.definitions,scenario,LIMITS,True)
+            with self.subTest(scenario=scenario): probe.self_check(self.definitions,scenario,LIMITS,True,True)
 
     def test_completed_tick_counter_matches_independent_profile(self):
         if sys.getprofile() is not None: self.skipTest('An external profiler is already active')
@@ -52,6 +54,35 @@ class L2PerformanceProbeTests(unittest.TestCase):
         self.assertGreater(report['capacity']['snapshot_utf8_bytes'],0)
         measured.run()
         self.assertEqual(plain.trace(),measured.trace())
+
+    def test_geometry_measurement_and_cleanup_preserve_trace(self):
+        original=(Terrain.obstacles,Terrain.supported,Terrain.line_of_sight,L2Visibility.visible)
+        plain,_=probe.make_runner(self.definitions,'opening',instrumented=False,episode_limit=4)
+        measured,_=probe.make_runner(self.definitions,'opening',instrumented=True,episode_limit=4)
+        methods=(measured.match.open_round,measured.match.observe,measured.world.step)
+        plain.run();meter=probe.GeometryMeter();meter.attach(measured.world,measured.match)
+        try:
+            for _ in range(3): measured.decision_step()
+        finally: meter.close()
+        self.assertEqual((Terrain.obstacles,Terrain.supported,Terrain.line_of_sight,L2Visibility.visible),original)
+        self.assertEqual((measured.match.open_round,measured.match.observe,measured.world.step),methods)
+        report=meter.report();self.assertEqual(report['completed_ticks'],3)
+        self.assertGreater(report['peak']['observation']['visibility_queries'],0)
+        self.assertGreater(report['peak']['observation']['line_of_sight_calls'],0)
+        self.assertGreater(report['peak']['observation']['obstacle_candidates'],0)
+        measured.decision_step()
+        self.assertEqual(meter.report(),report)
+        self.assertEqual(plain.trace(),measured.trace())
+
+    def test_geometry_meter_does_not_count_faulted_tick(self):
+        limits=deepcopy(LIMITS);limits['work_items_per_tick']=13
+        runner,_=probe.make_runner(self.definitions,'opening',instrumented=True,episode_limit=3,limits=limits)
+        meter=probe.GeometryMeter();meter.attach(runner.world,runner.match)
+        try:
+            with self.assertRaises(WorldFault):runner.decision_step()
+        finally:meter.close()
+        self.assertEqual(meter.report()['completed_ticks'],0)
+        self.assertIsNone(meter.report()['last'])
 
 
 if __name__=='__main__': unittest.main()
