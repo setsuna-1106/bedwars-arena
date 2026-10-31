@@ -42,6 +42,28 @@ class L2S3Engine(WorldEngine, L2Boundary):
     def _budget(self):
         return self._state['execution_limits']
 
+    def _publish_input(self,candidate):
+        # A candidate reaching this point was built by the engine, not supplied
+        # as an unchecked world state. Failure to validate or publish it is an
+        # internal fault; the previous published boundary remains authoritative.
+        try:
+            return super()._publish_input(candidate)
+        except WorldFault:
+            raise
+        except Exception as error:
+            self._fault=f'{type(error).__name__}: {error}'
+            raise WorldFault(f'World failed while publishing input: {error}') from error
+
+    def open_round(self,decision_round_id):
+        if self._fault is not None:
+            raise WorldFault('Faulted world cannot accept input; restore a complete snapshot')
+        return super().open_round(decision_round_id)
+
+    def seal_round(self):
+        if self._fault is not None:
+            raise WorldFault('Faulted world cannot accept input; restore a complete snapshot')
+        return super().seal_round()
+
     def snapshot(self):
         return L2Boundary.snapshot(self)
 

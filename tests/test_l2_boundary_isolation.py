@@ -7,7 +7,7 @@ from bedwars_arena.core.definitions import load_l1_definitions
 from bedwars_arena.core.l2_definitions import load_l2_definitions
 from bedwars_arena.core.l2_match_engine import L2MatchEngine
 from bedwars_arena.core.l2_state import L2Boundary
-from bedwars_arena.core.world import WorldEngine
+from bedwars_arena.core.world import WorldEngine, WorldFault
 from bedwars_arena.interfaces.l2_observations import L2MatchBoundary, L2ObservationFrame
 from bedwars_arena.interfaces.l2_public_refs import PublicReferenceState
 from test_l2_life import LIMITS
@@ -53,14 +53,19 @@ class L2BoundaryIsolationTests(unittest.TestCase):
                 L2Boundary.create(self.definitions,seed=114,limits=LIMITS,match_id='round-boundary')]
         for world in worlds:
             with self.subTest(world=type(world).__name__):
+                advancing=type(world) is L2MatchEngine
+                failure=WorldFault if advancing else ValueError
                 def validation_failure():
                     if type(world) is L2Boundary:
                         return patch('bedwars_arena.core.l2_state.validate_l2_state',side_effect=ValueError('injected'))
                     return patch.object(world,'_validate_boundary',side_effect=ValueError('injected'))
                 old=world._state;before=deepcopy(old)
-                with validation_failure(), self.assertRaisesRegex(ValueError,'injected'):
+                with validation_failure(), self.assertRaisesRegex(failure,'injected'):
                     world.open_round('r0')
                 self.assertEqual(world._state,before);self.assertEqual(world.state,before)
+                if advancing:
+                    with self.assertRaises(WorldFault): world.open_round('r0')
+                    world=L2MatchEngine.restore(world.snapshot(),self.definitions)
                 world.open_round('r0');self.assertEqual(old,before)
                 state=world.state
                 packets=[{'protocol_version':1,'match_id':state['match_id'],'player_id':pid,
@@ -69,9 +74,12 @@ class L2BoundaryIsolationTests(unittest.TestCase):
                          for pid,player in state['players'].items()]
                 world.receive_actions_batch(packets)
                 old=world._state;before=deepcopy(old)
-                with validation_failure(), self.assertRaisesRegex(ValueError,'injected'):
+                with validation_failure(), self.assertRaisesRegex(failure,'injected'):
                     world.seal_round()
                 self.assertEqual(world._state,before);self.assertEqual(world.state,before)
+                if advancing:
+                    with self.assertRaises(WorldFault): world.seal_round()
+                    world=L2MatchEngine.restore(world.snapshot(),self.definitions)
                 world.seal_round();self.assertEqual(old,before)
                 self.assertTrue(world.state['execution']['round']['sealed'])
 

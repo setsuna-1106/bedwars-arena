@@ -363,11 +363,39 @@ class L2RunnerTests(unittest.TestCase):
         match=L2MatchBoundary(world,episode_limit_ticks=2); runner=L2MatchRunner(match,self.policies(),soft_timeout_ms=2000)
         packet={'protocol_version':1,'match_id':'external-fault','player_id':'red_1','decision_round_id':'late',
                 'observed_tick':0,'life_index':1,'requests':[req('new','turn',{'x':1,'z':0})]}
-        with self.assertRaisesRegex(ValueError,'budget exceeded'): runner.receive_recorded(packet)
+        before=match.snapshot()
+        with self.assertRaisesRegex(WorldFault,'budget exceeded'): runner.receive_recorded(packet)
+        self.assertIn('budget exceeded',world.fault)
+        self.assertEqual(match.snapshot(),before)
+        with self.assertRaises(WorldFault): world.receive_actions(packet)
+        with self.assertRaises(WorldFault): world.step()
         trace=runner.trace(); self.assertEqual(trace['summary']['failure']['stage'],'external_input')
         self.assertIsNone(trace['external_inputs'][0]['receipt'])
         report=verify_trace(trace,self.defs)
         self.assertTrue(report['failure_reproduced']); self.assertEqual(report['final_tick'],0)
+
+    def test_input_batch_capacity_fault_is_atomic_until_explicit_restore(self):
+        probe=L2MatchEngine.create(self.defs,seed=32,limits=LIMITS,match_id='probe')
+        limits=deepcopy(LIMITS);limits['seen_messages_and_requests']=len(probe.state['execution']['seen_messages'])+1
+        world=L2MatchEngine.create(self.defs,seed=32,limits=limits,match_id='batch-fault')
+        world.open_round('r0')
+        malformed=world.receive_actions({'invalid':'packet'})
+        self.assertEqual(malformed['packet_errors'][0]['reason'],'MALFORMED')
+        self.assertIsNone(world.fault)
+        packet=lambda pid:{'protocol_version':1,'match_id':'batch-fault','player_id':pid,
+            'decision_round_id':'r0','observed_tick':0,'life_index':1,
+            'requests':[req('turn','turn',{'x':1,'z':0})]}
+        before=world.snapshot()
+        with self.assertRaisesRegex(WorldFault,'budget exceeded'):
+            world.receive_actions_batch([packet('red_1'),packet('red_2')])
+        self.assertEqual(world.snapshot(),before)
+        self.assertIn('budget exceeded',world.fault)
+        for retry in (lambda:world.receive_actions(packet('red_1')),world.seal_round,
+                      lambda:world.open_round('another'),world.step):
+            with self.assertRaises(WorldFault): retry()
+        restored=L2MatchEngine.restore(before,self.defs)
+        self.assertIsNone(restored.fault)
+        self.assertEqual(restored.receive_actions(packet('red_1'))['request_results'][0]['status'],'accepted')
 
 
 if __name__=='__main__': unittest.main()
