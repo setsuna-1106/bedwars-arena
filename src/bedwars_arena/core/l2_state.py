@@ -12,7 +12,8 @@ import re
 from uuid import uuid4
 
 from .definitions import _center_box, _inside, _overlap, _rect
-from .l2_capacity import add_pending_feedback_fact, pending_feedback_base
+from .l2_capacity import (HISTORY_FIELDS, add_pending_feedback_fact, enforce_history_limits,
+                          pending_feedback_base)
 from .l2_definitions import L2Definitions, validate_l2_definitions
 from .messages import FactEvent, Intent, PHASES, ScheduledTask, fact_from_dict
 from .player import _fields, _number
@@ -30,12 +31,24 @@ ID_PATTERN = re.compile(r'i[0-9a-f]{16}')
 
 
 def validate_limits(limits):
-    if not isinstance(limits, dict) or set(limits) != LIMIT_KEYS:
+    if not isinstance(limits, dict) or not LIMIT_KEYS.issubset(limits):
         raise ValueError('Explicit L2 execution limits are required')
-    if limits['schema_version'] != 1 or type(limits['schema_version']) is not int or limits['purpose'] != 'temporary_test':
+    version=limits.get('schema_version')
+    if type(version) is not int or version not in (1,2) or limits.get('purpose') != 'temporary_test':
         raise ValueError('Only explicitly marked temporary_test limits are supported')
+    expected=LIMIT_KEYS if version==1 else LIMIT_KEYS | {'history_limits'}
+    if set(limits) != expected:
+        raise ValueError('Explicit L2 execution limits are required')
     for key in LIMIT_KEYS - {'schema_version', 'purpose'}:
         integer(limits[key], key, 1)
+    if version==2:
+        history=limits['history_limits']
+        if not isinstance(history,dict) or set(history)!=set(HISTORY_FIELDS):
+            raise ValueError('Explicit L2 history limits are required')
+        for name,values in history.items():
+            if not isinstance(values,dict) or set(values)!={'count','utf8_bytes'}:
+                raise ValueError('Explicit L2 history count and byte limits are required')
+            for metric,value in values.items(): integer(value,f'{name} {metric}')
     return deepcopy(limits)
 
 
@@ -603,6 +616,8 @@ def validate_l2_state(state, definitions, *, boundary=False):
     from bedwars_arena.interfaces import l2_actions
     from bedwars_arena.interfaces.actions import validate_execution_requests
     validate_execution_requests(execution,state,profile,action_spec=l2_actions,budget=limits)
+    if limits['schema_version']==2:
+        enforce_history_limits(execution,limits['history_limits'])
     for pid, outcomes in execution['action_outcomes'].items():
         completed = set()
         for outcome in outcomes:

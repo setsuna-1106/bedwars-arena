@@ -3,6 +3,11 @@ from collections import Counter
 import json
 
 
+HISTORY_FIELDS=('seen_messages','request_records','round_history','action_outcomes',
+                'packet_errors','cancelled_tasks','diagnostics')
+_NESTED_HISTORY=('request_records','action_outcomes','packet_errors')
+
+
 def pending_feedback_base(state,now):
     """Return the start of the undelivered window and per-player non-event counts."""
     execution=state['execution']; current=execution['round']; history=execution['round_history']
@@ -49,6 +54,31 @@ def _bytes(value):
     # state range; use the recorder's JSON encoding instead of state validation.
     return len(json.dumps(value,ensure_ascii=False,sort_keys=True,separators=(',',':'),
                           allow_nan=False).encode('utf-8'))
+
+
+def _history_value(execution,name):
+    return execution['cancelled' if name=='cancelled_tasks' else name]
+
+
+def _history_count(name,value):
+    return sum(len(rows) for rows in value.values()) if name in _NESTED_HISTORY else len(value)
+
+
+def execution_history_usage(execution):
+    """Count retained history and its complete canonical JSON representation."""
+    values={name:_history_value(execution,name) for name in HISTORY_FIELDS}
+    return {name:{'count':_history_count(name,value),'utf8_bytes':_bytes(value)}
+            for name,value in values.items()}
+
+
+def enforce_history_limits(execution,limits):
+    """Reject a candidate that exceeds any separately configured history limit."""
+    for name in HISTORY_FIELDS:
+        value=_history_value(execution,name)
+        if _history_count(name,value)>limits[name]['count']:
+            raise ValueError(f'L2 {name} history count budget exceeded')
+        if _bytes(value)>limits[name]['utf8_bytes']:
+            raise ValueError(f'L2 {name} history utf8_bytes budget exceeded')
 
 
 def _pending_feedback_payloads(state,counts):
