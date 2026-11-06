@@ -100,6 +100,17 @@ class L2HistoryLimitTests(unittest.TestCase):
         self.assertEqual(match.snapshot(),before)
         self.assertTrue(verify_trace(runner.trace(),self.definitions)['failure_reproduced'])
 
+    def test_round_history_limit_failure_at_opening_is_replayed(self):
+        limits=extended_limits();limits['history_limits']['round_history']['count']=1
+        world=self.world(limits);match=L2MatchBoundary(world,episode_limit_ticks=2)
+        policies={pid:Policy() for pid in world.state['players']}
+        runner=L2MatchRunner(match,policies,soft_timeout_ms=10000);runner.decision_step();before=match.snapshot()
+        with self.assertRaisesRegex(WorldFault,'round_history history count'): runner.decision_step()
+        self.assertEqual(runner.failure['stage'],'round_open')
+        self.assertEqual(match.snapshot(),before)
+        report=verify_trace(runner.trace(),self.definitions)
+        self.assertTrue(report['failure_reproduced']);self.assertEqual(report['checked_ticks'],1)
+
     def test_generated_message_overflow_stops_tick_and_replays(self):
         initial=self.world(extended_limits()).state
         limits=extended_limits()

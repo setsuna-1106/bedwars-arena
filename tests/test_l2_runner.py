@@ -1,5 +1,6 @@
 """Twelve-seat L2 runner, policy boundary and recorded fallback behavior."""
 from copy import deepcopy
+from pathlib import Path
 import tempfile
 import time
 import unittest
@@ -152,6 +153,36 @@ class L2RunnerTests(unittest.TestCase):
         self.assertEqual(trace['summary']['failure']['stage'],'round_collection')
         self.assertEqual(trace['final_snapshot'],trace['initial_snapshot'])
         self.assertFalse(verify_trace(trace,self.defs)['failure_reproduced'])
+
+    def test_reference_capacity_fault_stops_opening_and_replays(self):
+        limits=deepcopy(LIMITS);limits['public_references_per_team']=1
+        preset={'ground_items':[{'item_key':'iron','quantity':1,'x':0,'z':47},
+                                {'item_key':'gold','quantity':1,'x':1,'z':47}]}
+        world=L2MatchEngine.create(self.defs,seed=31,limits=limits,match_id='reference-fault',preset=preset)
+        match=L2MatchBoundary(world,episode_limit_ticks=3);before=match.snapshot()
+        policies=self.policies();runner=L2MatchRunner(match,policies,soft_timeout_ms=2000)
+        with self.assertRaisesRegex(WorldFault,'Public reference capacity exceeded'): runner.decision_step()
+        self.assertIn('Public reference capacity exceeded',world.fault)
+        self.assertEqual(match.snapshot(),before)
+        self.assertEqual(runner.failure['stage'],'round_open')
+        self.assertTrue(all(not policy.seen for policy in policies.values()))
+        with self.assertRaises(WorldFault): match.open_round('retry')
+        with self.assertRaises(WorldFault): world.step()
+        trace=runner.trace()
+        self.assertEqual(trace['final_snapshot'],before)
+        self.assertTrue(verify_trace(trace,self.defs)['failure_reproduced'])
+        bad=deepcopy(trace);bad['summary']['failure']['message']='different failure'
+        with self.assertRaises(ReplayMismatch): verify_trace(bad,self.defs)
+        with tempfile.TemporaryDirectory(prefix='l2-opening-fault-') as directory:
+            saved=runner.write_trace(Path(directory)/'trace')
+            self.assertTrue(verify_trace(read_trace(saved),self.defs)['failure_reproduced'])
+
+    def test_invalid_open_round_id_does_not_fault_world(self):
+        match=self.match();before=match.snapshot()
+        with self.assertRaises(ValueError): match.open_round('')
+        self.assertIsNone(match._world.fault)
+        self.assertEqual(match.snapshot(),before)
+        match.open_round('valid')
 
     def test_engine_capacity_fault_is_reproduced_from_recorded_inputs(self):
         limits=deepcopy(LIMITS); limits['work_items_per_tick']=13

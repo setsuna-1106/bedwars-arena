@@ -125,7 +125,6 @@ class L2MatchRunner:
 
     def _collect_round(self,state):
         tick=state['tick']; round_id=f'round-{tick}'
-        self.match.open_round(round_id)
         observations={pid:self.match.observe(pid) for pid in self.roster}
         decisions={}; faults={}
         for pid in self.roster:
@@ -186,8 +185,11 @@ class L2MatchRunner:
             sealed=(current is not None and current['observed_tick']==state['tick'] and current['sealed'])
             if current is not None and current['observed_tick']==state['tick'] and not current['sealed']:
                 raise ValueError('Cannot resume an unsealed round')
-            stage='round_collection'
-            if not sealed: self._collect_round(state)
+            if not sealed:
+                stage='round_open'
+                self.match.open_round(f"round-{state['tick']}")
+                stage='round_collection'
+                self._collect_round(state)
             for _ in range(self.episode['decision_interval']):
                 stage='advance'
                 result=self.match.advance()
@@ -206,7 +208,7 @@ class L2MatchRunner:
         except Exception as error:
             self.failure={'type':type(error).__name__,'message':str(error),'tick':self.match._published_state()['tick'],
                           'stage':stage}
-            if stage in ('policy_validation','round_collection','recording'):
+            if stage in ('policy_validation','round_open','round_collection','recording'):
                 self._failure_snapshot=deepcopy(self._last_complete_snapshot)
             else:
                 try: self._failure_snapshot=self.match.snapshot()

@@ -4,6 +4,7 @@ import json
 import math
 
 from bedwars_arena.core.l2_state import L2Boundary, validate_l2_state
+from bedwars_arena.core.world import WorldFault
 from bedwars_arena.core.time import identifier, integer
 from bedwars_arena.core.l2_traps import INTERNAL_TO_PUBLIC
 from .l2_action_mask import action_mask
@@ -236,11 +237,20 @@ class L2MatchBoundary:
 
     def open_round(self,round_id):
         if self._ended(): raise ValueError('Finished episode cannot open a new round')
+        identifier(round_id,'decision round id')
+        if getattr(self._world,'fault',None) is not None:
+            raise WorldFault('Faulted world cannot accept input; restore a complete snapshot')
         # Allocate every team's visible references before changing the world. Failure is atomic.
-        frame=L2ObservationFrame(self._world.definitions,self._published_state(),self._references,round_id,
-                                 enabled_actions=getattr(self._world,'policy_action_kinds',()),_borrow_published=True)
+        try:
+            frame=L2ObservationFrame(self._world.definitions,self._published_state(),self._references,round_id,
+                                     enabled_actions=getattr(self._world,'policy_action_kinds',()),_borrow_published=True)
+            references=frame.references
+        except Exception as error:
+            fail=getattr(self._world,'_fail_boundary',None)
+            if callable(fail): fail('preparing observation',error)
+            raise
         self._world.open_round(round_id)
-        self._references=frame.references
+        self._references=references
         self._frame=frame
 
     def observe(self,player_id):

@@ -93,8 +93,9 @@ def _replay_external(match,item,tick):
 def _verify_trace(trace,definitions,*,from_tick=None,allow_active=False,observer=None):
     """Replay recorded requests, never policies; snapshots must be indexed boundaries.
 
-    Engine failures during advance are reproduced. Policy/collection failures
-    can only verify the saved boundary, not the original callback failure.
+    Engine failures during opening, external input and advance are reproduced.
+    Policy/collection failures can only verify the saved boundary, not the
+    original callback failure.
     Starting from a later snapshot verifies only its suffix.
     """
     fields={'kind','schema_version','runtime','definition_ref','definitions','policies','soft_timeout_ms',
@@ -120,7 +121,7 @@ def _verify_trace(trace,definitions,*,from_tick=None,allow_active=False,observer
     if failure is not None and (not isinstance(failure,dict) or set(failure)!={'type','message','tick','stage'} or
             not isinstance(failure['type'],str) or not isinstance(failure['message'],str) or
             type(failure['tick']) is not int or failure['tick']<0 or
-            failure['stage'] not in ('policy_validation','round_collection','external_input','advance','recording')):
+            failure['stage'] not in ('policy_validation','round_open','round_collection','external_input','advance','recording')):
         raise ValueError('Invalid L2 failure record')
     if failure is not None and failure['stage']=='recording':
         raise ValueError('L2 recording failure cannot yet be replay-verified')
@@ -218,6 +219,16 @@ def _verify_trace(trace,definitions,*,from_tick=None,allow_active=False,observer
         _compare(failure,actual,match._published_state()['tick'],'$.failure'); reproduced=True
     elif failure is not None and failure['stage']=='external_input':
         raise ValueError('Missing failed L2 external input')
+    if failure is not None and failure['stage']=='round_open':
+        if round_cursor!=len(trace['rounds']): raise ValueError('Unconsumed L2 rounds before opening failure')
+        tick=match._published_state()['tick']
+        try:
+            match.open_round(f'round-{tick}')
+        except Exception as error:
+            actual={'type':type(error).__name__,'message':str(error),'tick':tick,'stage':'round_open'}
+            _compare(failure,actual,tick,'$.failure'); reproduced=True
+        else:
+            raise ReplayMismatch(tick,'$.failure','recorded opening failure','round opening succeeded')
     if failure is not None and failure['stage']=='advance':
         if round_cursor<len(trace['rounds']):
             if round_cursor+1!=len(trace['rounds']): raise ValueError('Unconsumed L2 rounds before failure')

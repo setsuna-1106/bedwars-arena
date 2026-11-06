@@ -42,6 +42,11 @@ class L2S3Engine(WorldEngine, L2Boundary):
     def _budget(self):
         return self._state['execution_limits']
 
+    def _fail_boundary(self,location,error):
+        """Stop after an internal match-boundary failure without changing its state."""
+        self._fault=f'{type(error).__name__}: {error}'
+        raise WorldFault(f'World failed while {location}: {error}') from error
+
     def _publish_input(self,candidate):
         # A candidate reaching this point was built by the engine, not supplied
         # as an unchecked world state. Failure to validate or publish it is an
@@ -51,8 +56,7 @@ class L2S3Engine(WorldEngine, L2Boundary):
         except WorldFault:
             raise
         except Exception as error:
-            self._fault=f'{type(error).__name__}: {error}'
-            raise WorldFault(f'World failed while publishing input: {error}') from error
+            self._fail_boundary('publishing input',error)
 
     def open_round(self,decision_round_id):
         if self._fault is not None:
