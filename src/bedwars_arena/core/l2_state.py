@@ -9,6 +9,7 @@ import json
 import math
 import random
 import re
+from threading import Lock
 from uuid import uuid4
 
 from .definitions import _center_box, _inside, _overlap, _rect
@@ -29,6 +30,40 @@ LIMIT_KEYS = {'schema_version', 'purpose', 'active_scheduled_tasks', 'pending_in
               'work_items_per_tick', 'input_bytes_per_player_per_round',
               'public_references_per_team', 'pending_feedback_per_player'}
 ID_PATTERN = re.compile(r'i[0-9a-f]{16}')
+_MESSAGE_CACHE_MAX_ENTRIES=8192
+_MESSAGE_CACHE_MAX_CHARS=1024
+_message_cache={}
+_message_cache_lock=Lock()
+
+
+def _decode_ledger_message(encoded):
+    """Validate content independent of a world's current IDs and references."""
+    raw=json.loads(encoded)
+    if not isinstance(raw,dict) or _json(raw)!=encoded:
+        raise ValueError('Invalid message ledger')
+    category=raw['category']
+    if category=='task': ScheduledTask.from_dict(raw)
+    elif category=='intent': Intent.from_dict(raw)
+    elif category=='fact': fact_from_dict(raw)
+    else: raise ValueError('Invalid message category')
+    cause=raw.get('caused_by')
+    return (raw['id'],category,raw['commit_id'] if category=='fact' else None,
+            None if cause is None else cause['id'],raw.get('happened_at'),raw['kind'])
+
+
+def _inspect_ledger_message(encoded):
+    """Memoize only bounded immutable metadata; keep a fixed process-wide ceiling."""
+    if type(encoded) is not str or len(encoded)>_MESSAGE_CACHE_MAX_CHARS:
+        return _decode_ledger_message(encoded)
+    cached=_message_cache.get(encoded)
+    if cached is not None: return cached
+    result=_decode_ledger_message(encoded)
+    # Retain the first entries rather than continually evicting them when a
+    # long match scans a ledger larger than the cache on every validation.
+    with _message_cache_lock:
+        if len(_message_cache)<_MESSAGE_CACHE_MAX_ENTRIES:
+            _message_cache.setdefault(encoded,result)
+    return result
 
 
 def validate_limits(limits):
@@ -671,19 +706,17 @@ def validate_l2_state(state, definitions, *, boundary=False):
     facts = 0; commit_ids = set()
     for msg_id, encoded in execution['seen_messages'].items():
         if not isinstance(encoded,str): raise ValueError('Invalid message fingerprint')
-        raw = json.loads(encoded)
-        if not isinstance(raw,dict) or _json(raw) != encoded or raw.get('id') != msg_id or not ID_PATTERN.fullmatch(msg_id) or int(msg_id[1:],16) >= next_id:
+        message_id,category,commit_id,cause_id,happened_at,kind=_inspect_ledger_message(encoded)
+        if message_id != msg_id or not ID_PATTERN.fullmatch(msg_id) or int(msg_id[1:],16) >= next_id:
             raise ValueError('Invalid message ledger')
-        if raw['category'] == 'task': ScheduledTask.from_dict(raw)
-        elif raw['category'] == 'intent': Intent.from_dict(raw)
-        elif raw['category'] == 'fact':
-            fact_from_dict(raw); facts += 1
-            if not ID_PATTERN.fullmatch(raw['commit_id']) or int(raw['commit_id'][1:],16) >= next_id:
+        if category=='fact':
+            facts += 1
+            if not ID_PATTERN.fullmatch(commit_id) or int(commit_id[1:],16) >= next_id:
                 raise ValueError('Invalid commit ID')
-            commit_ids.add(raw['commit_id'])
-            add_pending_feedback_fact(state,feedback_since,now,feedback_counts,raw)
-        else: raise ValueError('Invalid message category')
-        if raw.get('caused_by') is not None and raw['caused_by']['id'] not in execution['seen_messages']:
+            commit_ids.add(commit_id)
+            if kind in ('melee_hit','arrow_hit','tnt_hit','trap_triggered') and feedback_since<happened_at<=now:
+                add_pending_feedback_fact(state,feedback_since,now,feedback_counts,json.loads(encoded))
+        if cause_id is not None and cause_id not in execution['seen_messages']:
             raise ValueError('Unknown message cause')
     if any(count>limits['pending_feedback_per_player'] for count in feedback_counts.values()):
         raise ValueError('L2 feedback budget exceeded')
