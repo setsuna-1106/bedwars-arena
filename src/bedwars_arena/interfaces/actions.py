@@ -2,6 +2,7 @@
 import json
 import math
 from itertools import chain
+from threading import Lock
 
 from bedwars_arena.core.scheduler import _json
 from bedwars_arena.core.time import MAX_SAFE_INTEGER, identifier, integer
@@ -13,6 +14,10 @@ GROUPS = {'turn':'turn','select_item':'select_item','move':'movement','attack':'
           'buy':'buy','drop_resource':'drop_resource'}
 ORDER = {'turn':0,'select_item':1,'movement':2,'interaction':3,'buy':4,'drop_resource':5}
 PHASE = {'turn':20,'select_item':20,'movement':20,'interaction':20,'buy':40,'drop_resource':45}
+_FINGERPRINT_CACHE_MAX_ENTRIES=4096
+_FINGERPRINT_CACHE_MAX_CHARS=1024
+_fingerprint_cache={}
+_fingerprint_cache_lock=Lock()
 
 
 def _is_number(v):
@@ -83,6 +88,35 @@ def fingerprint(packet,request):
            'decision_round_id':packet['decision_round_id'],'observed_tick':packet['observed_tick'],
            'life_index':packet['life_index'],'request':request}
     return json.dumps(value,ensure_ascii=False,sort_keys=True,separators=(',',':'),allow_nan=True)
+
+
+def _decode_request_fingerprint(encoded):
+    """Validate the immutable encoding and extract its context-free bindings."""
+    try:
+        raw=json.loads(encoded)
+        if json.dumps(raw,ensure_ascii=False,sort_keys=True,separators=(',',':'),allow_nan=True)!=encoded:
+            raise ValueError('Noncanonical fingerprint')
+        bindings=(raw['player_id'],raw['match_id'],raw['decision_round_id'],raw['request']['request_id'])
+        if any(type(value) is not str for value in bindings):
+            raise ValueError('Invalid fingerprint bindings')
+        observed=integer(raw['observed_tick'],'observed_tick')
+        life=integer(raw['life_index'],'life_index',1)
+        return (*bindings,observed,life)
+    except (ValueError,TypeError,KeyError) as error:
+        raise ValueError('Invalid request fingerprint') from error
+
+
+def _inspect_request_fingerprint(encoded):
+    """Cache bounded immutable metadata, never the mutable request object."""
+    if type(encoded) is not str or len(encoded)>_FINGERPRINT_CACHE_MAX_CHARS:
+        return _decode_request_fingerprint(encoded)
+    cached=_fingerprint_cache.get(encoded)
+    if cached is not None: return cached
+    result=_decode_request_fingerprint(encoded)
+    with _fingerprint_cache_lock:
+        if len(_fingerprint_cache)<_FINGERPRINT_CACHE_MAX_ENTRIES:
+            _fingerprint_cache.setdefault(encoded,result)
+    return result
 
 
 def result(request_id,round_id,status,reason,*,tick=None,action_id=None):
@@ -204,15 +238,10 @@ def validate_execution_requests(execution, state, profile, *, action_spec=None, 
                 raise ValueError('Unprocessed request has a tick')
             if value['status'] in ('applied','failed') and value['processed_tick'] is None:
                 raise ValueError('Processed request is missing its tick')
-            try:
-                raw=json.loads(entry['fingerprint'])
-                canonical=json.dumps(raw,ensure_ascii=False,sort_keys=True,separators=(',',':'),allow_nan=True)
-                if (canonical != entry['fingerprint'] or raw['player_id'] != pid or raw['match_id'] != state['match_id']
-                        or raw['request']['request_id'] != rid or raw['decision_round_id'] != value['decision_round_id']):
-                    raise ValueError('Invalid request fingerprint')
-                integer(raw['observed_tick'],'observed_tick');integer(raw['life_index'],'life_index',1)
-            except (ValueError,TypeError,KeyError) as error:
-                raise ValueError('Invalid request fingerprint') from error
+            player_id,match_id,round_id,request_id,_,_=_inspect_request_fingerprint(entry['fingerprint'])
+            if (player_id != pid or match_id != state['match_id'] or request_id != rid or
+                    round_id != value['decision_round_id']):
+                raise ValueError('Invalid request fingerprint')
     if len(execution['seen_messages']) + total > budget['seen_messages_and_requests']:
         raise ValueError('Message/request ledger budget exceeded')
     pending_keys=set()
