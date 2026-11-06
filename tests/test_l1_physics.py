@@ -49,6 +49,39 @@ class GeometryAndMotionTests(unittest.TestCase):
         self.assertEqual(terrain.walls,frozenset({(1,0)}))
         self.assertEqual(terrain.beds,(('red',2,0),))
 
+    def test_supported_matches_strict_cell_overlap_at_boundaries(self):
+        rng=random.Random(1267)
+        ground={(rng.randrange(-15,16),rng.randrange(-15,16)) for _ in range(300)}
+        terrain=self.terrain(ground=ground)
+        boxes=[AABB(-1,0,0,1),AABB(0,1,-1,0),AABB(-100,100,-100,100),
+               AABB(math.nextafter(1,-math.inf),1,0,1),
+               AABB(1,math.nextafter(1,math.inf),-1,0)]
+        for _ in range(2500):
+            x,z=rng.uniform(-20,20),rng.uniform(-20,20)
+            boxes.append(AABB(x,x+rng.uniform(0.001,8),z,z+rng.uniform(0.001,8)))
+        for box in boxes:
+            expected=any(box.min_x<x+1 and x<box.max_x and box.min_z<z+1 and z<box.max_z
+                         for x,z in ground)
+            self.assertEqual(terrain.supported(box),expected,box)
+        unsafe=self.terrain(ground={(2**53,0)})
+        with self.assertRaises(ValueError): unsafe.supported(AABB(-1,1,-1,1))
+        class NeverOverlap(AABB):
+            def overlaps(self,other): return False
+        x,z=next(iter(ground))
+        self.assertFalse(terrain.supported(NeverOverlap(x,x+1,z,z+1)))
+
+    def test_terrain_queries_stay_isolated_between_versions(self):
+        old=self.terrain(ground={(0,0),(1,0)},walls={(1,0)})
+        before_hash=hash(old);start=Vec2(0.5,0.5);end=Vec2(2.5,0.5)
+        self.assertFalse(old.line_of_sight(start,end))
+        self.assertEqual(hash(old),before_hash)
+        new=self.terrain(ground={(0,0)},walls=())
+        self.assertTrue(new.line_of_sight(start,end))
+        self.assertFalse(old.line_of_sight(start,end))
+        box=AABB(1,2,0,1)
+        self.assertTrue(old.supported(box));self.assertFalse(new.supported(box))
+        self.assertEqual(hash(old),before_hash)
+
     def test_straight_and_diagonal_same_speed(self):
         straight=self.move(0.5,0.5,1,0)
         diagonal=self.move(0.5,0.5,1,1)

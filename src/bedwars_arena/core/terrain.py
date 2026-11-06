@@ -1,5 +1,6 @@
-"""Sparse L1 ground, wall and bed geometry; no derived mutable cache."""
-from dataclasses import dataclass
+"""Sparse 2-D ground, wall and bed geometry for immutable world views."""
+from dataclasses import dataclass, field
+import math
 from .geometry import AABB, Vec2, segment_enters_interior
 
 
@@ -10,6 +11,8 @@ class Terrain:
     # (team_id, x, z); bed status remains in TeamState, not in terrain.
     beds: tuple[tuple[str,int,int], ...]
     bounds: tuple[int,int,int,int]
+    _indexable_ground: bool = field(init=False,repr=False,compare=False)
+    _obstacles: tuple | None = field(default=None,init=False,repr=False,compare=False)
 
     def __post_init__(self):
         ground=frozenset(self.ground)
@@ -28,6 +31,10 @@ class Terrain:
         object.__setattr__(self,'walls',walls)
         object.__setattr__(self,'beds',beds)
         object.__setattr__(self,'bounds',bounds)
+        # Unit-cell endpoints are exactly representable as floats within this
+        # range. Keep the original scan for unusual out-of-range test geometry.
+        safe=2**52-1
+        object.__setattr__(self,'_indexable_ground',all(-safe<=x<=safe and -safe<=z<=safe for x,z in ground))
 
     @classmethod
     def from_world(cls, state: dict, map_data: dict):
@@ -55,13 +62,21 @@ class Terrain:
 
     def supported(self, box: AABB) -> bool:
         # The box needs a positive area of overlap, not full coverage.
+        if type(box) is AABB and self._indexable_ground:
+            left,right=math.floor(box.min_x),math.ceil(box.max_x)
+            bottom,top=math.floor(box.min_z),math.ceil(box.max_z)
+            # Very large boxes are cheaper to compare with the existing cells.
+            if (right-left)*(top-bottom)<=len(self.ground):
+                return any((x,z) in self.ground for x in range(left,right) for z in range(bottom,top))
         return any(box.overlaps(AABB(x,x+1,z,z+1)) for x,z in self.ground)
 
     def obstacles(self):
         """Stable order by grid coordinate, then kind/ID."""
-        values=[((x,z,'wall',''),AABB(x,x+1,z,z+1)) for x,z in self.walls]
-        values.extend(((x,z,'bed',team),AABB(x,x+1,z,z+1)) for team,x,z in self.beds)
-        return tuple(sorted(values,key=lambda item:item[0]))
+        if self._obstacles is None:
+            values=[((x,z,'wall',''),AABB(x,x+1,z,z+1)) for x,z in self.walls]
+            values.extend(((x,z,'bed',team),AABB(x,x+1,z,z+1)) for team,x,z in self.beds)
+            object.__setattr__(self,'_obstacles',tuple(sorted(values,key=lambda item:item[0])))
+        return self._obstacles
 
     def free(self, box: AABB) -> bool:
         return all(not box.overlaps(obstacle) for _,obstacle in self.obstacles())

@@ -250,7 +250,7 @@ def main():
              'geometry_work':None if geometry_meter is None else geometry_meter.report(),
              'limitations':['Sampling is periodic; transient structure maxima may be missed.',
                             'Work counts cover completed ticks only; the meter adds some overhead.',
-                            'Geometry obstacle candidates are materialized counts; observer and support counts are upper bounds.',
+                            'Geometry obstacle candidates count returned entries per query; observer and support counts are upper bounds.',
                             'Monitoring overhead and concurrent system load affect elapsed time.']}
     (root/'summary.json').write_text(json.dumps(summary,ensure_ascii=False,indent=2,allow_nan=False)+'\n',encoding='utf-8')
     print(json.dumps(summary,ensure_ascii=False,indent=2)); return 1 if failure else 0
