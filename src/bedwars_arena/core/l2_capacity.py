@@ -6,6 +6,9 @@ import json
 HISTORY_FIELDS=('seen_messages','request_records','round_history','action_outcomes',
                 'packet_errors','cancelled_tasks','diagnostics')
 _NESTED_HISTORY=('request_records','action_outcomes','packet_errors')
+ACTIVE_FIELDS=('pending_tasks','pending_intents','pending_requests','round',
+               'ground_items','arrows','tnt','entities')
+_ENTITY_KINDS={'ground_items':'ground_item','arrows':'arrow','tnt':'tnt'}
 
 
 def pending_feedback_base(state,now):
@@ -81,6 +84,41 @@ def enforce_history_limits(execution,limits):
             raise ValueError(f'L2 {name} history utf8_bytes budget exceeded')
 
 
+def _active_value(state,name):
+    if name in ('pending_tasks','pending_intents','pending_requests','round'):
+        return state['execution'][name]
+    entities=state['entities']
+    if name=='entities': return entities
+    return {key:value for key,value in entities.items() if value['kind']==_ENTITY_KINDS[name]}
+
+
+def _active_count(name,value):
+    return int(value is not None) if name=='round' else len(value)
+
+
+def execution_active_usage(state):
+    """Measure live queues, current round and entities by canonical JSON size."""
+    values={name:_active_value(state,name) for name in ACTIVE_FIELDS}
+    usage={name:{'count':_active_count(name,value),'utf8_bytes':_bytes(value)}
+           for name,value in values.items()}
+    usage['ground_units']=sum(item['quantity'] for item in values['ground_items'].values())
+    return usage
+
+
+def enforce_active_limits(state,limits,ground_units):
+    """Reject a candidate exceeding any independent live-state capacity."""
+    ground_count=0
+    for name in ACTIVE_FIELDS:
+        value=_active_value(state,name)
+        if _active_count(name,value)>limits[name]['count']:
+            raise ValueError(f'L2 {name} active count budget exceeded')
+        if _bytes(value)>limits[name]['utf8_bytes']:
+            raise ValueError(f'L2 {name} active utf8_bytes budget exceeded')
+        if name=='ground_items': ground_count=sum(item['quantity'] for item in value.values())
+    if ground_count>ground_units:
+        raise ValueError('L2 ground_units active count budget exceeded')
+
+
 def _pending_feedback_payloads(state,counts):
     """Reconstruct the next publishable feedback for byte accounting only."""
     from bedwars_arena.interfaces.l2_feedback import public_reason
@@ -101,6 +139,17 @@ def _pending_feedback_payloads(state,counts):
     if any(sum(map(len,payload.values()))!=counts[pid] for pid,payload in payloads.items()):
         raise ValueError('Pending feedback accounting does not match the observation window')
     return payloads
+
+
+def pending_feedback_utf8_sizes(state,*,now=None,counts=None):
+    """Measure the public feedback due at the current transactional cursor."""
+    if now is None: now=state['execution']['cursor']['tick']
+    if counts is None: counts=pending_feedback_counts(state,now=now)
+    # A transaction may already be processing t+1 while state.tick remains t.
+    # Project only its tick for the observation window; never mutate the state.
+    projected=state if state['tick']==now else {**state,'tick':now}
+    payloads=_pending_feedback_payloads(projected,counts)
+    return {pid:_bytes(payload) for pid,payload in payloads.items()}
 
 
 def _packet_bytes(encoded):

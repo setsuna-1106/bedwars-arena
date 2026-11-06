@@ -3,6 +3,7 @@ from copy import deepcopy
 import re
 
 from bedwars_arena.core.time import integer
+from bedwars_arena.core.l2_capacity import _bytes
 
 _ID = re.compile(r'i[0-9a-f]{16}')
 
@@ -24,6 +25,9 @@ class PublicReferenceState:
             integer(entry['next'],'reference counter',1)
             if len(entry['instances']) > limit or entry['next'] != len(entry['instances']) + 1:
                 raise ValueError('Public reference limit or counter invalid')
+            limits=state['execution_limits']
+            if limits['schema_version']==3 and _bytes(entry)>limits['public_reference_bytes_per_team']:
+                raise ValueError('Public reference utf8_bytes capacity exceeded')
             expected = {f'{team}-r{index:016x}' for index in range(1,entry['next'])}
             if set(entry['instances'].values()) != expected:
                 raise ValueError('Invalid public reference sequence')
