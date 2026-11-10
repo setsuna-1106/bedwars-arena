@@ -72,7 +72,7 @@ def validate_limits(limits):
     if not isinstance(limits, dict) or not LIMIT_KEYS.issubset(limits):
         raise ValueError('Explicit L2 execution limits are required')
     version=limits.get('schema_version')
-    if type(version) is not int or version not in (1,2,3,4,5,6,7) or limits.get('purpose') != 'temporary_test':
+    if type(version) is not int or version not in (1,2,3,4,5,6,7,8) or limits.get('purpose') != 'temporary_test':
         raise ValueError('Only explicitly marked temporary_test limits are supported')
     expected=LIMIT_KEYS if version==1 else LIMIT_KEYS | {'history_limits'}
     if version>=3:
@@ -86,6 +86,8 @@ def validate_limits(limits):
         expected=expected | {'observation_geometry_work_per_round'}
     if version>=7:
         expected=expected | {'match_snapshot_utf8_bytes'}
+    if version>=8:
+        expected=expected | {'input_shape_limits'}
     if set(limits) != expected:
         raise ValueError('Explicit L2 execution limits are required')
     for key in LIMIT_KEYS - {'schema_version', 'purpose'}:
@@ -119,6 +121,12 @@ def validate_limits(limits):
         integer(limits['observation_geometry_work_per_round'],'observation geometry work per round')
     if version>=7:
         integer(limits['match_snapshot_utf8_bytes'],'match snapshot utf8 bytes')
+    if version>=8:
+        shape=limits['input_shape_limits']
+        names={'requests_per_packet','payload_depth','container_items','string_utf8_bytes','request_utf8_bytes'}
+        if not isinstance(shape,dict) or set(shape)!=names:
+            raise ValueError('Explicit L2 input shape limits are required')
+        for name,value in shape.items():integer(value,f'input shape {name}')
     return deepcopy(limits)
 
 
@@ -970,6 +978,7 @@ class L2Boundary:
         for packet in packets:
             candidate,reply = receive(candidate,self.definitions,packet,action_spec=l2_actions,
                                       max_bytes=self._state['execution_limits']['input_bytes_per_player_per_round'],
+                                      shape_limits=self._state['execution_limits'].get('input_shape_limits'),
                                       _share_unmodified=True)
             replies.append(public_receipt(reply))
         if candidate is not self._state:

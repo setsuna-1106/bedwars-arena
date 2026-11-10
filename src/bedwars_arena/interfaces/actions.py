@@ -159,8 +159,10 @@ def _definitely_oversized_json(value,max_bytes):
     return False
 
 
-def validate_envelope(packet, *, match_id, players, max_bytes):
+def validate_envelope(packet, *, match_id, players, max_bytes, max_requests=None):
     if not isinstance(packet,dict) or set(packet) != FIELDS:
+        return 'MALFORMED'
+    if max_requests is not None and isinstance(packet.get('requests'),list) and len(packet['requests'])>max_requests:
         return 'MALFORMED'
     if _definitely_oversized_json(packet,max_bytes):
         return 'MALFORMED'
@@ -242,6 +244,10 @@ def validate_execution_requests(execution, state, profile, *, action_spec=None, 
             if (player_id != pid or match_id != state['match_id'] or request_id != rid or
                     round_id != value['decision_round_id']):
                 raise ValueError('Invalid request fingerprint')
+            shape=budget.get('input_shape_limits')
+            if shape is not None and value['status']!='rejected' and (
+                    action_spec is None or action_spec.accepted_shape_error(entry['fingerprint'],shape)):
+                raise ValueError('Accepted request exceeds L2 input shape limits')
     if len(execution['seen_messages']) + total > budget['seen_messages_and_requests']:
         raise ValueError('Message/request ledger budget exceeded')
     pending_keys=set()

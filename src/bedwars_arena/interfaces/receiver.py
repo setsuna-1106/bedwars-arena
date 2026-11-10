@@ -20,14 +20,17 @@ def _copy_execution_for_player(execution,pid):
     return candidate
 
 
-def receive(state,definitions,packet,*,action_spec=None,max_bytes=None,_share_unmodified=False):
+def receive(state,definitions,packet,*,action_spec=None,max_bytes=None,shape_limits=None,_share_unmodified=False):
     profile=definitions.profile.data
+    if shape_limits is not None and not callable(getattr(action_spec,'shape_error',None)):
+        raise ValueError('Input shape limits require an action shape validator')
     check_request=request_error if action_spec is None else action_spec.request_error
     request_group=group if action_spec is None else action_spec.group
     phases=PHASE if action_spec is None else action_spec.PHASE
     order=ORDER if action_spec is None else action_spec.ORDER
     issue=validate_envelope(packet,match_id=state['match_id'],players=state['players'],
-                            max_bytes=profile['budget']['input_bytes_per_player_per_round'] if max_bytes is None else max_bytes)
+                            max_bytes=profile['budget']['input_bytes_per_player_per_round'] if max_bytes is None else max_bytes,
+                            max_requests=None if shape_limits is None else shape_limits['requests_per_packet'])
     if issue:
         return state, {'request_results':[], 'packet_errors':[packet_error(issue)]}
     pid=packet['player_id']
@@ -89,7 +92,7 @@ def receive(state,definitions,packet,*,action_spec=None,max_bytes=None,_share_un
             reply.append(deepcopy(entry))
             continue
         sig,request=items[0]
-        reason=check_request(request)
+        reason=(None if shape_limits is None else action_spec.shape_error(request,shape_limits)) or check_request(request)
         if reason:
             entry=result(rid,round_id,'rejected',reason)
             ledger[rid]={'fingerprint':sig,'result':entry}

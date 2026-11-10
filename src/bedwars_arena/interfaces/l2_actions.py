@@ -1,5 +1,7 @@
 """L2 request syntax and groups; legality and gameplay effects remain in core."""
 import math
+import json
+from threading import Lock
 
 from bedwars_arena.core.time import MAX_SAFE_INTEGER, identifier, integer
 from bedwars_arena.core.scheduler import _json
@@ -19,6 +21,64 @@ ITEMS = CHEST_ITEMS | {'wooden_sword','iron_sword','diamond_sword','shears','axe
 PRODUCTS = (ITEMS - RESOURCES - {'wooden_sword','shears'}) | {'armor_1','armor_2'}
 UPGRADES = {'sharpened_swords','reinforced_armor','maniac_miner','forge'}
 TRAPS = {'mining_fatigue','reveal'}
+_SHAPE_CACHE_MAX_ENTRIES=4096
+_SHAPE_CACHE_MAX_CHARS=1024
+_accepted_shape_cache={}
+_accepted_shape_lock=Lock()
+
+
+def _shape_metrics(request):
+    """Measure one JSON request and its payload's nested container shape."""
+    payload=request['payload']
+    if not isinstance(payload,dict):raise ValueError('Payload must be an object')
+    size=len(json.dumps(request,ensure_ascii=False,sort_keys=True,separators=(',',':'),allow_nan=False).encode('utf-8'))
+    max_depth=max_items=max_string=0;stack=[(payload,1)]
+    while stack:
+        value,depth=stack.pop()
+        if isinstance(value,dict):
+            max_depth=max(max_depth,depth);max_items=max(max_items,len(value))
+            for key,child in value.items():
+                if not isinstance(key,str):raise ValueError('Payload keys must be strings')
+                max_string=max(max_string,len(key.encode('utf-8')))
+                stack.append((child,depth+1))
+        elif isinstance(value,(list,tuple)):
+            max_depth=max(max_depth,depth);max_items=max(max_items,len(value))
+            stack.extend((child,depth+1) for child in value)
+        elif isinstance(value,str):
+            max_string=max(max_string,len(value.encode('utf-8')))
+        elif value is not None and type(value) not in (bool,int,float):
+            raise ValueError('Payload contains an unsupported value')
+    return (max_depth,max_items,max_string,size)
+
+
+def _shape_exceeds(metrics,limits):
+    depth,items,string_bytes,request_bytes=metrics
+    return (depth>limits['payload_depth'] or items>limits['container_items'] or
+            string_bytes>limits['string_utf8_bytes'] or request_bytes>limits['request_utf8_bytes'])
+
+
+def shape_error(request,limits):
+    try:
+        return 'MALFORMED' if _shape_exceeds(_shape_metrics(request),limits) else None
+    except (KeyError,TypeError,ValueError,UnicodeError,OverflowError,RecursionError):
+        return 'MALFORMED'
+
+
+def accepted_shape_error(fingerprint,limits):
+    """Recheck current limits against cached immutable request metadata."""
+    result=_accepted_shape_cache.get(fingerprint) if len(fingerprint)<=_SHAPE_CACHE_MAX_CHARS else None
+    if result is None:
+        try:
+            request=json.loads(fingerprint)['request']
+            result=(request_error(request) is None,_shape_metrics(request))
+        except (KeyError,TypeError,ValueError,UnicodeError,OverflowError,RecursionError):
+            result=(False,None)
+        if len(fingerprint)<=_SHAPE_CACHE_MAX_CHARS:
+            with _accepted_shape_lock:
+                if len(_accepted_shape_cache)<_SHAPE_CACHE_MAX_ENTRIES:
+                    _accepted_shape_cache.setdefault(fingerprint,result)
+    valid,metrics=result
+    return 'MALFORMED' if not valid or _shape_exceeds(metrics,limits) else None
 
 
 def group(request):
