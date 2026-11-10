@@ -1,5 +1,6 @@
 """Internal deterministic counts for L2 capacity monitoring and validation."""
 from collections import Counter
+from itertools import chain
 import json
 
 
@@ -60,20 +61,72 @@ def _bytes(value):
                           allow_nan=False).encode('utf-8'))
 
 
-def transaction_payload(plan):
-    """Return the JSON-counted contents of one internal change plan."""
+def _json_exceeds_limit(value,limit):
+    """Check canonical UTF-8 bytes without constructing one complete JSON string.
+
+    A lower bound rejects oversized built-in containers and strings before JSON
+    encoding. Circular containers are invalid rather than traversed forever.
+    """
+    remaining=limit;fast_remaining=2*1024*1024;active=set();stack=[(iter((value,)),None)]
+    while stack:
+        iterator,container_id=stack[-1]
+        try:item=next(iterator)
+        except StopIteration:
+            stack.pop()
+            if container_id is not None:active.remove(container_id)
+            continue
+        kind=type(item)
+        if kind is str:
+            remaining-=len(item)+2
+            fast_remaining-=6*len(item)+2
+        elif kind in (dict,list,tuple):
+            remaining-=2;identifier=id(item)
+            # Punctuation, plus two extra bytes for each potential non-string
+            # object key, form a conservative bound for built-in JSON types.
+            fast_remaining-=2+(3 if kind is dict else 1)*len(item)
+            if identifier in active:raise ValueError('Circular reference detected')
+            active.add(identifier)
+            children=chain.from_iterable(item.items()) if kind is dict else iter(item)
+            stack.append((iter(children),identifier))
+        else:
+            remaining-=1
+            if item is None or kind is bool:fast_remaining-=5
+            elif kind is int:fast_remaining-=(item.bit_length()*30103)//100000+2
+            elif kind is float:fast_remaining-=32
+            else:fast_remaining=-1
+        if remaining<0:return True
+    # Small, provably bounded JSON values use the faster native encoder.
+    if fast_remaining>=0:return _bytes(value)>limit
+    encoder=json.JSONEncoder(ensure_ascii=False,sort_keys=True,separators=(',',':'),allow_nan=False)
+    size=0
+    for chunk in encoder.iterencode(value):
+        size+=len(chunk.encode('utf-8'))
+        if size>limit:return True
+    return False
+
+
+def _validate_transaction_messages(plan):
     from .messages import FactEvent, Intent, ScheduledTask
     if (not isinstance(plan.add_tasks,list) or not all(isinstance(value,ScheduledTask) for value in plan.add_tasks) or
             not isinstance(plan.add_intents,list) or not all(isinstance(value,Intent) for value in plan.add_intents) or
             not isinstance(plan.facts,list) or not all(isinstance(value,FactEvent) for value in plan.facts)):
         raise ValueError('Invalid transaction messages')
+
+
+def transaction_payload(plan):
+    """Return the JSON-counted contents of one internal change plan."""
+    _validate_transaction_messages(plan)
+    return _transaction_payload(plan,[fact.to_dict() for fact in plan.facts])
+
+
+def _transaction_payload(plan,facts):
     fields=('base_next_id','next_id','base_revision','players','teams','terrain','generators',
             'containers','entities','consume_tasks','cancel_tasks','consume_intents',
             'pending_deaths','diagnostics','execution_updates','result')
     value={name:getattr(plan,name) for name in fields}
     value['add_tasks']=[task.to_dict() for task in plan.add_tasks]
     value['add_intents']=[intent.to_dict() for intent in plan.add_intents]
-    value['facts']=[fact.to_dict() for fact in plan.facts]
+    value['facts']=facts
     return value
 
 
@@ -91,10 +144,19 @@ def enforce_transaction_limits(plan,limits):
     if not isinstance(plan.facts,list): raise ValueError('Invalid transaction messages')
     if len(plan.facts)>limits['facts']:
         raise ValueError('L2 transaction facts budget exceeded')
-    value=transaction_payload(plan)
-    if _bytes(value['facts'])>limits['facts_utf8_bytes']:
+    _validate_transaction_messages(plan)
+    # Canonical message payloads are embedded in the encoded plan as objects.
+    # A payload longer than the whole limit proves failure without parsing it.
+    if any(len(fact.payload_json)>limits['facts_utf8_bytes'] for fact in plan.facts):
         raise ValueError('L2 transaction facts_utf8_bytes budget exceeded')
-    if _bytes(value)>limits['plan_utf8_bytes']:
+    facts=[fact.to_dict() for fact in plan.facts]
+    if _json_exceeds_limit(facts,limits['facts_utf8_bytes']):
+        raise ValueError('L2 transaction facts_utf8_bytes budget exceeded')
+    if any(len(message.payload_json)>limits['plan_utf8_bytes']
+           for message in chain(plan.add_tasks,plan.add_intents,plan.facts)):
+        raise ValueError('L2 transaction plan_utf8_bytes budget exceeded')
+    value=_transaction_payload(plan,facts)
+    if _json_exceeds_limit(value,limits['plan_utf8_bytes']):
         raise ValueError('L2 transaction plan_utf8_bytes budget exceeded')
 
 
