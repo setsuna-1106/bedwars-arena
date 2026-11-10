@@ -21,8 +21,8 @@ ITEMS = CHEST_ITEMS | {'wooden_sword','iron_sword','diamond_sword','shears','axe
 PRODUCTS = (ITEMS - RESOURCES - {'wooden_sword','shears'}) | {'armor_1','armor_2'}
 UPGRADES = {'sharpened_swords','reinforced_armor','maniac_miner','forge'}
 TRAPS = {'mining_fatigue','reveal'}
-_SHAPE_CACHE_MAX_ENTRIES=4096
-_SHAPE_CACHE_MAX_CHARS=1024
+_SHAPE_CACHE_MAX_ENTRIES=65536
+_SHAPE_CACHE_MAX_CHARS=512
 _accepted_shape_cache={}
 _accepted_shape_lock=Lock()
 

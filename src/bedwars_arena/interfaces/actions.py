@@ -14,8 +14,8 @@ GROUPS = {'turn':'turn','select_item':'select_item','move':'movement','attack':'
           'buy':'buy','drop_resource':'drop_resource'}
 ORDER = {'turn':0,'select_item':1,'movement':2,'interaction':3,'buy':4,'drop_resource':5}
 PHASE = {'turn':20,'select_item':20,'movement':20,'interaction':20,'buy':40,'drop_resource':45}
-_FINGERPRINT_CACHE_MAX_ENTRIES=4096
-_FINGERPRINT_CACHE_MAX_CHARS=1024
+_FINGERPRINT_CACHE_MAX_ENTRIES=65536
+_FINGERPRINT_CACHE_MAX_CHARS=512
 _fingerprint_cache={}
 _fingerprint_cache_lock=Lock()
 

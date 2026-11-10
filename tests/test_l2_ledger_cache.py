@@ -52,8 +52,9 @@ class L2LedgerCacheTests(unittest.TestCase):
 
     def test_large_valid_message_is_checked_without_entering_cache(self):
         fact=FactEvent.create(fact_id='i0000000000000001',commit_id='i0000000000000002',
-                             kind='large',happened_at=0,phase=0,payload={'text':'猫'*1100})
+                             kind='large',happened_at=0,phase=0,payload={'text':'猫'*600})
         encoded=_json(fact.to_dict())
+        self.assertTrue(512<len(encoded)<1024)
         with patch.dict(l2_state._message_cache,{},clear=True):
             self.assertEqual(l2_state._inspect_ledger_message(encoded)[:3],
                              (fact.fact_id,'fact',fact.commit_id))

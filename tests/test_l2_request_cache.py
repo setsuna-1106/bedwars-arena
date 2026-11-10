@@ -67,7 +67,8 @@ class L2RequestCacheTests(unittest.TestCase):
 
     def test_large_and_noncanonical_fingerprints_are_handled(self):
         state=self.state();encoded=state['execution']['request_records']['red_1']['turn']['fingerprint']
-        raw=json.loads(encoded);raw['extra']='猫'*1100;large=self.encode(raw)
+        raw=json.loads(encoded);raw['extra']='猫'*600;large=self.encode(raw)
+        self.assertTrue(512<len(large)<1024)
         with patch.dict(actions._fingerprint_cache,{},clear=True):
             self.assertEqual(actions._inspect_request_fingerprint(large)[:4],
                              ('red_1','request-cache','r0','turn'))

@@ -1,6 +1,8 @@
 """L2 input shape limits preserve deduplication and independent receipts."""
 from copy import deepcopy
+from concurrent.futures import ThreadPoolExecutor
 import unittest
+from unittest.mock import patch
 
 from bedwars_arena.core.l2_definitions import load_l2_definitions
 from bedwars_arena.core.l2_match_engine import L2MatchEngine
@@ -63,6 +65,21 @@ class L2InputShapeLimitTests(unittest.TestCase):
                 self.assertEqual(l2_actions.accepted_shape_error(encoded,limited),'MALFORMED')
         nested={'request_id':'n','kind':'turn','payload':{'a':{'b':[1,2]}}}
         self.assertEqual(l2_actions._shape_metrics(nested)[:2],(3,2))
+
+    def test_shape_cache_is_bounded_and_long_fingerprints_bypass_it(self):
+        limits=input_shape_limits()['input_shape_limits']
+        requests=[self.turn(f'request-{index}') for index in range(12)]
+        encoded=[fingerprint(self.packet('red_1',[request]),request) for request in requests]
+        long_request={'request_id':'r'*128,'kind':'break_block','payload':{'reference':'b'*128}}
+        packet=self.packet('red_1',[long_request]);packet['match_id']='m'*128;packet['decision_round_id']='d'*128
+        large=fingerprint(packet,long_request);self.assertGreater(len(large),l2_actions._SHAPE_CACHE_MAX_CHARS)
+        with patch.dict(l2_actions._accepted_shape_cache,{},clear=True),patch.object(l2_actions,'_SHAPE_CACHE_MAX_ENTRIES',2):
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                self.assertEqual(list(pool.map(lambda value:l2_actions.accepted_shape_error(value,limits),encoded)),
+                                 [None]*len(encoded))
+            self.assertLessEqual(len(l2_actions._accepted_shape_cache),2)
+            self.assertIsNone(l2_actions.accepted_shape_error(large,limits))
+            self.assertNotIn(large,l2_actions._accepted_shape_cache)
 
     def test_packet_count_rejection_does_not_change_other_player(self):
         limits=input_shape_limits();limits['input_shape_limits']['requests_per_packet']=1

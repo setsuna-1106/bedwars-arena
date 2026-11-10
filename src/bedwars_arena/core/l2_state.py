@@ -31,8 +31,8 @@ LIMIT_KEYS = {'schema_version', 'purpose', 'active_scheduled_tasks', 'pending_in
               'work_items_per_tick', 'input_bytes_per_player_per_round',
               'public_references_per_team', 'pending_feedback_per_player'}
 ID_PATTERN = re.compile(r'i[0-9a-f]{16}')
-_MESSAGE_CACHE_MAX_ENTRIES=8192
-_MESSAGE_CACHE_MAX_CHARS=1024
+_MESSAGE_CACHE_MAX_ENTRIES=65536
+_MESSAGE_CACHE_MAX_CHARS=512
 _message_cache={}
 _message_cache_lock=Lock()
 
