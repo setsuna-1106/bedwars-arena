@@ -132,6 +132,37 @@ class WorldGeometryMeter:
                 'peak_total':self.peak_total,'peak_counts':dict(self.peak_counts)}
 
 
+class ObservationGeometryMeter:
+    """Read schema-6 geometry counts for each successfully opened round."""
+    _missing=object()
+
+    def __init__(self):
+        self.completed_rounds=0;self.last=None;self.peak_total=0;self.peak_counts={}
+        self._match=None;self._previous=None
+
+    def attach(self,match):
+        if self._match is not None:raise ValueError('Observation geometry meter is already active')
+        if 'observation_geometry_work_per_round' not in match._published_state()['execution_limits']:
+            raise ValueError('Schema 6 observation geometry limit is required')
+        original=match.open_round;self._match=match;self._previous=match.__dict__.get('open_round',self._missing)
+        def open_round(round_id):
+            result=original(round_id);report=deepcopy(match._last_observation_geometry)
+            self.completed_rounds+=1;self.last=report;self.peak_total=max(self.peak_total,report['total'])
+            for name,value in report['counts'].items():self.peak_counts[name]=max(self.peak_counts.get(name,0),value)
+            return result
+        match.open_round=open_round
+
+    def close(self):
+        if self._match is not None:
+            if self._previous is self._missing:delattr(self._match,'open_round')
+            else:self._match.open_round=self._previous
+            self._match=None;self._previous=None
+
+    def report(self):
+        return {'completed_rounds':self.completed_rounds,'last':deepcopy(self.last),
+                'peak_total':self.peak_total,'peak_counts':dict(self.peak_counts)}
+
+
 class GeometryMeter:
     """Count deterministic geometry work in this single-process probe only."""
     _active=False
@@ -238,7 +269,7 @@ def make_runner(definitions,scenario,*,instrumented,episode_limit=20000,limits=L
 
 
 def sample(runner,timings,elapsed,work_meter,measure_capacity=False,geometry_meter=None,transaction_meter=None,
-           world_geometry_meter=None):
+           world_geometry_meter=None,observation_geometry_meter=None):
     snapshot=runner.match.snapshot(); state=snapshot['world']['state']; execution=state['execution']
     entities=Counter(item['kind'] for item in state['entities'].values())
     refs={team:len(value['instances']) for team,value in snapshot['public_references']['teams'].items()}
@@ -255,6 +286,7 @@ def sample(runner,timings,elapsed,work_meter,measure_capacity=False,geometry_met
             'geometry_work':None if geometry_meter is None else geometry_meter.report(),
             'transaction_work':None if transaction_meter is None else transaction_meter.report(),
             'world_geometry_work':None if world_geometry_meter is None else world_geometry_meter.report(),
+            'observation_geometry_work':None if observation_geometry_meter is None else observation_geometry_meter.report(),
             'timings':deepcopy(timings.values)}
     if measure_capacity:
         records={key:getattr(runner,key) for key in ('rounds','frames','external_inputs','snapshots')}
@@ -263,7 +295,7 @@ def sample(runner,timings,elapsed,work_meter,measure_capacity=False,geometry_met
 
 
 def self_check(definitions,scenario,limits,measure_work,measure_geometry=False,measure_transactions=False,
-               measure_world_geometry=False):
+               measure_world_geometry=False,measure_observation_geometry=False):
     plain,_=make_runner(definitions,scenario,instrumented=False,episode_limit=5,limits=limits)
     measured,_=make_runner(definitions,scenario,instrumented=True,episode_limit=5,limits=limits)
     plain.run();meter=WorkMeter() if measure_work else None
@@ -274,8 +306,11 @@ def self_check(definitions,scenario,limits,measure_work,measure_geometry=False,m
     if transactions is not None: transactions.attach(measured.world)
     world_geometry=WorldGeometryMeter() if measure_world_geometry else None
     if world_geometry is not None:world_geometry.attach(measured.world)
+    observation_geometry=ObservationGeometryMeter() if measure_observation_geometry else None
+    if observation_geometry is not None:observation_geometry.attach(measured.match)
     try: measured.run()
     finally:
+        if observation_geometry is not None:observation_geometry.close()
         if world_geometry is not None:world_geometry.close()
         if transactions is not None: transactions.close()
         if geometry is not None: geometry.close()
@@ -283,6 +318,7 @@ def self_check(definitions,scenario,limits,measure_work,measure_geometry=False,m
     if geometry is not None and geometry.completed_ticks!=5: raise ValueError('Geometry meter missed a completed tick')
     if transactions is not None and transactions.unmeasured: raise ValueError('Transaction meter missed a batch')
     if world_geometry is not None and world_geometry.completed_ticks!=5:raise ValueError('World geometry meter missed a tick')
+    if observation_geometry is not None and observation_geometry.completed_rounds!=5:raise ValueError('Observation meter missed a round')
     if plain.trace()!=measured.trace(): raise ValueError('Probe changed recorded behavior')
 
 
@@ -298,12 +334,13 @@ def main():
     parser.add_argument('--measure-geometry',action='store_true',help='Count visibility and geometry work')
     parser.add_argument('--measure-transactions',action='store_true',help='Measure per-transaction counts and bytes')
     parser.add_argument('--measure-world-geometry',action='store_true',help='Record schema-5 world geometry counts')
+    parser.add_argument('--measure-observation-geometry',action='store_true',help='Record schema-6 observation geometry counts')
     args=parser.parse_args()
     if not 0<args.wall_seconds<=1800 or args.sample_every<1: parser.error('Invalid measurement budget')
     limits=LIMITS if args.limits is None else json.loads(Path(args.limits).read_text(encoding='utf-8'))
     definitions=load_l2_definitions(); self_check(definitions,args.scenario,limits,args.measure_work,
                                                   args.measure_geometry,args.measure_transactions,
-                                                  args.measure_world_geometry)
+                                                  args.measure_world_geometry,args.measure_observation_geometry)
     root=Path(args.output); root.mkdir(parents=True,exist_ok=False)
     runner,timings=make_runner(definitions,args.scenario,instrumented=True,limits=limits)
     work_meter=WorkMeter() if args.measure_work else None;start=time.perf_counter();failure=None
@@ -314,11 +351,13 @@ def main():
     if transaction_meter is not None: transaction_meter.attach(runner.world)
     world_geometry_meter=WorldGeometryMeter() if args.measure_world_geometry else None
     if world_geometry_meter is not None:world_geometry_meter.attach(runner.world)
+    observation_geometry_meter=ObservationGeometryMeter() if args.measure_observation_geometry else None
+    if observation_geometry_meter is not None:observation_geometry_meter.attach(runner.match)
     try:
         with (root/'samples.jsonl').open('x',encoding='utf-8') as stream:
             def write_sample():
                 value=sample(runner,timings,time.perf_counter()-start,work_meter,args.measure_capacity,
-                             geometry_meter,transaction_meter,world_geometry_meter)
+                             geometry_meter,transaction_meter,world_geometry_meter,observation_geometry_meter)
                 stream.write(json.dumps(value,ensure_ascii=False,allow_nan=False)+'\n');stream.flush()
             write_sample()
             try:
@@ -329,6 +368,7 @@ def main():
                 failure={'type':type(error).__name__,'message':str(error)}
             write_sample()
     finally:
+        if observation_geometry_meter is not None:observation_geometry_meter.close()
         if world_geometry_meter is not None:world_geometry_meter.close()
         if transaction_meter is not None: transaction_meter.close()
         if geometry_meter is not None: geometry_meter.close()
@@ -346,6 +386,7 @@ def main():
              'geometry_work':None if geometry_meter is None else geometry_meter.report(),
              'transaction_work':None if transaction_meter is None else transaction_meter.report(),
              'world_geometry_work':None if world_geometry_meter is None else world_geometry_meter.report(),
+             'observation_geometry_work':None if observation_geometry_meter is None else observation_geometry_meter.report(),
              'limitations':['Sampling is periodic; transient structure maxima may be missed.',
                             'Work counts cover completed ticks only; the meter adds some overhead.',
                             'Geometry obstacle candidates count returned entries per query; observer and support counts are upper bounds.',

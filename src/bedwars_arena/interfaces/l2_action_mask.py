@@ -4,6 +4,7 @@ It filters only capabilities and facts known to this player. Core still checks
 hidden geometry, race conditions, costs and target validity at execution.
 """
 import math
+from bedwars_arena.core.geometry_work import charge, counted
 
 
 UPGRADE_COSTS={'sharpened_swords':'attack_cost','reinforced_armor':'armor_cost',
@@ -33,11 +34,12 @@ def action_mask(observation,enabled_actions):
         allowed['place_block']='place_block' in enabled and held in ('wool','wood','end_stone') and inventory.get(held,0)>0
         allowed['break_block']='break_block' in enabled and (held_rules is None or held_rules['break_allowed']) and any(
             any(cell[layer] is not None and 'reference' in cell[layer] for layer in ('ground','wall'))
-            for cell in observation['visible_cells'])
+            for cell in counted(observation['visible_cells'],'mask_cell_candidates'))
         enemy_bed=any(team['team_id']!=team_id and team['bed_status']=='present' for team in observation['teams'])
         allowed['break_bed']='break_bed' in enabled and enemy_bed and (held_rules is None or held_rules['break_allowed'])
         own=next(team for team in observation['static_map']['teams'] if team['team_id']==team_id)
         pos=me['position']; shop=own['shop']
+        charge('mask_shop_distance')
         near=math.hypot(pos['x']-shop['x'],pos['z']-shop['z'])<=rules['shop']['range_blocks']
         diamond=inventory.get('diamond',0); levels=observation['own_team']['upgrades']
         for upgrade,cost_key in UPGRADE_COSTS.items():

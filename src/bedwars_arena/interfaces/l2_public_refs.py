@@ -4,6 +4,7 @@ import re
 
 from bedwars_arena.core.time import integer
 from bedwars_arena.core.l2_capacity import _bytes
+from bedwars_arena.core.geometry_work import counted
 
 _ID = re.compile(r'i[0-9a-f]{16}')
 
@@ -44,7 +45,7 @@ class PublicReferenceState:
         limit = visibility.state['execution_limits']['public_references_per_team']
         for team in self._teams:
             row = updated['teams'][team]
-            for instance in visibility.dynamic_instances(team):
+            for instance in counted(visibility.dynamic_instances(team),'public_reference_candidates'):
                 if instance in row['instances']: continue
                 if len(row['instances']) >= limit: raise ValueError('Public reference capacity exceeded')
                 row['instances'][instance] = f"{team}-r{row['next']:016x}"

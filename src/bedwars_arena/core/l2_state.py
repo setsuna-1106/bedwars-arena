@@ -72,7 +72,7 @@ def validate_limits(limits):
     if not isinstance(limits, dict) or not LIMIT_KEYS.issubset(limits):
         raise ValueError('Explicit L2 execution limits are required')
     version=limits.get('schema_version')
-    if type(version) is not int or version not in (1,2,3,4,5) or limits.get('purpose') != 'temporary_test':
+    if type(version) is not int or version not in (1,2,3,4,5,6) or limits.get('purpose') != 'temporary_test':
         raise ValueError('Only explicitly marked temporary_test limits are supported')
     expected=LIMIT_KEYS if version==1 else LIMIT_KEYS | {'history_limits'}
     if version>=3:
@@ -82,6 +82,8 @@ def validate_limits(limits):
         expected=expected | {'transaction_limits'}
     if version>=5:
         expected=expected | {'geometry_work_per_tick'}
+    if version>=6:
+        expected=expected | {'observation_geometry_work_per_round'}
     if set(limits) != expected:
         raise ValueError('Explicit L2 execution limits are required')
     for key in LIMIT_KEYS - {'schema_version', 'purpose'}:
@@ -111,6 +113,8 @@ def validate_limits(limits):
         for name,value in transaction.items(): integer(value,f'transaction {name}')
     if version>=5:
         integer(limits['geometry_work_per_tick'],'geometry work per tick')
+    if version>=6:
+        integer(limits['observation_geometry_work_per_round'],'observation geometry work per round')
     return deepcopy(limits)
 
 

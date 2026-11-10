@@ -4,6 +4,7 @@ import json
 import math
 
 from bedwars_arena.core.l2_state import L2Boundary, validate_l2_state
+from bedwars_arena.core.geometry_work import counted, geometry_work
 from bedwars_arena.core.world import WorldFault
 from bedwars_arena.core.time import identifier, integer
 from bedwars_arena.core.l2_traps import INTERNAL_TO_PUBLIC
@@ -98,7 +99,8 @@ def _feedback(state,player_id,round_id,*,context=None,_enforce_budget=True):
 
 class L2ObservationFrame:
     """One immutable common boundary projected separately for each player."""
-    def __init__(self,definitions,state,references,round_id,*,enabled_actions=(),_borrow_published=False):
+    def __init__(self,definitions,state,references,round_id,*,enabled_actions=(),_borrow_published=False,
+                 _eager_observations=False):
         validate_l2_state(state,definitions,boundary=True)
         identifier(round_id,'decision round id')
         # Only L2MatchBoundary may lend a previously published immutable
@@ -111,6 +113,10 @@ class L2ObservationFrame:
         self._references=references.update(self._visibility)
         self._visible_ids={team['team_id']:set(self._visibility.dynamic_instances(team['team_id']))
                            for team in definitions.map.data['teams']}
+        self._cached_observations=None
+        if _eager_observations:
+            self._cached_observations={row['player_id']:self._project(row['player_id'])
+                                       for row in definitions.scenario.data['players']}
 
     @property
     def references(self):
@@ -120,6 +126,12 @@ class L2ObservationFrame:
         return self._references.resolve(team_id,reference,self._visible_ids.get(team_id,set()))
 
     def observe(self,player_id):
+        if self._cached_observations is not None:
+            if player_id not in self._cached_observations:raise ValueError('Unknown player')
+            return deepcopy(self._cached_observations[player_id])
+        return self._project(player_id)
+
+    def _project(self,player_id):
         state=self._state; definitions=self._definitions
         if player_id not in state['players']: raise ValueError('Unknown player')
         if self._feedback_context is None:
@@ -129,7 +141,7 @@ class L2ObservationFrame:
         cells=[]
         beds={(team['bed']['x'],team['bed']['z']):team['team_id'] for team in map_data['teams']
               if state['teams'][team['team_id']]['bed_state']['status']=='present'}
-        for x,z in visibility.cells(team_id):
+        for x,z in counted(visibility.cells(team_id),'observation_cells'):
             cell={'x':x,'z':z,'ground':None,'wall':None,'bed':beds.get((x,z))}
             for label,y in (('ground',-1),('wall',0)):
                 block=state['terrain'].get(f'{x},{y},{z}')
@@ -139,7 +151,7 @@ class L2ObservationFrame:
                         cell[label]['reference']=self._references.reference(team_id,block['instance_id'])
             cells.append(cell)
         objects=[]
-        for point,entity in visibility.objects(team_id):
+        for point,entity in counted(visibility.objects(team_id),'observation_objects'):
             value={'reference':self._references.reference(team_id,entity['entity_id']),
                    'kind':entity['kind'],'position':{'x':point[0],'z':point[1]}}
             if entity['kind']=='ground_item':
@@ -149,7 +161,7 @@ class L2ObservationFrame:
             objects.append(value)
         objects.sort(key=lambda value:value['reference'])
         own=[]; enemies=[]
-        for row in definitions.scenario.data['players']:
+        for row in counted(definitions.scenario.data['players'],'observation_player_candidates'):
             player=state['players'][row['player_id']]; life=player['life']
             if player['team_id']==team_id:
                 own.append(_team_member(player)); continue
@@ -170,7 +182,7 @@ class L2ObservationFrame:
         chests=[]
         if me['life']['kind']=='alive':
             spatial=me['life']['spatial']
-            for team in map_data['teams']:
+            for team in counted(map_data['teams'],'observation_chest_candidates'):
                 owner=team['team_id']; target=team['chest']
                 owner_active=any(p['team_id']==owner and p['life']['kind']!='eliminated' for p in state['players'].values())
                 if owner != team_id and owner_active: continue
@@ -204,16 +216,15 @@ class L2MatchBoundary:
         if self._start_tick > state['tick'] or state['tick']-self._start_tick > self._limit:
             raise ValueError('Invalid episode progress')
         self._references=PublicReferenceState(world.definitions,state,references)
-        self._frame=None
+        self._frame=None;self._last_observation_geometry=None
         current=state['execution']['round']
         if current is not None:
             if not current['sealed']: raise ValueError('Cannot restore an unsealed match boundary')
             if current['observed_tick']==state['tick']:
                 if state['result'] is not None or state['tick']-self._start_tick>=self._limit:
                     raise ValueError('Finished episode cannot have a current sealed round')
-                frame=L2ObservationFrame(world.definitions,state,self._references,current['id'],
-                                         enabled_actions=getattr(world,'policy_action_kinds',()),_borrow_published=True)
-                if frame.references.data != self._references.data:
+                frame,frame_references=self._build_frame(state,current['id'],getattr(world,'policy_action_kinds',()))
+                if frame_references.data != self._references.data:
                     raise ValueError('Snapshot is missing visible reference assignments')
                 if state['tick'] == self._start_tick:
                     for team,entry in self._references.data['teams'].items():
@@ -235,6 +246,17 @@ class L2MatchBoundary:
         state=self._published_state()
         return state['result'] is not None or state['tick']-self._start_tick>=self._limit
 
+    def _build_frame(self,state,round_id,enabled_actions):
+        limit=state['execution_limits'].get('observation_geometry_work_per_round')
+        def build(eager):
+            frame=L2ObservationFrame(self._world.definitions,state,self._references,round_id,
+                enabled_actions=enabled_actions,_borrow_published=True,_eager_observations=eager)
+            return frame,frame.references
+        if limit is None:return build(False)
+        with geometry_work(limit) as meter:
+            try:return build(True)
+            finally:self._last_observation_geometry=meter.report()
+
     def open_round(self,round_id):
         if self._ended(): raise ValueError('Finished episode cannot open a new round')
         identifier(round_id,'decision round id')
@@ -242,9 +264,8 @@ class L2MatchBoundary:
             raise WorldFault('Faulted world cannot accept input; restore a complete snapshot')
         # Allocate every team's visible references before changing the world. Failure is atomic.
         try:
-            frame=L2ObservationFrame(self._world.definitions,self._published_state(),self._references,round_id,
-                                     enabled_actions=getattr(self._world,'policy_action_kinds',()),_borrow_published=True)
-            references=frame.references
+            frame,references=self._build_frame(self._published_state(),round_id,
+                                               getattr(self._world,'policy_action_kinds',()))
         except Exception as error:
             fail=getattr(self._world,'_fail_boundary',None)
             if callable(fail): fail('preparing observation',error)
@@ -264,9 +285,7 @@ class L2MatchBoundary:
             while name in state['execution']['round_history']:
                 index+=1; name=f"terminal-{state['tick']}-{index}"
             try:
-                frame=L2ObservationFrame(self._world.definitions,state,self._references,name,
-                                         enabled_actions=(),_borrow_published=True)
-                references=frame.references
+                frame,references=self._build_frame(state,name,())
             except Exception as error:
                 fail=getattr(self._world,'_fail_boundary',None)
                 if callable(fail): fail('preparing terminal observation',error)

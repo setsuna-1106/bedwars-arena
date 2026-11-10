@@ -13,6 +13,7 @@ from bedwars_arena.core.world import WorldEngine, WorldFault
 from bedwars_arena.interfaces.l2_visibility import L2Visibility
 from test_l2_life import LIMITS
 from test_l2_geometry_limit import geometry_limits
+from test_l2_observation_geometry_limit import observation_limits
 from test_l2_transaction_limits import transaction_limits
 
 
@@ -145,6 +146,34 @@ class L2PerformanceProbeTests(unittest.TestCase):
             with self.assertRaises(WorldFault):runner.decision_step()
         finally:meter.close()
         self.assertEqual(meter.report()['completed_ticks'],0)
+        self.assertIsNone(meter.report()['last'])
+
+    def test_observation_geometry_probe_matches_engine_and_cleans_up(self):
+        limits=observation_limits()
+        plain,_=probe.make_runner(self.definitions,'opening',instrumented=False,episode_limit=3,limits=limits)
+        measured,_=probe.make_runner(self.definitions,'opening',instrumented=True,episode_limit=3,limits=limits)
+        original=measured.match.open_round;meter=probe.ObservationGeometryMeter();meter.attach(measured.match)
+        seen=[]
+        try:
+            plain.run()
+            while not measured.truncated:
+                measured.decision_step();seen.append(deepcopy(measured.match._last_observation_geometry))
+        finally:meter.close()
+        self.assertEqual(measured.match.open_round,original)
+        report=meter.report();self.assertEqual(report['completed_rounds'],3)
+        self.assertEqual(report['last'],seen[-1])
+        self.assertEqual(report['peak_total'],max(row['total'] for row in seen))
+        self.assertEqual(plain.trace(),measured.trace())
+        probe.self_check(self.definitions,'opening',limits,True,True,True,True,True)
+
+    def test_observation_geometry_probe_excludes_failed_round(self):
+        limits=observation_limits();limits['observation_geometry_work_per_round']=0
+        runner,_=probe.make_runner(self.definitions,'opening',instrumented=True,limits=limits)
+        meter=probe.ObservationGeometryMeter();meter.attach(runner.match)
+        try:
+            with self.assertRaises(WorldFault):runner.decision_step()
+        finally:meter.close()
+        self.assertEqual(meter.report()['completed_rounds'],0)
         self.assertIsNone(meter.report()['last'])
 
 
