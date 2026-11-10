@@ -67,7 +67,7 @@ def _json_exceeds_limit(value,limit):
     A lower bound rejects oversized built-in containers and strings before JSON
     encoding. Circular containers are invalid rather than traversed forever.
     """
-    remaining=limit;fast_remaining=2*1024*1024;active=set();stack=[(iter((value,)),None)]
+    remaining=limit;fast_remaining=2*1024*1024;simple=True;active=set();stack=[(iter((value,)),None)]
     while stack:
         iterator,container_id=stack[-1]
         try:item=next(iterator)
@@ -81,6 +81,9 @@ def _json_exceeds_limit(value,limit):
             fast_remaining-=6*len(item)+2
         elif kind in (dict,list,tuple):
             remaining-=2;identifier=id(item)
+            if remaining<(2 if kind is dict else 1)*len(item):return True
+            if kind is dict and any(type(key) is not str for key in item):simple=False
+            if len(stack)>256:simple=False
             # Punctuation, plus two extra bytes for each potential non-string
             # object key, form a conservative bound for built-in JSON types.
             fast_remaining-=2+(3 if kind is dict else 1)*len(item)
@@ -93,15 +96,44 @@ def _json_exceeds_limit(value,limit):
             if item is None or kind is bool:fast_remaining-=5
             elif kind is int:fast_remaining-=(item.bit_length()*30103)//100000+2
             elif kind is float:fast_remaining-=32
-            else:fast_remaining=-1
+            else:fast_remaining=-1;simple=False
         if remaining<0:return True
     # Small, provably bounded JSON values use the faster native encoder.
     if fast_remaining>=0:return _bytes(value)>limit
+    if simple:return _chunked_json_exceeds(value,limit)
     encoder=json.JSONEncoder(ensure_ascii=False,sort_keys=True,separators=(',',':'),allow_nan=False)
     size=0
     for chunk in encoder.iterencode(value):
         size+=len(chunk.encode('utf-8'))
         if size>limit:return True
+    return False
+
+
+def _chunked_json_exceeds(value,limit):
+    """Count plain, string-key JSON without constructing a full string value."""
+    remaining=limit;stack=[iter((value,))]
+    while stack:
+        try:item=next(stack[-1])
+        except StopIteration:
+            stack.pop();continue
+        kind=type(item)
+        if kind is dict:
+            remaining-=2+max(0,len(item)-1)+len(item)
+            stack.append(chain.from_iterable(item.items()))
+        elif kind in (list,tuple):
+            remaining-=2+max(0,len(item)-1)
+            stack.append(iter(item))
+        elif kind is str:
+            remaining-=2
+            for start in range(0,len(item),8192):
+                # JSON string escaping is local to each Unicode code point;
+                # omit each fragment's surrounding quotes, counted above.
+                fragment=json.dumps(item[start:start+8192],ensure_ascii=False)[1:-1]
+                remaining-=len(fragment.encode('utf-8'))
+                if remaining<0:return True
+        else:
+            remaining-=len(json.dumps(item,ensure_ascii=False,allow_nan=False).encode('utf-8'))
+        if remaining<0:return True
     return False
 
 

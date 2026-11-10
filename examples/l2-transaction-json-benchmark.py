@@ -58,8 +58,12 @@ def main():
     memory={'full':peak(lambda:_bytes(oversized)>4096),
             'bounded':peak(lambda:_json_exceeds_limit(oversized,4096))}
     if not all(value['exceeded'] for value in memory.values()):raise ValueError('Oversized input was accepted')
+    allowed={'full':peak(lambda:_bytes(oversized)>20000000),
+             'bounded':peak(lambda:_json_exceeds_limit(oversized,20000000))}
+    if any(value['exceeded'] for value in allowed.values()):raise ValueError('Allowed input was rejected')
     result={'runtime':runtime_info(),'fixture_tick':state['tick'],'transaction_usage':usage,
             'iterations':args.iterations,'timings':timings,'oversized_value_memory':memory,
+            'allowed_value_memory':allowed,
             'note':'Historical state is only a validated fixture; peak values are traced Python allocations, not RSS.'}
     target=Path(args.output);target.parent.mkdir(parents=True,exist_ok=True)
     with target.open('x',encoding='utf-8') as out:json.dump(result,out,ensure_ascii=False,indent=2)
