@@ -116,6 +116,9 @@ def apply_plan(state: dict, plan: ChangeSet, *, budget: dict, validate,
         raise ValueError('ID counter cannot go backwards')
     if plan.next_id - plan.base_next_id > budget['work_items_per_tick']:
         raise ValueError('Transaction ID allocation budget exceeded')
+    if 'transaction_limits' in budget:
+        from .l2_capacity import enforce_transaction_limits
+        enforce_transaction_limits(plan,budget['transaction_limits'])
     allocated = {f'i{number:016x}' for number in range(plan.base_next_id, plan.next_id)}
     for task in plan.add_tasks:
         if task.task_id not in state['execution']['seen_messages'] and task.task_id not in allocated:

@@ -8,6 +8,7 @@ HISTORY_FIELDS=('seen_messages','request_records','round_history','action_outcom
 _NESTED_HISTORY=('request_records','action_outcomes','packet_errors')
 ACTIVE_FIELDS=('pending_tasks','pending_intents','pending_requests','round',
                'ground_items','arrows','tnt','entities')
+TRANSACTION_FIELDS=('allocated_ids','facts','facts_utf8_bytes','plan_utf8_bytes')
 _ENTITY_KINDS={'ground_items':'ground_item','arrows':'arrow','tnt':'tnt'}
 
 
@@ -57,6 +58,44 @@ def _bytes(value):
     # state range; use the recorder's JSON encoding instead of state validation.
     return len(json.dumps(value,ensure_ascii=False,sort_keys=True,separators=(',',':'),
                           allow_nan=False).encode('utf-8'))
+
+
+def transaction_payload(plan):
+    """Return the JSON-counted contents of one internal change plan."""
+    from .messages import FactEvent, Intent, ScheduledTask
+    if (not isinstance(plan.add_tasks,list) or not all(isinstance(value,ScheduledTask) for value in plan.add_tasks) or
+            not isinstance(plan.add_intents,list) or not all(isinstance(value,Intent) for value in plan.add_intents) or
+            not isinstance(plan.facts,list) or not all(isinstance(value,FactEvent) for value in plan.facts)):
+        raise ValueError('Invalid transaction messages')
+    fields=('base_next_id','next_id','base_revision','players','teams','terrain','generators',
+            'containers','entities','consume_tasks','cancel_tasks','consume_intents',
+            'pending_deaths','diagnostics','execution_updates','result')
+    value={name:getattr(plan,name) for name in fields}
+    value['add_tasks']=[task.to_dict() for task in plan.add_tasks]
+    value['add_intents']=[intent.to_dict() for intent in plan.add_intents]
+    value['facts']=[fact.to_dict() for fact in plan.facts]
+    return value
+
+
+def transaction_usage(plan):
+    """Count allocated IDs, facts and complete canonical UTF-8 plan bytes."""
+    value=transaction_payload(plan)
+    return {'allocated_ids':plan.next_id-plan.base_next_id, 'facts':len(plan.facts),
+            'facts_utf8_bytes':_bytes(value['facts']), 'plan_utf8_bytes':_bytes(value)}
+
+
+def enforce_transaction_limits(plan,limits):
+    """Reject one oversized plan before it is committed or published."""
+    if plan.next_id-plan.base_next_id>limits['allocated_ids']:
+        raise ValueError('L2 transaction allocated_ids budget exceeded')
+    if not isinstance(plan.facts,list): raise ValueError('Invalid transaction messages')
+    if len(plan.facts)>limits['facts']:
+        raise ValueError('L2 transaction facts budget exceeded')
+    value=transaction_payload(plan)
+    if _bytes(value['facts'])>limits['facts_utf8_bytes']:
+        raise ValueError('L2 transaction facts_utf8_bytes budget exceeded')
+    if _bytes(value)>limits['plan_utf8_bytes']:
+        raise ValueError('L2 transaction plan_utf8_bytes budget exceeded')
 
 
 def _history_value(execution,name):

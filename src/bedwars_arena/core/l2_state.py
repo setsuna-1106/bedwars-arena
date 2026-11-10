@@ -13,7 +13,7 @@ from threading import Lock
 from uuid import uuid4
 
 from .definitions import _center_box, _inside, _overlap, _rect
-from .l2_capacity import (ACTIVE_FIELDS, HISTORY_FIELDS, add_pending_feedback_fact,
+from .l2_capacity import (ACTIVE_FIELDS, HISTORY_FIELDS, TRANSACTION_FIELDS, add_pending_feedback_fact,
                           enforce_active_limits, enforce_history_limits, pending_feedback_base,
                           pending_feedback_utf8_sizes)
 from .l2_definitions import L2Definitions, validate_l2_definitions
@@ -71,12 +71,14 @@ def validate_limits(limits):
     if not isinstance(limits, dict) or not LIMIT_KEYS.issubset(limits):
         raise ValueError('Explicit L2 execution limits are required')
     version=limits.get('schema_version')
-    if type(version) is not int or version not in (1,2,3) or limits.get('purpose') != 'temporary_test':
+    if type(version) is not int or version not in (1,2,3,4) or limits.get('purpose') != 'temporary_test':
         raise ValueError('Only explicitly marked temporary_test limits are supported')
     expected=LIMIT_KEYS if version==1 else LIMIT_KEYS | {'history_limits'}
-    if version==3:
+    if version>=3:
         expected=expected | {'active_limits','ground_units','public_reference_bytes_per_team',
                              'pending_feedback_bytes_per_player'}
+    if version>=4:
+        expected=expected | {'transaction_limits'}
     if set(limits) != expected:
         raise ValueError('Explicit L2 execution limits are required')
     for key in LIMIT_KEYS - {'schema_version', 'purpose'}:
@@ -89,7 +91,7 @@ def validate_limits(limits):
             if not isinstance(values,dict) or set(values)!={'count','utf8_bytes'}:
                 raise ValueError('Explicit L2 history count and byte limits are required')
             for metric,value in values.items(): integer(value,f'{name} {metric}')
-    if version==3:
+    if version>=3:
         active=limits['active_limits']
         if not isinstance(active,dict) or set(active)!=set(ACTIVE_FIELDS):
             raise ValueError('Explicit L2 active limits are required')
@@ -99,6 +101,11 @@ def validate_limits(limits):
             for metric,value in values.items(): integer(value,f'{name} {metric}')
         for key in ('ground_units','public_reference_bytes_per_team','pending_feedback_bytes_per_player'):
             integer(limits[key],key)
+    if version>=4:
+        transaction=limits['transaction_limits']
+        if not isinstance(transaction,dict) or set(transaction)!=set(TRANSACTION_FIELDS):
+            raise ValueError('Explicit L2 transaction limits are required')
+        for name,value in transaction.items(): integer(value,f'transaction {name}')
     return deepcopy(limits)
 
 
@@ -668,7 +675,7 @@ def validate_l2_state(state, definitions, *, boundary=False):
     validate_execution_requests(execution,state,profile,action_spec=l2_actions,budget=limits)
     if limits['schema_version']>=2:
         enforce_history_limits(execution,limits['history_limits'])
-    if limits['schema_version']==3:
+    if limits['schema_version']>=3:
         enforce_active_limits(state,limits['active_limits'],limits['ground_units'])
     for pid, outcomes in execution['action_outcomes'].items():
         completed = set()
@@ -725,7 +732,7 @@ def validate_l2_state(state, definitions, *, boundary=False):
             raise ValueError('Unknown message cause')
     if any(count>limits['pending_feedback_per_player'] for count in feedback_counts.values()):
         raise ValueError('L2 feedback budget exceeded')
-    if limits['schema_version']==3:
+    if limits['schema_version']>=3:
         sizes=pending_feedback_utf8_sizes(state,now=now,counts=feedback_counts)
         if any(size>limits['pending_feedback_bytes_per_player'] for size in sizes.values()):
             raise ValueError('L2 feedback utf8_bytes budget exceeded')
