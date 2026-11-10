@@ -48,7 +48,8 @@ def _decode_ledger_message(encoded):
     else: raise ValueError('Invalid message category')
     cause=raw.get('caused_by')
     return (raw['id'],category,raw['commit_id'] if category=='fact' else None,
-            None if cause is None else cause['id'],raw.get('happened_at'),raw['kind'])
+            None if cause is None else cause['id'],raw.get('happened_at'),raw['kind'],
+            raw.get('created_at'),raw.get('phase'))
 
 
 def _inspect_ledger_message(encoded):
@@ -706,16 +707,20 @@ def validate_l2_state(state, definitions, *, boundary=False):
     facts = 0; commit_ids = set()
     for msg_id, encoded in execution['seen_messages'].items():
         if not isinstance(encoded,str): raise ValueError('Invalid message fingerprint')
-        message_id,category,commit_id,cause_id,happened_at,kind=_inspect_ledger_message(encoded)
+        message_id,category,commit_id,cause_id,happened_at,kind,created_at,message_phase=_inspect_ledger_message(encoded)
         if message_id != msg_id or not ID_PATTERN.fullmatch(msg_id) or int(msg_id[1:],16) >= next_id:
             raise ValueError('Invalid message ledger')
         if category=='fact':
+            if (happened_at,message_phase)>(now,cursor['phase']):
+                raise ValueError('L2 fact lies in the future of the execution cursor')
             facts += 1
             if not ID_PATTERN.fullmatch(commit_id) or int(commit_id[1:],16) >= next_id:
                 raise ValueError('Invalid commit ID')
             commit_ids.add(commit_id)
             if kind in ('melee_hit','arrow_hit','tnt_hit','trap_triggered') and feedback_since<happened_at<=now:
                 add_pending_feedback_fact(state,feedback_since,now,feedback_counts,json.loads(encoded))
+        elif created_at>now:
+            raise ValueError('L2 message creation lies in the future of the execution cursor')
         if cause_id is not None and cause_id not in execution['seen_messages']:
             raise ValueError('Unknown message cause')
     if any(count>limits['pending_feedback_per_player'] for count in feedback_counts.values()):
