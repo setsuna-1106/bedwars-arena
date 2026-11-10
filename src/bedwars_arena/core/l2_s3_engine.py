@@ -79,6 +79,16 @@ class L2S3Engine(WorldEngine, L2Boundary):
         self._state=candidate; self._published=deepcopy(candidate)
         return tuple(fact.to_dict() for fact in facts)
 
+    def _commit(self,plan):
+        # L2 publishes detached boundaries, and each internal transaction
+        # builds a new candidate. Reuse untouched, engine-owned history while
+        # keeping the public commit API fully detached.
+        candidate,facts=apply_plan(self._state,plan,budget=self._budget(),
+                                   validate=self._validate,_share_unmodified=True)
+        self._state=candidate
+        self._phase_has_batch_commit=True
+        self._working_facts.extend(fact.to_dict() for fact in facts)
+
     def receive_actions(self,packet):
         return self.receive_actions_batch([packet])[0]
 

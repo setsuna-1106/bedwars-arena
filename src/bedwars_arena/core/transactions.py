@@ -78,11 +78,35 @@ def schedule(state: dict, task: ScheduledTask, budget: dict) -> bool:
     return True
 
 
-def apply_plan(state: dict, plan: ChangeSet, *, budget: dict, validate) -> tuple[dict, tuple[FactEvent, ...]]:
+def _fork_internal_candidate(state, plan):
+    """Copy paths a transaction may write; other paths remain engine-owned.
+
+    This is only for the L2 engine's private, immutable-between-commits state.
+    Public callers continue to receive a fully detached candidate.
+    """
+    candidate = state.copy()
+    for field_name in ('players','teams','terrain','generators','containers','entities'):
+        if getattr(plan, field_name):
+            candidate[field_name] = state[field_name].copy()
+    execution = state['execution'].copy()
+    candidate['execution'] = execution
+    # schedule(), cancellations, and the final extensions mutate these
+    # containers. Pending tasks and intents are rebuilt below before use.
+    if plan.add_tasks or plan.add_intents or plan.facts:
+        execution['seen_messages'] = execution['seen_messages'].copy()
+    for key in ('cancelled','pending_deaths','diagnostics'):
+        execution[key] = list(execution[key])
+    return candidate
+
+
+def apply_plan(state: dict, plan: ChangeSet, *, budget: dict, validate,
+               _share_unmodified: bool = False) -> tuple[dict, tuple[FactEvent, ...]]:
     """Build a candidate, validate it completely, then return it with committed facts.
 
     `state` is never modified, including when validation raises. The caller owns
     publishing the returned candidate and must never expose intermediate ticks.
+    The private sharing mode requires engine-owned state that is never mutated
+    in place after publication; it must not be exposed as a detached result.
     """
     if (not isinstance(plan, ChangeSet) or state['execution']['next_id'] != plan.base_next_id
             or state['execution']['revision'] != plan.base_revision):
@@ -102,7 +126,7 @@ def apply_plan(state: dict, plan: ChangeSet, *, budget: dict, validate) -> tuple
     for fact in plan.facts:
         if fact.fact_id not in allocated or fact.commit_id not in allocated:
             raise ValueError('Fact or commit ID was not allocated by this plan')
-    candidate = deepcopy(state)
+    candidate = _fork_internal_candidate(state, plan) if _share_unmodified else deepcopy(state)
     execution = candidate['execution']
     allowed_execution = {'pending_requests','request_records','round','round_history','action_outcomes','packet_errors','attributed_beds','pending_deaths'}
     if not isinstance(plan.execution_updates,dict) or plan.execution_updates.keys() - allowed_execution:
