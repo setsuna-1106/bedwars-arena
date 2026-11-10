@@ -93,7 +93,7 @@ def _replay_external(match,item,tick):
 def _verify_trace(trace,definitions,*,from_tick=None,allow_active=False,observer=None):
     """Replay recorded requests, never policies; snapshots must be indexed boundaries.
 
-    Engine failures during opening, external input and advance are reproduced.
+    Engine failures during opening, observation, external input and advance are reproduced.
     Policy/collection failures can only verify the saved boundary, not the
     original callback failure.
     Starting from a later snapshot verifies only its suffix.
@@ -121,7 +121,8 @@ def _verify_trace(trace,definitions,*,from_tick=None,allow_active=False,observer
     if failure is not None and (not isinstance(failure,dict) or set(failure)!={'type','message','tick','stage'} or
             not isinstance(failure['type'],str) or not isinstance(failure['message'],str) or
             type(failure['tick']) is not int or failure['tick']<0 or
-            failure['stage'] not in ('policy_validation','round_open','round_collection','external_input','advance','recording')):
+            failure['stage'] not in ('policy_validation','round_open','round_observation','round_collection',
+                                     'external_input','advance','recording')):
         raise ValueError('Invalid L2 failure record')
     if failure is not None and failure['stage']=='recording':
         raise ValueError('L2 recording failure cannot yet be replay-verified')
@@ -213,7 +214,7 @@ def _verify_trace(trace,definitions,*,from_tick=None,allow_active=False,observer
                 raise ValueError('Invalid sequence after failed L2 external input')
             external_failure=issue
         external_cursor+=1
-    reproduced=False
+    reproduced=False;final_checked=False
     if external_failure is not None:
         actual={**external_failure,'tick':match._published_state()['tick'],'stage':'external_input'}
         _compare(failure,actual,match._published_state()['tick'],'$.failure'); reproduced=True
@@ -229,6 +230,18 @@ def _verify_trace(trace,definitions,*,from_tick=None,allow_active=False,observer
             _compare(failure,actual,tick,'$.failure'); reproduced=True
         else:
             raise ReplayMismatch(tick,'$.failure','recorded opening failure','round opening succeeded')
+    if failure is not None and failure['stage']=='round_observation':
+        if round_cursor!=len(trace['rounds']): raise ValueError('Unconsumed L2 rounds before observation failure')
+        tick=match._published_state()['tick'];prior=match.snapshot()
+        match.open_round(f'round-{tick}')
+        try:
+            for player_id in roster: match.observe(player_id)
+        except Exception as error:
+            actual={'type':type(error).__name__,'message':str(error),'tick':tick,'stage':'round_observation'}
+            _compare(failure,actual,tick,'$.failure'); reproduced=True
+        else:
+            raise ReplayMismatch(tick,'$.failure','recorded observation failure','observations succeeded')
+        _compare(trace['final_snapshot'],prior,tick,'$.final_snapshot');final_checked=True
     if failure is not None and failure['stage']=='advance':
         if round_cursor<len(trace['rounds']):
             if round_cursor+1!=len(trace['rounds']): raise ValueError('Unconsumed L2 rounds before failure')
@@ -241,7 +254,8 @@ def _verify_trace(trace,definitions,*,from_tick=None,allow_active=False,observer
         else:
             raise ReplayMismatch(match._published_state()['tick'],'$.failure','recorded engine failure','advance succeeded')
     if round_cursor!=len(trace['rounds']): raise ValueError('Unconsumed L2 rounds')
-    _compare(trace['final_snapshot'],match.snapshot(),match._published_state()['tick'],'$.final_snapshot')
+    if not final_checked:
+        _compare(trace['final_snapshot'],match.snapshot(),match._published_state()['tick'],'$.final_snapshot')
     state=match._published_state(); episode=trace['initial_snapshot']['episode']; result=state['result']
     terminated=result is not None; truncated=state['tick']-episode['start_tick']>=episode['limit_ticks']
     rewards={pid:(0 if result is None or result['kind']=='draw' else

@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 from bedwars_arena.core.l2_definitions import load_l2_definitions
 from bedwars_arena.core.l2_match_engine import L2MatchEngine
+from bedwars_arena.core.transactions import ChangeSet
 from bedwars_arena.core.world import WorldFault
 from bedwars_arena.interfaces.l2_observations import L2MatchBoundary
 from bedwars_arena.runner.l2_match import L2MatchRunner
@@ -183,6 +184,67 @@ class L2RunnerTests(unittest.TestCase):
         self.assertIsNone(match._world.fault)
         self.assertEqual(match.snapshot(),before)
         match.open_round('valid')
+        with self.assertRaisesRegex(ValueError,'Unknown player'):match.observe('not-a-player')
+        self.assertIsNone(match._world.fault)
+        self.assertEqual(match.observe('red_1')['self_player_id'],'red_1')
+
+    def test_observation_fault_stops_and_replays_from_prior_boundary(self):
+        match=self.match(limit=5);world=match._world;match.open_round('seed');state=match.state
+        packets=[{'protocol_version':1,'match_id':state['match_id'],'player_id':pid,'decision_round_id':'seed',
+                  'observed_tick':0,'life_index':player['life_index'],'requests':[]}
+                 for pid,player in state['players'].items()]
+        match.receive_actions_batch(packets);match.seal_round();match.advance()
+        state=world.state;plan=ChangeSet.from_state(state)
+        # A malformed internal event is used to force a deterministic projection
+        # failure after the prior complete boundary has been saved.
+        plan.emit(kind='trap_triggered',tick=state['tick'],phase=90,payload={'team_id':'blue'})
+        world.commit(plan);before=match.snapshot();policies=self.policies()
+        runner=L2MatchRunner(match,policies,soft_timeout_ms=2000)
+        with patch.object(match,'observe',wraps=match.observe) as observed:
+            with self.assertRaisesRegex(WorldFault,'projecting observation'):runner.decision_step()
+        self.assertEqual([call.args[0] for call in observed.call_args_list],['red_1','red_2','red_3','blue_1'])
+        self.assertEqual(runner.failure['stage'],'round_observation')
+        self.assertTrue(all(not policy.seen for policy in policies.values()))
+        self.assertEqual(runner.trace()['final_snapshot'],before)
+        with self.assertRaises(WorldFault):match.observe('red_1')
+        with self.assertRaises(WorldFault):world.step()
+        report=verify_trace(runner.trace(),self.defs)
+        self.assertTrue(report['failure_reproduced']);self.assertEqual(report['final_tick'],1)
+        bad=deepcopy(runner.trace());bad['summary']['failure']['message']='different failure'
+        with self.assertRaises(ReplayMismatch):verify_trace(bad,self.defs)
+
+    def test_terminal_observation_capacity_failure_preserves_boundary(self):
+        limits=deepcopy(LIMITS);limits['public_references_per_team']=1
+        preset={'ground_items':[{'item_key':'iron','quantity':1,'x':0,'z':43},
+                                {'item_key':'gold','quantity':1,'x':1,'z':43}]}
+        world=L2MatchEngine.create(self.defs,seed=31,limits=limits,match_id='terminal-ref',preset=preset)
+        match=L2MatchBoundary(world,episode_limit_ticks=1)
+        result=match.advance();self.assertTrue(result['truncated']);self.assertFalse(result['terminated'])
+        before=match.snapshot()
+        with self.assertRaises(ValueError):match.observe('not-a-player')
+        self.assertIsNone(world.fault)
+        with self.assertRaisesRegex(WorldFault,'preparing terminal observation'):match.observe('red_1')
+        self.assertEqual(match.snapshot(),before);self.assertIsNone(world.state['result'])
+        with self.assertRaises(WorldFault):match.observe('red_1')
+
+    def test_terminal_observation_failure_preserves_natural_winner(self):
+        limits=deepcopy(LIMITS);limits['public_references_per_team']=1
+        preset={'beds':{'blue':False,'green':False,'yellow':False},
+                'ground_items':[{'item_key':'iron','quantity':1,'x':0,'z':43},
+                                {'item_key':'gold','quantity':1,'x':1,'z':43}]}
+        world=L2MatchEngine.create(self.defs,seed=31,limits=limits,match_id='terminal-win',preset=preset)
+        state=world.state;plan=ChangeSet.from_state(state)
+        for team in ('blue','green','yellow'):
+            for index in (1,2,3):
+                pid=f'{team}_{index}';player=deepcopy(state['players'][pid])
+                player['life']={'kind':'eliminated','eliminated_at':0,'reason':'final_death'}
+                plan.players[pid]=player
+        world.commit(plan);match=L2MatchBoundary(world,episode_limit_ticks=3)
+        result=match.advance();self.assertTrue(result['terminated']);self.assertFalse(result['truncated'])
+        before=match.snapshot();winner=deepcopy(world.state['result'])
+        self.assertEqual((winner['kind'],winner['winner_team_id']),('win','red'))
+        with self.assertRaisesRegex(WorldFault,'preparing terminal observation'):match.observe('red_1')
+        self.assertEqual(match.snapshot(),before);self.assertEqual(world.state['result'],winner)
 
     def test_engine_capacity_fault_is_reproduced_from_recorded_inputs(self):
         limits=deepcopy(LIMITS); limits['work_items_per_tick']=13

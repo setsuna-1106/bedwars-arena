@@ -123,9 +123,8 @@ class L2MatchRunner:
         self._last_complete_snapshot=deepcopy(snapshot)
         return deepcopy(receipt)
 
-    def _collect_round(self,state):
+    def _collect_round(self,state,observations):
         tick=state['tick']; round_id=f'round-{tick}'
-        observations={pid:self.match.observe(pid) for pid in self.roster}
         decisions={}; faults={}
         for pid in self.roster:
             observation=observations[pid]
@@ -188,8 +187,10 @@ class L2MatchRunner:
             if not sealed:
                 stage='round_open'
                 self.match.open_round(f"round-{state['tick']}")
+                stage='round_observation'
+                observations={pid:self.match.observe(pid) for pid in self.roster}
                 stage='round_collection'
-                self._collect_round(state)
+                self._collect_round(state,observations)
             for _ in range(self.episode['decision_interval']):
                 stage='advance'
                 result=self.match.advance()
@@ -208,7 +209,7 @@ class L2MatchRunner:
         except Exception as error:
             self.failure={'type':type(error).__name__,'message':str(error),'tick':self.match._published_state()['tick'],
                           'stage':stage}
-            if stage in ('policy_validation','round_open','round_collection','recording'):
+            if stage in ('policy_validation','round_open','round_observation','round_collection','recording'):
                 self._failure_snapshot=deepcopy(self._last_complete_snapshot)
             else:
                 try: self._failure_snapshot=self.match.snapshot()

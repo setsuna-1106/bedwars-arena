@@ -254,15 +254,30 @@ class L2MatchBoundary:
         self._frame=frame
 
     def observe(self,player_id):
+        if getattr(self._world,'fault',None) is not None:
+            raise WorldFault('Faulted world cannot produce observations; restore a complete snapshot')
+        if self._frame is None and not self._ended(): raise ValueError('Open a decision round first')
+        state=self._published_state()
+        if player_id not in state['players']: raise ValueError('Unknown player')
         if self._frame is None and self._ended():
-            state=self._published_state(); name=f"terminal-{state['tick']}"; index=0
+            name=f"terminal-{state['tick']}"; index=0
             while name in state['execution']['round_history']:
                 index+=1; name=f"terminal-{state['tick']}-{index}"
-            frame=L2ObservationFrame(self._world.definitions,state,self._references,name,
-                                     enabled_actions=(),_borrow_published=True)
-            self._references=frame.references; self._frame=frame
-        if self._frame is None: raise ValueError('Open a decision round first')
-        return self._frame.observe(player_id)
+            try:
+                frame=L2ObservationFrame(self._world.definitions,state,self._references,name,
+                                         enabled_actions=(),_borrow_published=True)
+                references=frame.references
+            except Exception as error:
+                fail=getattr(self._world,'_fail_boundary',None)
+                if callable(fail): fail('preparing terminal observation',error)
+                raise
+            self._references=references; self._frame=frame
+        try:
+            return self._frame.observe(player_id)
+        except Exception as error:
+            fail=getattr(self._world,'_fail_boundary',None)
+            if callable(fail): fail('projecting observation',error)
+            raise
 
     def resolve_target(self,player_id,reference):
         if self._frame is None: raise ValueError('Open a decision round first')
