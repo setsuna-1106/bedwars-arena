@@ -42,6 +42,14 @@ class L2S3Engine(WorldEngine, L2Boundary):
     def _budget(self):
         return self._state['execution_limits']
 
+    def _run_geometry_limited(self,step):
+        limit=self._budget().get('geometry_work_per_tick')
+        if limit is None:return step()
+        from .geometry_work import geometry_work
+        with geometry_work(limit) as meter:
+            try:return step()
+            finally:self._last_geometry_work=meter.report()
+
     def _fail_boundary(self,location,error):
         """Stop after an internal match-boundary failure without changing its state."""
         self._fault=f'{type(error).__name__}: {error}'
@@ -124,7 +132,7 @@ class L2S3Engine(WorldEngine, L2Boundary):
             life=player['life']
             if life['kind']=='alive' and life['interaction'] is not None and life['interaction']['kind'] not in ('attack','consume','break_bed'):
                 raise WorldFault('Interaction is not supported by the S3 engine')
-        return super().step()
+        return self._run_geometry_limited(super().step)
 
     def _phase_plan(self,tick,phase):
         if phase==20: return process_controls(self._state,self.definitions,tick)

@@ -18,7 +18,7 @@ class L2S2EconomyEngine(L2S5Engine):
             life=player['life']
             if life['kind']=='alive' and life['interaction'] is not None and life['interaction']['kind'] not in self.supported_interactions:
                 raise WorldFault('Interaction is not supported by the S2 economy engine')
-        return WorldEngine.step(self)
+        return self._run_geometry_limited(lambda:WorldEngine.step(self))
 
     def _phase_plan(self,tick,phase):
         if phase==20:

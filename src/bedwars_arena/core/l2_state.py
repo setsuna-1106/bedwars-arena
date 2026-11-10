@@ -13,6 +13,7 @@ from threading import Lock
 from uuid import uuid4
 
 from .definitions import _center_box, _inside, _overlap, _rect
+from .geometry_work import charge, counted
 from .l2_capacity import (ACTIVE_FIELDS, HISTORY_FIELDS, TRANSACTION_FIELDS, add_pending_feedback_fact,
                           enforce_active_limits, enforce_history_limits, pending_feedback_base,
                           pending_feedback_utf8_sizes)
@@ -71,7 +72,7 @@ def validate_limits(limits):
     if not isinstance(limits, dict) or not LIMIT_KEYS.issubset(limits):
         raise ValueError('Explicit L2 execution limits are required')
     version=limits.get('schema_version')
-    if type(version) is not int or version not in (1,2,3,4) or limits.get('purpose') != 'temporary_test':
+    if type(version) is not int or version not in (1,2,3,4,5) or limits.get('purpose') != 'temporary_test':
         raise ValueError('Only explicitly marked temporary_test limits are supported')
     expected=LIMIT_KEYS if version==1 else LIMIT_KEYS | {'history_limits'}
     if version>=3:
@@ -79,6 +80,8 @@ def validate_limits(limits):
                              'pending_feedback_bytes_per_player'}
     if version>=4:
         expected=expected | {'transaction_limits'}
+    if version>=5:
+        expected=expected | {'geometry_work_per_tick'}
     if set(limits) != expected:
         raise ValueError('Explicit L2 execution limits are required')
     for key in LIMIT_KEYS - {'schema_version', 'purpose'}:
@@ -106,6 +109,8 @@ def validate_limits(limits):
         if not isinstance(transaction,dict) or set(transaction)!=set(TRANSACTION_FIELDS):
             raise ValueError('Explicit L2 transaction limits are required')
         for name,value in transaction.items(): integer(value,f'transaction {name}')
+    if version>=5:
+        integer(limits['geometry_work_per_tick'],'geometry work per tick')
     return deepcopy(limits)
 
 
@@ -465,8 +470,9 @@ def _validate_player(player, profile, cursor, instances, next_id):
 
 def _ground_supported(body, cells):
     """Whether a rectangle overlaps any unit ground cell, excluding edge contact."""
-    return any((x,z) in cells for x in range(math.floor(body[0]),math.ceil(body[1]))
-               for z in range(math.floor(body[2]),math.ceil(body[3])))
+    candidates=((x,z) for x in range(math.floor(body[0]),math.ceil(body[1]))
+                for z in range(math.floor(body[2]),math.ceil(body[3])))
+    return any(cell in cells for cell in counted(candidates,'validation_support_cells'))
 
 
 def validate_l2_state(state, definitions, *, boundary=False):
@@ -523,12 +529,14 @@ def validate_l2_state(state, definitions, *, boundary=False):
         _fields(box,('team_id','inventory'),'team chest')
         if box['team_id'] != team_id: raise ValueError('Team chest identity mismatch')
         _inventory(box['inventory'],profile,profile['container']['team_chest_capacity'],chest=True)
+    charge('validation_original_cells',sum((island['bounds']['max_x']-island['bounds']['min_x'])*
+           (island['bounds']['max_z']-island['bounds']['min_z']) for island in map_data['terrain']['islands']))
     original = {(x,-1,z) for island in map_data['terrain']['islands']
                 for x in range(island['bounds']['min_x'],island['bounds']['max_x'])
                 for z in range(island['bounds']['min_z'],island['bounds']['max_z'])}
     present = set(); placed = []; walls = []
     bounds = _rect(map_data['bounds'],'bounds')
-    for key,block in state['terrain'].items():
+    for key,block in counted(state['terrain'].items(),'validation_terrain_cells'):
         if not isinstance(key,str) or not re.fullmatch(r'-?(0|[1-9][0-9]*),-?(0|[1-9][0-9]*),-?(0|[1-9][0-9]*)',key):
             raise ValueError('Invalid terrain coordinate')
         x,y,z = map(int,key.split(','))
@@ -547,7 +555,8 @@ def validate_l2_state(state, definitions, *, boundary=False):
             for team in map_data['teams'] if state['teams'][team['team_id']]['bed_state']['status'] == 'present']
     for x,y,z in placed:
         box = (x,x+1,z,z+1)
-        if any(_overlap(box,region) for region in regions) or any(_overlap(box,bed) for bed in beds):
+        if any(_overlap(box,region) for region in counted(regions,'validation_region_checks')) or any(
+                _overlap(box,bed) for bed in counted(beds,'validation_obstacle_checks')):
             raise ValueError('Placed block intersects protected region or bed')
         if y == 0 and _terrain_key(x,-1,z) not in state['terrain']:
             raise ValueError('Wall has no supporting ground')
@@ -559,7 +568,7 @@ def validate_l2_state(state, definitions, *, boundary=False):
         if life['kind'] != 'alive': continue
         spatial = life['spatial']
         body = _center_box(spatial,profile['physics']['player_width'],profile['physics']['player_depth'])
-        if not _inside(body,bounds) or any(_overlap(body,obstacle) for obstacle in obstacles):
+        if not _inside(body,bounds) or any(_overlap(body,obstacle) for obstacle in counted(obstacles,'validation_obstacle_checks')):
             raise ValueError('Player body is outside map or intersects an obstacle')
         pending_void = any(isinstance(intent,dict) and intent.get('kind')=='void_death_candidate' and
                            isinstance(intent.get('payload'),dict) and
@@ -605,7 +614,8 @@ def validate_l2_state(state, definitions, *, boundary=False):
                 # the next phase-30 sweep then hits that wall at fraction 0.
                 # Arrow creation itself still checks the launch geometry.
                 if not (bounds[0] <= spatial['x'] < bounds[1] and bounds[2] <= spatial['z'] < bounds[3]) or any(
-                    ob[0] < spatial['x'] < ob[1] and ob[2] < spatial['z'] < ob[3] for ob in beds):
+                    ob[0] < spatial['x'] < ob[1] and ob[2] < spatial['z'] < ob[3]
+                    for ob in counted(beds,'validation_obstacle_checks')):
                     raise ValueError('Arrow is outside map or inside obstacle')
                 if not math.isclose(math.hypot(spatial['velocity_x'],spatial['velocity_z']),
                                     profile['arrow']['speed_per_tick'],rel_tol=1e-9,abs_tol=1e-9):
@@ -620,7 +630,8 @@ def validate_l2_state(state, definitions, *, boundary=False):
                 target = (cell['x'],cell['x']+1,cell['z'],cell['z']+1)
                 # Once created, an independent TNT keeps its fuse even if a
                 # different explosion removes the bridge below it.
-                if not _inside(target,bounds) or any(_overlap(target,ob) for ob in obstacles+regions):
+                if not _inside(target,bounds) or any(_overlap(target,ob)
+                        for ob in counted(obstacles+regions,'validation_obstacle_checks')):
                     raise ValueError('Invalid TNT position')
                 key = (cell['x'],cell['z'])
                 if key in tnt_cells: raise ValueError('Duplicate TNT cell')
@@ -640,7 +651,8 @@ def validate_l2_state(state, definitions, *, boundary=False):
         body = _center_box(entity['spatial'],profile['ground_items']['width'],profile['ground_items']['depth'])
         # A wall may be placed around an existing stationary item. Creation
         # still requires safe_ground; later terrain does not destroy inventory.
-        if entity['spatial']['y'] != profile['ground_items']['center_y'] or not _inside(body,bounds) or any(_overlap(body,ob) for ob in beds):
+        if entity['spatial']['y'] != profile['ground_items']['center_y'] or not _inside(body,bounds) or any(
+                _overlap(body,ob) for ob in counted(beds,'validation_obstacle_checks')):
             raise ValueError('Invalid ground entity position')
         if not _ground_supported(body,ground): raise ValueError('Ground entity is unsupported')
         for key in ('created_at','pickup_ready_at','expires_at'): integer(entity[key],key)

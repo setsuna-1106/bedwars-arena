@@ -3,6 +3,7 @@ from copy import deepcopy
 
 from .controls import _outcome
 from .geometry import AABB, Vec2
+from .geometry_work import counted
 from .l2_life import _require_phase
 from .legality import _pending_void
 from .messages import Intent, ScheduledTask
@@ -46,7 +47,7 @@ def complete_shoot(state,definitions,tick,player_id):
     terrain=Terrain.from_world(state,definitions.map.data)
     if (life['held_item']!='bow' or life['inventory'].get('arrow',0)<1 or
             not terrain.contains(origin) or not terrain.line_of_sight(start,origin) or
-            any(box.min_x<origin.x<box.max_x and box.min_z<origin.z<box.max_z for _,box in terrain.obstacles())):
+            any(box.min_x<origin.x<box.max_x and box.min_z<origin.z<box.max_z for _,box in terrain.iter_obstacles())):
         plan=ChangeSet.from_state(state); _end_action(plan,state,player,tick,'TARGET_INVALIDATED','interrupted')
         return plan
     plan=ChangeSet.from_state(state); updated=_end_action(plan,state,player,tick,'COMPLETED','completed')
@@ -93,10 +94,10 @@ def move_arrow(state,definitions,tick,entity_id):
     profile=definitions.profile.data; spatial=entity['spatial']; start=Vec2(spatial['x'],spatial['z'])
     delta=Vec2(spatial['velocity_x'],spatial['velocity_z']); terrain=Terrain.from_world(state,definitions.map.data)
     hits=[]
-    for key,box in terrain.obstacles():
+    for key,box in terrain.iter_obstacles():
         at=_point_entry(start,delta,box)
         if at is not None: hits.append((at,0,key,None))
-    for index,row in enumerate(definitions.scenario.data['players']):
+    for index,row in enumerate(counted(definitions.scenario.data['players'],'projectile_player_candidates')):
         player=state['players'][row['player_id']]
         if (player['life']['kind']!='alive' or player['team_id']==entity['source']['team_id'] or
                 _pending_void(state,player)):

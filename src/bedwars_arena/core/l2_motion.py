@@ -2,6 +2,7 @@
 from copy import deepcopy
 
 from .geometry import AABB, Vec2
+from .geometry_work import charge
 from .l2_life import _require_phase, effective_physics
 from .messages import Intent
 from .physics import move_player
@@ -17,7 +18,9 @@ class _BoundedTerrain(Terrain):
                ( (x1,z0-1,'boundary','east'), AABB(x1,x1+1,z0-1,z1+1)),
                ( (x0-1,z0-1,'boundary','north'), AABB(x0-1,x1+1,z0-1,z0)),
                ( (x0-1,z1,'boundary','south'), AABB(x0-1,x1+1,z1,z1+1)))
-        return tuple(sorted(super().obstacles()+edges,key=lambda pair:pair[0]))
+        values=super().obstacles()+edges
+        charge('boundary_obstacle_sort',len(values))
+        return tuple(sorted(values,key=lambda pair:pair[0]))
 
 
 def process_motion(state, definitions, tick):

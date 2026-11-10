@@ -21,7 +21,7 @@ class L2S4Engine(L2S3Engine):
             life=player['life']
             if life['kind']=='alive' and life['interaction'] is not None and life['interaction']['kind'] not in ('attack','consume','break_bed','shoot','place_tnt'):
                 raise WorldFault('Interaction is not supported by the S4 engine')
-        return WorldEngine.step(self)
+        return self._run_geometry_limited(lambda:WorldEngine.step(self))
 
     def _phase_plan(self,tick,phase):
         if phase==20: return process_controls(self._state,self.definitions,tick,enabled={'arrow','tnt'})

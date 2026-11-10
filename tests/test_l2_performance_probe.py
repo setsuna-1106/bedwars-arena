@@ -12,6 +12,7 @@ from bedwars_arena.core.transactions import ChangeSet, apply_plan
 from bedwars_arena.core.world import WorldEngine, WorldFault
 from bedwars_arena.interfaces.l2_visibility import L2Visibility
 from test_l2_life import LIMITS
+from test_l2_geometry_limit import geometry_limits
 from test_l2_transaction_limits import transaction_limits
 
 
@@ -117,6 +118,34 @@ class L2PerformanceProbeTests(unittest.TestCase):
         self.assertEqual((report['attempted'],report['successful_batches'],report['failed_batches']),(1,0,1))
         self.assertEqual(report['peak_attempted']['allocated_ids'],1)
         self.assertEqual(world.snapshot(),before)
+
+    def test_world_geometry_probe_matches_engine_counts_and_cleans_up(self):
+        limits=geometry_limits()
+        plain,_=probe.make_runner(self.definitions,'opening',instrumented=False,episode_limit=3,limits=limits)
+        measured,_=probe.make_runner(self.definitions,'opening',instrumented=True,episode_limit=3,limits=limits)
+        original=measured.world.step;meter=probe.WorldGeometryMeter();meter.attach(measured.world)
+        seen=[]
+        try:
+            plain.run()
+            while not measured.truncated:
+                measured.decision_step();seen.append(deepcopy(measured.world._last_geometry_work))
+        finally:meter.close()
+        self.assertEqual(measured.world.step,original)
+        report=meter.report();self.assertEqual(report['completed_ticks'],3)
+        self.assertEqual(report['last'],seen[-1])
+        self.assertEqual(report['peak_total'],max(row['total'] for row in seen))
+        self.assertEqual(plain.trace(),measured.trace())
+        probe.self_check(self.definitions,'opening',limits,True,True,True,True)
+
+    def test_world_geometry_probe_excludes_failed_tick(self):
+        limits=geometry_limits();limits['geometry_work_per_tick']=0
+        runner,_=probe.make_runner(self.definitions,'opening',instrumented=True,limits=limits)
+        meter=probe.WorldGeometryMeter();meter.attach(runner.world)
+        try:
+            with self.assertRaises(WorldFault):runner.decision_step()
+        finally:meter.close()
+        self.assertEqual(meter.report()['completed_ticks'],0)
+        self.assertIsNone(meter.report()['last'])
 
 
 if __name__=='__main__': unittest.main()

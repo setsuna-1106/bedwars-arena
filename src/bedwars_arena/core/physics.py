@@ -3,6 +3,7 @@ from dataclasses import dataclass
 import math
 
 from .geometry import AABB, Vec2, _open_axis_interval
+from .geometry_work import charge, counted
 from .terrain import Terrain
 
 
@@ -48,7 +49,7 @@ def _first_support_loss(start: Vec2, delta: Vec2, terrain: Terrain,
     decides whether the path remains supported.
     """
     intervals=[]
-    for x,z in terrain.ground:
+    for x,z in counted(terrain.ground,'support_path_cells'):
         ix=_open_axis_interval(start.x,delta.x,x-half_x,x+1+half_x)
         iz=_open_axis_interval(start.z,delta.z,z-half_z,z+1+half_z)
         if ix is None or iz is None:
@@ -56,10 +57,12 @@ def _first_support_loss(start: Vec2, delta: Vec2, terrain: Terrain,
         low,high=max(ix[0],iz[0]),min(ix[1],iz[1])
         if low < high and high >= 0 and low <= 1:
             intervals.append((low,high))
+    charge('support_interval_scan',len(intervals))
     ending=max((high for low,high in intervals if low < 0 < high),default=0.0)
     if ending == 0.0:
         return 0.0
-    for low,high in sorted(intervals):
+    charge('support_interval_sort',len(intervals))
+    for low,high in counted(sorted(intervals),'support_interval_candidates'):
         if low >= ending:
             break  # open intervals meeting only at an endpoint have no support there
         if high > ending:
@@ -120,7 +123,7 @@ def move_player(*, position: Vec2, direction: Vec2, knockback: Vec2,
             break
         iterations+=1
         hits=[]
-        for key,obstacle in terrain.obstacles():
+        for key,obstacle in terrain.iter_obstacles():
             hit=_swept_contact(location,remaining,obstacle,half_x,half_z,time_tol)
             if hit is not None:
                 hits.append((hit[0],key,hit[1],hit[2]))
