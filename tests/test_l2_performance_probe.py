@@ -6,10 +6,13 @@ import sys
 import unittest
 
 from bedwars_arena.core.l2_definitions import load_l2_definitions
+from bedwars_arena.core.l2_capacity import TRANSACTION_FIELDS, transaction_usage
 from bedwars_arena.core.terrain import Terrain
+from bedwars_arena.core.transactions import ChangeSet, apply_plan
 from bedwars_arena.core.world import WorldEngine, WorldFault
 from bedwars_arena.interfaces.l2_visibility import L2Visibility
 from test_l2_life import LIMITS
+from test_l2_transaction_limits import transaction_limits
 
 
 spec=importlib.util.spec_from_file_location('l2_performance_probe',
@@ -23,7 +26,7 @@ class L2PerformanceProbeTests(unittest.TestCase):
 
     def test_measured_opening_and_high_load_match_uninstrumented_runs(self):
         for scenario in ('opening','high-load'):
-            with self.subTest(scenario=scenario): probe.self_check(self.definitions,scenario,LIMITS,True,True)
+            with self.subTest(scenario=scenario): probe.self_check(self.definitions,scenario,LIMITS,True,True,True)
 
     def test_completed_tick_counter_matches_independent_profile(self):
         if sys.getprofile() is not None: self.skipTest('An external profiler is already active')
@@ -83,6 +86,37 @@ class L2PerformanceProbeTests(unittest.TestCase):
         finally:meter.close()
         self.assertEqual(meter.report()['completed_ticks'],0)
         self.assertIsNone(meter.report()['last'])
+
+    def test_transaction_peaks_match_independent_call_profile(self):
+        if sys.getprofile() is not None: self.skipTest('An external profiler is already active')
+        runner,_=probe.make_runner(self.definitions,'opening',instrumented=True,episode_limit=3)
+        original=runner.world._commit;meter=probe.TransactionMeter();meter.attach(runner.world);observed=[]
+        def profile(frame,event,arg):
+            if event=='call' and frame.f_code is apply_plan.__code__:
+                observed.append(transaction_usage(frame.f_locals['plan']))
+        sys.setprofile(profile)
+        try:runner.run()
+        finally:sys.setprofile(None);meter.close()
+        self.assertEqual(runner.world._commit,original)
+        report=meter.report();self.assertGreater(len(observed),0)
+        self.assertEqual(report['attempted'],len(observed))
+        self.assertEqual(report['successful_batches'],len(observed))
+        self.assertEqual((report['failed_batches'],report['unmeasured']),(0,0))
+        self.assertEqual(report['peak_successful'],{name:max(row[name] for row in observed)
+                                                     for name in TRANSACTION_FIELDS})
+
+    def test_transaction_meter_records_rejected_batch_without_mutating_state(self):
+        limits=transaction_limits();limits['transaction_limits']['allocated_ids']=0
+        runner,_=probe.make_runner(self.definitions,'opening',instrumented=False,limits=limits)
+        world=runner.world;before=world.snapshot();plan=ChangeSet.from_state(world.state);plan.allocate()
+        meter=probe.TransactionMeter();meter.attach(world)
+        try:
+            with self.assertRaisesRegex(ValueError,'allocated_ids'):world._commit(plan)
+        finally:meter.close()
+        report=meter.report()
+        self.assertEqual((report['attempted'],report['successful_batches'],report['failed_batches']),(1,0,1))
+        self.assertEqual(report['peak_attempted']['allocated_ids'],1)
+        self.assertEqual(world.snapshot(),before)
 
 
 if __name__=='__main__': unittest.main()

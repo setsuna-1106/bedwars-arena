@@ -9,7 +9,7 @@ import resource
 import time
 
 from bedwars_arena.agents.l2_scripts import make_l2_script_policies
-from bedwars_arena.core.l2_capacity import measure_l2_capacity
+from bedwars_arena.core.l2_capacity import TRANSACTION_FIELDS, measure_l2_capacity, transaction_usage
 from bedwars_arena.core.l2_definitions import load_l2_definitions
 from bedwars_arena.core.l2_match_engine import L2MatchEngine
 from bedwars_arena.core.terrain import Terrain
@@ -57,6 +57,49 @@ class WorkMeter:
 
     def report(self):
         return {'last':self.last,'peak':self.peak,'observed_ticks':self.observed_ticks}
+
+
+class TransactionMeter:
+    """Measure attempted and successful internal batches without changing them."""
+    _missing=object()
+
+    def __init__(self):
+        self.attempted=0;self.successful=0;self.failed=0;self.unmeasured=0
+        self.peak_attempted={name:0 for name in TRANSACTION_FIELDS}
+        self.peak_successful={name:0 for name in TRANSACTION_FIELDS}
+        self._world=None;self._previous=None
+
+    def attach(self,world):
+        if self._world is not None: raise ValueError('Transaction meter is already active')
+        original=world._commit;self._world=world
+        self._previous=world.__dict__.get('_commit',self._missing)
+        def commit(plan):
+            self.attempted+=1
+            try: usage=transaction_usage(plan)
+            except Exception:
+                self.unmeasured+=1;usage=None
+            if usage is not None:
+                for name,value in usage.items():self.peak_attempted[name]=max(self.peak_attempted[name],value)
+            try: result=original(plan)
+            except Exception:
+                self.failed+=1
+                raise
+            self.successful+=1
+            if usage is not None:
+                for name,value in usage.items():self.peak_successful[name]=max(self.peak_successful[name],value)
+            return result
+        world._commit=commit
+
+    def close(self):
+        if self._world is not None:
+            if self._previous is self._missing:delattr(self._world,'_commit')
+            else:self._world._commit=self._previous
+            self._world=None;self._previous=None
+
+    def report(self):
+        return {'attempted':self.attempted,'successful_batches':self.successful,'failed_batches':self.failed,
+                'unmeasured':self.unmeasured,'peak_attempted':dict(self.peak_attempted),
+                'peak_successful':dict(self.peak_successful)}
 
 
 class GeometryMeter:
@@ -164,7 +207,7 @@ def make_runner(definitions,scenario,*,instrumented,episode_limit=20000,limits=L
     return runner,timings
 
 
-def sample(runner,timings,elapsed,work_meter,measure_capacity=False,geometry_meter=None):
+def sample(runner,timings,elapsed,work_meter,measure_capacity=False,geometry_meter=None,transaction_meter=None):
     snapshot=runner.match.snapshot(); state=snapshot['world']['state']; execution=state['execution']
     entities=Counter(item['kind'] for item in state['entities'].values())
     refs={team:len(value['instances']) for team,value in snapshot['public_references']['teams'].items()}
@@ -179,6 +222,7 @@ def sample(runner,timings,elapsed,work_meter,measure_capacity=False,geometry_met
             'public_references_by_team':refs,'rounds_recorded':len(runner.rounds),'frames_recorded':len(runner.frames),
             'work_items_per_tick':None if work_meter is None else work_meter.report(),
             'geometry_work':None if geometry_meter is None else geometry_meter.report(),
+            'transaction_work':None if transaction_meter is None else transaction_meter.report(),
             'timings':deepcopy(timings.values)}
     if measure_capacity:
         records={key:getattr(runner,key) for key in ('rounds','frames','external_inputs','snapshots')}
@@ -186,18 +230,22 @@ def sample(runner,timings,elapsed,work_meter,measure_capacity=False,geometry_met
     return result
 
 
-def self_check(definitions,scenario,limits,measure_work,measure_geometry=False):
+def self_check(definitions,scenario,limits,measure_work,measure_geometry=False,measure_transactions=False):
     plain,_=make_runner(definitions,scenario,instrumented=False,episode_limit=5,limits=limits)
     measured,_=make_runner(definitions,scenario,instrumented=True,episode_limit=5,limits=limits)
     plain.run();meter=WorkMeter() if measure_work else None
     if meter is not None: meter.attach(measured.world)
     geometry=GeometryMeter() if measure_geometry else None
     if geometry is not None: geometry.attach(measured.world,measured.match)
+    transactions=TransactionMeter() if measure_transactions else None
+    if transactions is not None: transactions.attach(measured.world)
     try: measured.run()
     finally:
         if geometry is not None: geometry.close()
+        if transactions is not None: transactions.close()
     if meter is not None and meter.observed_ticks!=5: raise ValueError('Work meter missed a completed tick')
     if geometry is not None and geometry.completed_ticks!=5: raise ValueError('Geometry meter missed a completed tick')
+    if transactions is not None and transactions.unmeasured: raise ValueError('Transaction meter missed a batch')
     if plain.trace()!=measured.trace(): raise ValueError('Probe changed recorded behavior')
 
 
@@ -211,20 +259,25 @@ def main():
     parser.add_argument('--measure-work',action='store_true',help='Record deterministic work for completed ticks')
     parser.add_argument('--measure-capacity',action='store_true',help='Sample logical counts and UTF-8 sizes')
     parser.add_argument('--measure-geometry',action='store_true',help='Count visibility and geometry work')
+    parser.add_argument('--measure-transactions',action='store_true',help='Measure per-transaction counts and bytes')
     args=parser.parse_args()
     if not 0<args.wall_seconds<=1800 or args.sample_every<1: parser.error('Invalid measurement budget')
     limits=LIMITS if args.limits is None else json.loads(Path(args.limits).read_text(encoding='utf-8'))
-    definitions=load_l2_definitions(); self_check(definitions,args.scenario,limits,args.measure_work,args.measure_geometry)
+    definitions=load_l2_definitions(); self_check(definitions,args.scenario,limits,args.measure_work,
+                                                  args.measure_geometry,args.measure_transactions)
     root=Path(args.output); root.mkdir(parents=True,exist_ok=False)
     runner,timings=make_runner(definitions,args.scenario,instrumented=True,limits=limits)
     work_meter=WorkMeter() if args.measure_work else None;start=time.perf_counter();failure=None
     if work_meter is not None: work_meter.attach(runner.world)
     geometry_meter=GeometryMeter() if args.measure_geometry else None
     if geometry_meter is not None: geometry_meter.attach(runner.world,runner.match)
+    transaction_meter=TransactionMeter() if args.measure_transactions else None
+    if transaction_meter is not None: transaction_meter.attach(runner.world)
     try:
         with (root/'samples.jsonl').open('x',encoding='utf-8') as stream:
             def write_sample():
-                value=sample(runner,timings,time.perf_counter()-start,work_meter,args.measure_capacity,geometry_meter)
+                value=sample(runner,timings,time.perf_counter()-start,work_meter,args.measure_capacity,
+                             geometry_meter,transaction_meter)
                 stream.write(json.dumps(value,ensure_ascii=False,allow_nan=False)+'\n');stream.flush()
             write_sample()
             try:
@@ -236,6 +289,7 @@ def main():
             write_sample()
     finally:
         if geometry_meter is not None: geometry_meter.close()
+        if transaction_meter is not None: transaction_meter.close()
     elapsed=time.perf_counter()-start
     if failure is None and not (runner.terminated or runner.truncated):
         with (root/'checkpoint.json').open('x',encoding='utf-8') as out:
@@ -248,9 +302,11 @@ def main():
              'work_items_per_tick':None if work_meter is None else work_meter.report(),
              'capacity_measurement':args.measure_capacity,
              'geometry_work':None if geometry_meter is None else geometry_meter.report(),
+             'transaction_work':None if transaction_meter is None else transaction_meter.report(),
              'limitations':['Sampling is periodic; transient structure maxima may be missed.',
                             'Work counts cover completed ticks only; the meter adds some overhead.',
                             'Geometry obstacle candidates count returned entries per query; observer and support counts are upper bounds.',
+                            'Successful transaction batches may belong to a later faulted tick; transaction instrumentation adds encoding overhead.',
                             'Monitoring overhead and concurrent system load affect elapsed time.']}
     (root/'summary.json').write_text(json.dumps(summary,ensure_ascii=False,indent=2,allow_nan=False)+'\n',encoding='utf-8')
     print(json.dumps(summary,ensure_ascii=False,indent=2)); return 1 if failure else 0
