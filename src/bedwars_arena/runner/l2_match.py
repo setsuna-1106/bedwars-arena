@@ -228,21 +228,26 @@ class L2MatchRunner:
                 'terminated':self.terminated,'truncated':self.truncated,'result':deepcopy(state['result']),
                 'rewards':self.rewards(),'failure':deepcopy(self.failure)}
 
-    def trace(self):
-        """Return internal evidence; it contains full snapshots and is not policy input."""
+    def _trace_record(self,*,detached):
+        """Build a private write view, or a fully detached public record."""
         if not (self.terminated or self.truncated or self.failure is not None):
             raise ValueError('Only a finished or faulted episode has a complete trace')
-        final=deepcopy(self._failure_snapshot) if self.failure is not None else self.match.snapshot()
+        copy_value=deepcopy if detached else lambda value:value
+        final=copy_value(self._failure_snapshot) if self.failure is not None else self.match.snapshot()
         return {'kind':'bedwars-l2-run-trace','schema_version':1,'runtime':runtime_info(),
-                'definition_ref':deepcopy(self.initial_snapshot['world']['definition_ref']),
+                'definition_ref':copy_value(self.initial_snapshot['world']['definition_ref']),
                 'definitions':{name:getattr(self.world.definitions,name).data for name in ('profile','map','scenario')},
-                'policies':deepcopy(self.identities),'soft_timeout_ms':self.timeout_ms,
-                'initial_snapshot':deepcopy(self.initial_snapshot),'final_snapshot':final,
-                'initial_events':deepcopy(self.initial_events),
-                'rounds':deepcopy(self.rounds),'frames':deepcopy(self.frames),
-                'external_inputs':deepcopy(self.external_inputs),'snapshots':deepcopy(self.snapshots),
-                'startup_errors':deepcopy(self._startup_errors),'end_errors':deepcopy(self._end_errors),
+                'policies':copy_value(self.identities),'soft_timeout_ms':self.timeout_ms,
+                'initial_snapshot':copy_value(self.initial_snapshot),'final_snapshot':final,
+                'initial_events':copy_value(self.initial_events),
+                'rounds':copy_value(self.rounds),'frames':copy_value(self.frames),
+                'external_inputs':copy_value(self.external_inputs),'snapshots':copy_value(self.snapshots),
+                'startup_errors':copy_value(self._startup_errors),'end_errors':copy_value(self._end_errors),
                 'summary':self.summary()}
+
+    def trace(self):
+        """Return internal evidence; it contains full snapshots and is not policy input."""
+        return self._trace_record(detached=True)
 
     def checkpoint(self):
         """Capture a live episode only when every policy serializes its session."""
@@ -355,12 +360,13 @@ class L2MatchRunner:
 
     def write_trace(self,directory):
         """Atomically publish the internal trace; never overwrite an existing run."""
-        record=self.trace(); target=Path(directory); target.parent.mkdir(parents=True,exist_ok=True)
+        record=self._trace_record(detached=False); target=Path(directory); target.parent.mkdir(parents=True,exist_ok=True)
         if target.exists(): raise FileExistsError(f'Run directory already exists: {target}')
         staging=Path(tempfile.mkdtemp(prefix=f'.{target.name}-',dir=target.parent))
         try:
-            (staging/'trace.json').write_text(json.dumps(record,ensure_ascii=False,sort_keys=True,
-                separators=(',',':'),allow_nan=False)+'\n',encoding='utf-8')
+            with (staging/'trace.json').open('w',encoding='utf-8') as output:
+                json.dump(record,output,ensure_ascii=False,sort_keys=True,separators=(',',':'),allow_nan=False)
+                output.write('\n')
             if target.exists(): raise FileExistsError(f'Run directory already exists: {target}')
             os.rename(staging,target)
         except Exception:
