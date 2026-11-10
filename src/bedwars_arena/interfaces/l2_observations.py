@@ -4,7 +4,9 @@ import json
 import math
 
 from bedwars_arena.core.l2_state import L2Boundary, validate_l2_state
+from bedwars_arena.core.l2_capacity import _json_exceeds_limit
 from bedwars_arena.core.geometry_work import counted, geometry_work
+from bedwars_arena.core.world_state import runtime_info
 from bedwars_arena.core.world import WorldFault
 from bedwars_arena.core.time import identifier, integer
 from bedwars_arena.core.l2_traps import INTERNAL_TO_PUBLIC
@@ -331,9 +333,25 @@ class L2MatchBoundary:
                 'truncated':published['tick']-self._start_tick>=self._limit}
 
     def snapshot(self):
-        current=self._published_state()['execution']['round']
+        state=self._published_state();current=state['execution']['round']
         if current is not None and not current['sealed']:
             raise ValueError('Cannot snapshot an unsealed match boundary')
+        limit=state['execution_limits'].get('match_snapshot_utf8_bytes')
+        if limit is not None:
+            # Borrow only immutable, engine-owned data for the size preflight.
+            # A successful result below still contains independent copies.
+            world={'kind':'bedwars-l2-world-boundary','schema_version':2,'runtime':runtime_info(),
+                   'boundary_revision':'l2-s5-1','boundary_engine':self._world.boundary_engine,
+                   'definition_ref':state['definition_ref'],'state':state}
+            view={'kind':'bedwars-l2-match-boundary','schema_version':1,'world':world,
+                  'public_references':self._references._data,
+                  'episode':{'start_tick':self._start_tick,'limit_ticks':self._limit,'decision_interval':self._interval}}
+            if _json_exceeds_limit(view,limit):
+                error=ValueError('L2 match snapshot utf8_bytes budget exceeded')
+                fail=getattr(self._world,'_fail_boundary',None)
+                if callable(fail) and getattr(self._world,'fault',None) is None:
+                    fail('creating match snapshot',error)
+                raise error
         return {'kind':'bedwars-l2-match-boundary','schema_version':1,'world':self._world.snapshot(),
                 'public_references':self._references.data,
                 'episode':{'start_tick':self._start_tick,'limit_ticks':self._limit,'decision_interval':self._interval}}
@@ -350,5 +368,9 @@ class L2MatchBoundary:
         if not isinstance(world_type,type) or not issubclass(world_type,L2Boundary):
             raise ValueError('Invalid L2 world type')
         world=world_type.restore(snapshot['world'],definitions)
-        return cls(world,episode_limit_ticks=episode['limit_ticks'],decision_interval=episode['decision_interval'],
-                   start_tick=episode['start_tick'],references=snapshot['public_references'])
+        match=cls(world,episode_limit_ticks=episode['limit_ticks'],decision_interval=episode['decision_interval'],
+                  start_tick=episode['start_tick'],references=snapshot['public_references'])
+        limit=match._published_state()['execution_limits'].get('match_snapshot_utf8_bytes')
+        if limit is not None and _json_exceeds_limit(snapshot,limit):
+            raise ValueError('L2 match snapshot utf8_bytes budget exceeded')
+        return match

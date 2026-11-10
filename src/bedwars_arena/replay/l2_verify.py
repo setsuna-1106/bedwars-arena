@@ -94,6 +94,7 @@ def _verify_trace(trace,definitions,*,from_tick=None,allow_active=False,observer
     """Replay recorded requests, never policies; snapshots must be indexed boundaries.
 
     Engine failures during opening, observation, external input and advance are reproduced.
+    The deterministic match-snapshot byte limit is also reproduced at recording.
     Policy/collection failures can only verify the saved boundary, not the
     original callback failure.
     Starting from a later snapshot verifies only its suffix.
@@ -124,7 +125,9 @@ def _verify_trace(trace,definitions,*,from_tick=None,allow_active=False,observer
             failure['stage'] not in ('policy_validation','round_open','round_observation','round_collection',
                                      'external_input','advance','recording')):
         raise ValueError('Invalid L2 failure record')
-    if failure is not None and failure['stage']=='recording':
+    if failure is not None and failure['stage']=='recording' and (
+            failure['type']!='WorldFault' or failure['message']!=
+            'World failed while creating match snapshot: L2 match snapshot utf8_bytes budget exceeded'):
         raise ValueError('L2 recording failure cannot yet be replay-verified')
     initial=trace['initial_snapshot']; start=initial['world']['state']['tick'] if from_tick is None else from_tick
     initial_events=sorted((event for value in initial['world']['state']['execution']['seen_messages'].values()
@@ -253,6 +256,21 @@ def _verify_trace(trace,definitions,*,from_tick=None,allow_active=False,observer
             _compare(failure,actual,match._published_state()['tick'],'$.failure'); reproduced=True
         else:
             raise ReplayMismatch(match._published_state()['tick'],'$.failure','recorded engine failure','advance succeeded')
+    if failure is not None and failure['stage']=='recording':
+        prior=match.snapshot()
+        if round_cursor<len(trace['rounds']):
+            if round_cursor+1!=len(trace['rounds']):raise ValueError('Unconsumed L2 rounds before recording failure')
+            _replay_round(match,trace['rounds'][round_cursor],roster,match._published_state()['tick']);round_cursor+=1
+        match.advance()
+        try:
+            match.snapshot()
+        except Exception as error:
+            actual={'type':type(error).__name__,'message':str(error),'tick':match._published_state()['tick'],
+                    'stage':'recording'}
+            _compare(failure,actual,match._published_state()['tick'],'$.failure');reproduced=True
+        else:
+            raise ReplayMismatch(match._published_state()['tick'],'$.failure','recorded snapshot failure','snapshot succeeded')
+        _compare(trace['final_snapshot'],prior,prior['world']['state']['tick'],'$.final_snapshot');final_checked=True
     if round_cursor!=len(trace['rounds']): raise ValueError('Unconsumed L2 rounds')
     if not final_checked:
         _compare(trace['final_snapshot'],match.snapshot(),match._published_state()['tick'],'$.final_snapshot')
