@@ -1,5 +1,7 @@
 # L2：自然终局与赛程边界
 
+> 阶段历史记录；后续实现与当前验收状态见[进度汇总](current-status.md)。
+
 `L2MatchEngine` 在 S2–S5 的受控机制上接入自然淘汰、全局毁床和 Game End。它仍只接受显式 `temporary_test` 容量；尚未提供正式对局 Runner，`validate-l2` 继续返回 `simulation_available=false`。
 
 - 参赛队伍按仍存活或等待复活的成员判断；仅剩一队为淘汰获胜，零队为同时淘汰平局。终局后世界和 episode 均拒绝继续推进或接收输入。

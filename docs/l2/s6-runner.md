@@ -1,5 +1,7 @@
 # L2 S6：受控 Runner、记录与恢复
 
+> 阶段历史记录；后续实现与当前验收状态见[进度汇总](current-status.md)。
+
 状态：**S6 进行中**。`L2MatchRunner` 连接 `L2MatchEngine` 与四队十二个独立策略会话，仍只使用显式 `temporary_test` 容量；它不是正式 `run-l2` 入口。策略回调只收到各自的授权观察；完整世界和公开引用映射只存在于内部对局边界及诊断记录。
 
 - Runner 从同一边界收集观察，只向 `action_required=true` 的存活席位请求动作；等待复活及淘汰席位保留会话，最终仍收到所属队伍的结果奖励。对局中策略名和版本固定；`decision_interval>1` 仍逐 tick 推进，并在自然终局或外部时限立即停止。
