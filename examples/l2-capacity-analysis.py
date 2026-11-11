@@ -4,6 +4,9 @@ import json
 from pathlib import Path
 
 from bedwars_arena.core.l2_definitions import load_l2_definitions
+from bedwars_arena.core.l2_state import validate_limits
+from bedwars_arena.runner.l2_match import (L2MatchRunner, _external_record_reservation,
+                                           _round_record_reservation)
 
 
 def analyze(definitions,*,horizon,packet_bytes):
@@ -46,12 +49,72 @@ def analyze(definitions,*,horizon,packet_bytes):
                 'These conditional estimates do not constitute a formal execution configuration.']}
 
 
+def analyze_execution_limits(definitions,limits,*,horizon,decision_interval=1,snapshot_interval=500):
+    """Expose conservative input and record bounds for a fresh standard run."""
+    for value in (horizon,decision_interval,snapshot_interval):
+        if type(value) is not int or value<1:raise ValueError('Intervals and horizon must be positive integers')
+    limits=validate_limits(limits)
+    if limits['schema_version']<17:raise ValueError('Aggregate L2 input limits require schema 17 or newer')
+    players=len(definitions.scenario.data['players'])
+    rounds=(horizon+decision_interval-1)//decision_interval
+    requests=limits['input_shape_limits']['requests_per_packet']
+    fallback=len(L2MatchRunner._fallback('seat','round'))
+    extras=limits['input_record_counts']['external_inputs']
+    round_reserve=_round_record_reservation(limits,players)
+    external_reserve=_external_record_reservation(limits)
+    indexed=1+horizon//snapshot_interval
+    primary_upper=rounds*players*(requests+fallback)
+    external_upper=extras*requests
+    return {'horizon_ticks':horizon,'decision_interval_ticks':decision_interval,
+            'snapshot_interval_ticks':snapshot_interval,'players':players,'rounds_upper':rounds,
+            'input':{'requests_per_primary_upper':requests,'fallback_requests_per_seat':fallback,
+                     'primary_and_fallback_request_entries_upper':primary_upper,
+                     'external_packet_record_cap':extras,
+                     'external_request_entries_upper':external_upper,
+                     'combined_request_entries_upper':primary_upper+external_upper,
+                     'combined_message_and_request_ledger_cap':limits['seen_messages_and_requests'],
+                     'player_round_utf8_bytes':limits['input_aggregate_limits']['player_round_utf8_bytes'],
+                     'round_utf8_bytes':limits['input_aggregate_limits']['round_utf8_bytes']},
+            'records':{'round_count_cap':limits['input_record_counts']['rounds'],
+                       'round_count_covers_horizon':limits['input_record_counts']['rounds']>=rounds,
+                       'round_reservation_bytes':round_reserve,
+                       'round_budget_bytes':limits['round_record_utf8_bytes'],
+                       'rounds_guaranteed_if_each_uses_full_reservation':limits['round_record_utf8_bytes']//round_reserve,
+                       'round_bytes_for_all_full_reservations':rounds*round_reserve,
+                       'external_reservation_bytes':external_reserve,
+                       'external_budget_bytes':limits['external_record_utf8_bytes'],
+                       'externals_guaranteed_if_each_uses_full_reservation':limits['external_record_utf8_bytes']//external_reserve,
+                       'frame_count_cap':limits['frame_record_limits']['count'],
+                       'frame_count_covers_horizon':limits['frame_record_limits']['count']>=horizon,
+                       'snapshot_index_count_upper':indexed,
+                       'snapshot_index_count_cap':limits['snapshot_index_limits']['count'],
+                       'snapshot_count_covers_horizon':limits['snapshot_index_limits']['count']>=indexed,
+                       'snapshot_index_bytes_cap':limits['snapshot_index_limits']['utf8_bytes'],
+                       'single_match_snapshot_bytes_cap':limits['match_snapshot_utf8_bytes']},
+            'assumptions':[
+                'A fresh episode uses the fixed roster, one primary packet per active seat per decision and at most one two-request fallback.',
+                'External entries use the total configured record count; bounds include rejected and duplicate attempts and may not be jointly reachable.',
+                'Request-entry bounds cover individually processed items, not the contents of an oversized raw packet rejected as a whole.',
+                'Request-entry upper bounds ignore envelope bytes and other limits; they are not expected traffic or a proof that capacity will be reached.',
+                'Full-reservation counts are sufficient guarantees; smaller actual records can permit more entries, so exceeding them does not imply failure.',
+                'Count coverage alone does not guarantee byte, work, memory, disk, callback or gameplay capacity.',
+                'This analysis neither creates nor approves a formal execution profile.']}
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--horizon',type=int,default=18000)
     parser.add_argument('--packet-bytes',type=int,required=True)
+    parser.add_argument('--limits',help='Optional schema 17+ execution limits JSON to analyze')
+    parser.add_argument('--decision-interval',type=int,default=1)
+    parser.add_argument('--snapshot-interval',type=int,default=500)
     parser.add_argument('--output',help='Optional new JSON result')
-    args=parser.parse_args();result=analyze(load_l2_definitions(),horizon=args.horizon,packet_bytes=args.packet_bytes)
+    args=parser.parse_args();definitions=load_l2_definitions()
+    result=analyze(definitions,horizon=args.horizon,packet_bytes=args.packet_bytes)
+    if args.limits:
+        limits=json.loads(Path(args.limits).read_text(encoding='utf-8'))
+        result['execution_limits']=analyze_execution_limits(definitions,limits,horizon=args.horizon,
+            decision_interval=args.decision_interval,snapshot_interval=args.snapshot_interval)
     text=json.dumps(result,ensure_ascii=False,indent=2,allow_nan=False)+'\n'
     if args.output:
         target=Path(args.output);target.parent.mkdir(parents=True,exist_ok=True)

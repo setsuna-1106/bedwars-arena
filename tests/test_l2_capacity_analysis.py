@@ -1,5 +1,6 @@
 """Capacity estimates must expose their assumptions and use the L2 rules."""
 import importlib.util
+import json
 from pathlib import Path
 import unittest
 
@@ -29,6 +30,33 @@ class L2CapacityAnalysisTests(unittest.TestCase):
         for horizon,packet_bytes in ((0,4096),(1,0),(True,4096),(1,True)):
             with self.subTest(horizon=horizon,packet_bytes=packet_bytes), self.assertRaises(ValueError):
                 analysis.analyze(definitions,horizon=horizon,packet_bytes=packet_bytes)
+
+    def test_current_input_and_record_bounds_keep_their_assumptions(self):
+        limits=json.loads((Path(__file__).resolve().parents[1]/'examples'/'l2-temporary-limits-v18.json').read_text())
+        result=analysis.analyze_execution_limits(load_l2_definitions(),limits,horizon=18000)
+        self.assertEqual(result['rounds_upper'],18000)
+        self.assertEqual(result['input']['primary_and_fallback_request_entries_upper'],7344000)
+        self.assertEqual(result['input']['external_request_entries_upper'],3200000)
+        self.assertEqual(result['input']['combined_request_entries_upper'],10544000)
+        self.assertEqual(result['records']['round_reservation_bytes'],4587520)
+        self.assertEqual(result['records']['rounds_guaranteed_if_each_uses_full_reservation'],217)
+        self.assertEqual(result['records']['externals_guaranteed_if_each_uses_full_reservation'],254)
+        self.assertEqual(result['records']['snapshot_index_count_upper'],37)
+        self.assertTrue(result['records']['round_count_covers_horizon'])
+        self.assertTrue(result['records']['frame_count_covers_horizon'])
+        self.assertTrue(result['records']['snapshot_count_covers_horizon'])
+        self.assertTrue(result['assumptions'])
+
+    def test_execution_intervals_and_invalid_values(self):
+        limits=json.loads((Path(__file__).resolve().parents[1]/'examples'/'l2-temporary-limits-v18.json').read_text())
+        definitions=load_l2_definitions()
+        result=analysis.analyze_execution_limits(definitions,limits,horizon=10,decision_interval=3,snapshot_interval=4)
+        self.assertEqual((result['rounds_upper'],result['records']['snapshot_index_count_upper']),(4,3))
+        for name,value in (('horizon',True),('decision_interval',0),('snapshot_interval',-1)):
+            kwargs={'horizon':10,'decision_interval':1,'snapshot_interval':5};kwargs[name]=value
+            with self.subTest(name=name),self.assertRaises(ValueError):
+                analysis.analyze_execution_limits(definitions,limits,**kwargs)
+        with self.assertRaises(ValueError):analysis.analyze_execution_limits(definitions,LIMITS,horizon=10)
 
     def test_late_packets_can_add_distinct_history_beyond_first_packet(self):
         world=L2Boundary.create(load_l2_definitions(),seed=91,limits=LIMITS,match_id='late-capacity')
