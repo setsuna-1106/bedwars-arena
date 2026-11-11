@@ -38,3 +38,5 @@ OPENBLAS_NUM_THREADS=1 venv/bin/python examples/l2-standard-matrix-report.py \
 ## 玩家破床事件时间字段
 
 矩阵与单局审计此前错误地从事实事件读取 `tick`；L2 已提交事实实际使用 `happened_at`。因此出现玩家归属破床时，旧审计会报错而不是汇总该事件。现已修正两个审计入口，并使用真实引擎、受控预置生成的 tick 41 玩家破床及从零重放回归验证；该预置不计入标准局矩阵。矩阵和单局审计各自的既有短记录测试也已通过。
+
+当前候选脚本已更新为 `1.1`，毁床后的追击行为与受控验证见[脚本终局追击](endgame-script-policy.md)。新版计划保存在 `artifacts/l2-standard-matrix-candidate-v6/`，仅生成 24 组配置，没有启动任何案例；旧首局仍使用其冻结的 `1.0` 脚本。

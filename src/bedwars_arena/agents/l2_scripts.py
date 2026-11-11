@@ -56,7 +56,7 @@ def _sight(observation,start,end,*,ignore=None):
 
 
 class _Script:
-    name='l2-script'; version='1.0'
+    name='l2-script'; version='1.1'
 
     def __init__(self,*,builder_id=None):
         self.builder_id=builder_id; self.player_id=None; self.team_id=None
@@ -191,6 +191,26 @@ class _Script:
         return next(generator['position'] for generator in observation['static_map']['generators']
                     if generator['team_id']==self.team_id and generator['kind']=='base_iron')
 
+    def _seek_opponent(self,observation,me,requests):
+        """Pursue visible enemies or an active team's public base location."""
+        self._cancel_interaction(observation,requests)
+        position=me['position'];visible=observation['visible_enemies']
+        if visible:
+            enemy=min(visible,key=lambda item:((item['position']['x']-position['x'])**2+
+                                               (item['position']['z']-position['z'])**2,item['player_id']))
+            self._go(observation,me,requests,(enemy['position']['x'],enemy['position']['z']),tolerance=1.5)
+            return
+        own=self._own_definition(observation);direction=_DIRECTIONS.index(own['direction'])
+        public={team['team_id']:team for team in observation['teams']}
+        teams=observation['static_map']['teams']
+        target=next((team for offset in range(1,4) for team in teams
+                     if team['direction']==_DIRECTIONS[(direction+offset)%4] and
+                        not public[team['team_id']]['eliminated']),None)
+        if target is None:
+            self._movement(observation,requests,(0,0));return
+        bed=target['bed']
+        self._go(observation,me,requests,(bed['x']+0.5,bed['z']+0.5),tolerance=0.35)
+
     def act(self,observation):
         if not observation['action_required']: return []
         if self.player_id is None: self.player_id=observation['self_player_id']; self.team_id=observation['team_id']
@@ -201,7 +221,10 @@ class _Script:
             self.life_index=me['life_index']; self.move=None; self.pending_move=None
             self.interaction=None; self.pending_interaction=None; self.pending_buy=None; self.bridge_index=0
         self._feedback(observation); requests=[]
-        if not self._combat(observation,me,requests): self._decide(observation,me,requests)
+        if not self._combat(observation,me,requests):
+            if all(team['bed_status']=='destroyed' for team in observation['teams']):
+                self._seek_opponent(observation,me,requests)
+            else:self._decide(observation,me,requests)
         return requests
 
 
@@ -281,7 +304,7 @@ class ToolRaider(_Script):
         enemy=next((team for offset in range(1,4) for team in teams
                     if team['direction']==order[(direction+offset)%4] and public[team['team_id']]['bed_status']=='present'),None)
         if enemy is None:
-            self._cancel_interaction(observation,requests); self._movement(observation,requests,(0,0)); return
+            self._seek_opponent(observation,me,requests); return
         bed=enemy['bed']; target=(bed['x']+0.5,bed['z']+0.5)
         origin=Vec2(me['position']['x'],me['position']['z']); end=Vec2(*target)
         if math.hypot(origin.x-end.x,origin.z-end.z)<=2.9 and _sight(observation,origin,end,ignore=(bed['x'],bed['z'])):
