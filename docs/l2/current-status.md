@@ -12,7 +12,7 @@
 
 最新一次待执行任务校验优化因完整校验变慢而撤回，测量与限制见[性能试验](task-validation-experiment.md)。
 
-首个标准新局在 `artifacts/l2-standard-first-formal-v1/` 留存逐 50 tick 的进度和周期检查点；是否结束以该目录的实际进度、最终摘要和完整重放结果为准。该局固定在代码 SHA-256 `dcf3713d24f40edf71259328018458eee6790d1e84ded05c4cbe73f5f5f86bfb` 的独立环境；当前[反馈窗口优化](feedback-window-performance.md)后的代码 SHA-256 是 `d6995f52ac035dd0d2be656eb86123b0b163e555ca904e2f1760934c27c7c401`。经预置扩展的中间版本逐次对照，三个版本标准开局前 100 tick 均一致，但旧快照和记录仍只能用原运行时恢复，不能以短程对照冒充完整局验证。
+首个标准新局原进程在 tick 9300 后退出，未形成终局摘要；已从 tick 9000 检查点按原环境[续接并校验前缀](first-standard-resume.md)。原记录及续接结果分目录保存，是否结束以续接目录的实际进度、最终摘要和完整重放结果为准。该局固定在代码 SHA-256 `dcf3713d24f40edf71259328018458eee6790d1e84ded05c4cbe73f5f5f86bfb` 的独立环境；当前[反馈窗口优化](feedback-window-performance.md)后的代码 SHA-256 是 `d6995f52ac035dd0d2be656eb86123b0b163e555ca904e2f1760934c27c7c401`。经预置扩展的中间版本逐次对照，三个版本标准开局前 100 tick 均一致，但旧快照和记录仍只能用原运行时恢复，不能以短程对照冒充完整局验证。
 
 首局结束并完成驱动重放后，可使用[单局审计工具](first-standard-audit.md)汇总结果；旧驱动的重放没有绑定 trace 哈希，审计会明确标注。
 

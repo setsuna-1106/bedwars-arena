@@ -6,8 +6,8 @@
 
 ```sh
 OPENBLAS_NUM_THREADS=1 artifacts/l2-formal-capacity-v2/isolated/bin/python \
-  examples/l2-standard-trial-report.py artifacts/l2-standard-first-formal-v1 \
-  --output artifacts/l2-standard-first-formal-v1-audit.json
+  examples/l2-standard-trial-report.py artifacts/l2-standard-first-formal-resume-t9000-v1 \
+  --output artifacts/l2-standard-first-formal-resume-t9000-v1-audit.json
 ```
 
 工具只接受已写出 `record_verified` 的记录；进行中的检查点不能冒充结果。短诊断会标明截断，不能通过标准局验收。事件和策略统计来自实际记录，报告同时测量终局边界的容量用量和 trace 文件大小，不把文件大小当作进程内存。`world_seconds` 是对局推进耗时，`export_and_replay_seconds` 包括记录导出和驱动从零重放。若记录由检查点续接，`world_seconds` 只计本次输出目录开始后的推进，不含先前尝试及续接前的重建耗时，`resume_from` 会列出来源。
