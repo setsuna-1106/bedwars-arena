@@ -55,6 +55,12 @@ def _frame_size_after(frame,count,current_bytes,limits):
     return current_bytes+_chunked_json_size(frame)
 
 
+def _reserve_input_record(name,count,limits):
+    """Fail before receiving input if its record slot cannot be retained."""
+    if limits is not None and count>=limits[name]:
+        raise ValueError(f'L2 {name} record count budget exceeded')
+
+
 class L2MatchRunner:
     """Run one explicitly bounded episode; this is not the formal L2 CLI."""
     def __init__(self,match,policies,*,soft_timeout_ms,snapshot_interval_ticks=None,_start_callbacks=True):
@@ -143,6 +149,14 @@ class L2MatchRunner:
         state=self.match._published_state(); current=state['execution']['round']
         if current is not None and current['observed_tick']==state['tick'] and not current['sealed']:
             raise ValueError('Runner cannot record external input during an unsealed round')
+        try:
+            _reserve_input_record('external_inputs',len(self.external_inputs),
+                                  state['execution_limits'].get('input_record_counts'))
+        except ValueError as error:
+            self.failure={'type':type(error).__name__,'message':str(error),'tick':state['tick'],
+                          'stage':'external_record_reservation'}
+            self._failure_snapshot=deepcopy(self._last_complete_snapshot);self._close()
+            raise
         tick=state['tick']; encoded=encode_packet(packet)
         try:
             receipt=self.match.receive_actions(packet)
@@ -219,6 +233,8 @@ class L2MatchRunner:
             if current is not None and current['observed_tick']==state['tick'] and not current['sealed']:
                 raise ValueError('Cannot resume an unsealed round')
             if not sealed:
+                stage='round_record_reservation'
+                _reserve_input_record('rounds',len(self.rounds),state['execution_limits'].get('input_record_counts'))
                 stage='round_open'
                 self.match.open_round(f"round-{state['tick']}")
                 stage='round_observation'
@@ -251,7 +267,7 @@ class L2MatchRunner:
             if stage=='frame_recording' and str(error) in (
                     'L2 frame record count budget exceeded','L2 frame record utf8_bytes budget exceeded'):
                 self.failure['frame_sha256']=_stream_hash(frame)
-            if stage in ('policy_validation','round_open','round_observation','round_collection','recording',
+            if stage in ('policy_validation','round_record_reservation','round_open','round_observation','round_collection','recording',
                          'frame_recording','snapshot_index'):
                 self._failure_snapshot=deepcopy(self._last_complete_snapshot)
             else:

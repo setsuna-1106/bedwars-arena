@@ -11,7 +11,8 @@ from bedwars_arena.core.world_state import runtime_info
 from bedwars_arena.interfaces.l2_observations import L2MatchBoundary
 from bedwars_arena.replay.record import decode_packet, first_difference
 from bedwars_arena.replay.verify import ReplayMismatch
-from bedwars_arena.runner.l2_match import L2MatchRunner, _frame_size_after, _hash, _index_size_after, _stream_hash
+from bedwars_arena.runner.l2_match import (L2MatchRunner, _frame_size_after, _hash, _index_size_after,
+                                           _reserve_input_record, _stream_hash)
 
 
 def _compare(expected,actual,tick,path):
@@ -94,7 +95,7 @@ def _verify_trace(trace,definitions,*,from_tick=None,allow_active=False,observer
     """Replay recorded requests, never policies; snapshots must be indexed boundaries.
 
     Engine failures during opening, observation, external input and advance are reproduced.
-    Deterministic snapshot, frame and snapshot-index limits are also reproduced.
+    Deterministic snapshot, frame, snapshot-index and input-record count limits are also reproduced.
     Policy/collection failures can only verify the saved boundary, not the
     original callback failure.
     Starting from a later snapshot verifies only its suffix.
@@ -127,8 +128,9 @@ def _verify_trace(trace,definitions,*,from_tick=None,allow_active=False,observer
     if failure is not None and (not isinstance(failure,dict) or set(failure)!=failure_fields or
             not isinstance(failure['type'],str) or not isinstance(failure['message'],str) or
             type(failure['tick']) is not int or failure['tick']<0 or
-            failure['stage'] not in ('policy_validation','round_open','round_observation','round_collection',
-                                     'external_input','advance','recording','frame_recording','snapshot_index')):
+            failure['stage'] not in ('policy_validation','round_record_reservation','round_open','round_observation',
+                                     'round_collection','external_input','external_record_reservation',
+                                     'advance','recording','frame_recording','snapshot_index')):
         raise ValueError('Invalid L2 failure record')
     if failure is not None and failure['stage']=='snapshot_index' and version!=2:
         raise ValueError('L2 snapshot index failure requires a versioned trace')
@@ -142,6 +144,11 @@ def _verify_trace(trace,definitions,*,from_tick=None,allow_active=False,observer
         raise ValueError('L2 trace version does not match its execution limits')
     if failure is not None and failure['stage']=='frame_recording' and limits['schema_version']<10:
         raise ValueError('L2 frame recording failure requires frame limits')
+    if failure is not None and failure['stage'] in ('round_record_reservation','external_record_reservation') and limits['schema_version']<11:
+        raise ValueError('L2 input record reservation failure requires count limits')
+    record_counts=limits.get('input_record_counts')
+    if record_counts is not None and any(len(trace[name])>record_counts[name] for name in ('rounds','external_inputs')):
+        raise ValueError('L2 input record count budget exceeded')
     interval=trace.get('snapshot_interval_ticks')
     if version==2 and interval is not None and (type(interval) is not int or interval<1):
         raise ValueError('Invalid L2 snapshot interval')
@@ -254,6 +261,20 @@ def _verify_trace(trace,definitions,*,from_tick=None,allow_active=False,observer
         _compare(failure,actual,match._published_state()['tick'],'$.failure'); reproduced=True
     elif failure is not None and failure['stage']=='external_input':
         raise ValueError('Missing failed L2 external input')
+    if failure is not None and failure['stage'] in ('round_record_reservation','external_record_reservation'):
+        if round_cursor!=len(trace['rounds']):raise ValueError('Unconsumed L2 rounds before input reservation failure')
+        tick=match._published_state()['tick'];current=match._published_state()['execution']['round']
+        if current is not None and current['observed_tick']==tick:
+            if not current['sealed'] or failure['stage']=='round_record_reservation':
+                raise ValueError('Invalid L2 input reservation boundary')
+        name='rounds' if failure['stage']=='round_record_reservation' else 'external_inputs'
+        try:
+            _reserve_input_record(name,len(trace[name]),record_counts)
+        except ValueError as error:
+            actual={'type':type(error).__name__,'message':str(error),'tick':tick,'stage':failure['stage']}
+            _compare(failure,actual,tick,'$.failure');reproduced=True
+        else:
+            raise ReplayMismatch(tick,'$.failure','recorded input reservation failure','reservation succeeded')
     if failure is not None and failure['stage']=='round_open':
         if round_cursor!=len(trace['rounds']): raise ValueError('Unconsumed L2 rounds before opening failure')
         tick=match._published_state()['tick']
