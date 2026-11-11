@@ -5,7 +5,6 @@ from io import StringIO
 from pathlib import Path
 import json
 import tempfile
-import time
 import unittest
 from unittest.mock import patch
 
@@ -141,12 +140,14 @@ class L2PPOTests(unittest.TestCase):
     def test_fallback_seat_rollout_is_excluded_from_ppo_samples(self):
         trainer=L2PPOTrainer(self.definitions,seed=102,limits=LIMITS,episode_limit_ticks=2,soft_timeout_ms=50,
                              config=PPOConfig(epochs=1,minibatch_size=6))
-        original=L2PPOPolicy.act
+        original=L2PPOPolicy.act;clock=[0.0]
         def slow_one(policy,observation):
             result=original(policy,observation)
-            if observation['self_player_id']=='red_1' and observation['observed_tick']==0: time.sleep(0.15)
+            if observation['self_player_id']=='red_1' and observation['observed_tick']==0:clock[0]+=0.15
             return result
-        with patch.object(L2PPOPolicy,'act',slow_one): metrics=trainer.collect_episode()
+        with patch.object(L2PPOPolicy,'act',slow_one),patch('bedwars_arena.runner.l2_match.time.perf_counter',
+                                                           side_effect=lambda:clock[0]):
+            metrics=trainer.collect_episode()
         self.assertEqual(metrics['excluded_fallback_seats'],['red_1'])
         self.assertEqual(metrics['samples'],4)
         self.assertEqual({sample['player_id'] for sample in trainer.pending},{'red_2','red_3'})

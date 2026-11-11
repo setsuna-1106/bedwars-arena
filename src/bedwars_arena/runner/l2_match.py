@@ -25,6 +25,14 @@ def _hash(value):
     return sha256(canonical(value)).hexdigest()
 
 
+def _stream_hash(value):
+    """Hash canonical JSON incrementally without building the complete encoding."""
+    digest=sha256()
+    encoder=json.JSONEncoder(ensure_ascii=False,sort_keys=True,separators=(',',':'),allow_nan=False)
+    for chunk in encoder.iterencode(value):digest.update(chunk.encode('utf-8'))
+    return digest.hexdigest()
+
+
 def _index_size_after(entry,count,current_bytes,limits):
     """Check and account for one snapshot index entry before retaining it."""
     if limits is None: return 0
@@ -34,6 +42,17 @@ def _index_size_after(entry,count,current_bytes,limits):
     if _json_exceeds_limit(entry,remaining):
         raise ValueError('L2 snapshot index utf8_bytes budget exceeded')
     return current_bytes+_chunked_json_size(entry)
+
+
+def _frame_size_after(frame,count,current_bytes,limits):
+    """Check and account for a complete frame before retaining it."""
+    if limits is None: return 0
+    if count>=limits['count']:
+        raise ValueError('L2 frame record count budget exceeded')
+    remaining=limits['utf8_bytes']-current_bytes
+    if _json_exceeds_limit(frame,remaining):
+        raise ValueError('L2 frame record utf8_bytes budget exceeded')
+    return current_bytes+_chunked_json_size(frame)
 
 
 class L2MatchRunner:
@@ -66,7 +85,7 @@ class L2MatchRunner:
         self.initial_events=sorted((event for value in state['execution']['seen_messages'].values()
                                     if (event:=json.loads(value))['category']=='fact'),key=lambda event:event['id'])
         self.frames=[]; self.rounds=[]; self.external_inputs=[]; self.snapshots=[]; self.failure=None
-        self._snapshot_index_bytes=0
+        self._snapshot_index_bytes=0;self._frame_record_bytes=0
         self.terminated=False; self.truncated=False; self._closed=False
         self._startup_errors={}; self._end_errors=[]
         self._index_snapshot(initial)
@@ -212,11 +231,15 @@ class L2MatchRunner:
                 self.terminated=result['terminated']; self.truncated=result['truncated']
                 stage='recording'
                 snapshot=self.match.snapshot()
-                self._last_complete_snapshot=deepcopy(snapshot)
-                self.frames.append({'tick':result['tick'],'terminated':result['terminated'],
+                frame={'tick':result['tick'],'terminated':result['terminated'],
                     'truncated':result['truncated'],'match_sha256':_hash(snapshot),
                     'events':list(self.world.last_facts),'round_cursor':len(self.rounds),
-                    'external_cursor':len(self.external_inputs)})
+                    'external_cursor':len(self.external_inputs)}
+                stage='frame_recording'
+                size=_frame_size_after(frame,len(self.frames),self._frame_record_bytes,
+                    self.match._published_state()['execution_limits'].get('frame_record_limits'))
+                self.frames.append(frame);self._frame_record_bytes=size
+                self._last_complete_snapshot=deepcopy(snapshot)
                 if self.snapshot_interval is not None and result['tick']%self.snapshot_interval==0:
                     stage='snapshot_index'
                     self._index_snapshot(snapshot)
@@ -225,7 +248,11 @@ class L2MatchRunner:
         except Exception as error:
             self.failure={'type':type(error).__name__,'message':str(error),'tick':self.match._published_state()['tick'],
                           'stage':stage}
-            if stage in ('policy_validation','round_open','round_observation','round_collection','recording','snapshot_index'):
+            if stage=='frame_recording' and str(error) in (
+                    'L2 frame record count budget exceeded','L2 frame record utf8_bytes budget exceeded'):
+                self.failure['frame_sha256']=_stream_hash(frame)
+            if stage in ('policy_validation','round_open','round_observation','round_collection','recording',
+                         'frame_recording','snapshot_index'):
                 self._failure_snapshot=deepcopy(self._last_complete_snapshot)
             else:
                 try: self._failure_snapshot=self.match.snapshot()
@@ -380,6 +407,9 @@ class L2MatchRunner:
         limits=state['execution_limits'].get('snapshot_index_limits')
         for number,entry in enumerate(runner.snapshots):
             runner._snapshot_index_bytes=_index_size_after(entry,number,runner._snapshot_index_bytes,limits)
+        runner._frame_record_bytes=0;limits=state['execution_limits'].get('frame_record_limits')
+        for number,frame in enumerate(runner.frames):
+            runner._frame_record_bytes=_frame_size_after(frame,number,runner._frame_record_bytes,limits)
         runner._end_errors=deepcopy(raw['end_errors']); runner._last_complete_snapshot=deepcopy(checkpoint['match'])
         return runner
 

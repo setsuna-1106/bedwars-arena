@@ -11,7 +11,7 @@ from bedwars_arena.core.world_state import runtime_info
 from bedwars_arena.interfaces.l2_observations import L2MatchBoundary
 from bedwars_arena.replay.record import decode_packet, first_difference
 from bedwars_arena.replay.verify import ReplayMismatch
-from bedwars_arena.runner.l2_match import L2MatchRunner, _hash, _index_size_after
+from bedwars_arena.runner.l2_match import L2MatchRunner, _frame_size_after, _hash, _index_size_after, _stream_hash
 
 
 def _compare(expected,actual,tick,path):
@@ -94,7 +94,7 @@ def _verify_trace(trace,definitions,*,from_tick=None,allow_active=False,observer
     """Replay recorded requests, never policies; snapshots must be indexed boundaries.
 
     Engine failures during opening, observation, external input and advance are reproduced.
-    Deterministic snapshot and snapshot-index limits are also reproduced.
+    Deterministic snapshot, frame and snapshot-index limits are also reproduced.
     Policy/collection failures can only verify the saved boundary, not the
     original callback failure.
     Starting from a later snapshot verifies only its suffix.
@@ -122,11 +122,13 @@ def _verify_trace(trace,definitions,*,from_tick=None,allow_active=False,observer
         raise ValueError('Invalid L2 soft timeout')
     if not isinstance(trace['summary'],dict): raise ValueError('Invalid L2 trace summary')
     failure=trace['summary'].get('failure')
-    if failure is not None and (not isinstance(failure,dict) or set(failure)!={'type','message','tick','stage'} or
+    failure_fields={'type','message','tick','stage'}
+    if isinstance(failure,dict) and failure.get('stage')=='frame_recording':failure_fields.add('frame_sha256')
+    if failure is not None and (not isinstance(failure,dict) or set(failure)!=failure_fields or
             not isinstance(failure['type'],str) or not isinstance(failure['message'],str) or
             type(failure['tick']) is not int or failure['tick']<0 or
             failure['stage'] not in ('policy_validation','round_open','round_observation','round_collection',
-                                     'external_input','advance','recording','snapshot_index')):
+                                     'external_input','advance','recording','frame_recording','snapshot_index')):
         raise ValueError('Invalid L2 failure record')
     if failure is not None and failure['stage']=='snapshot_index' and version!=2:
         raise ValueError('L2 snapshot index failure requires a versioned trace')
@@ -138,6 +140,8 @@ def _verify_trace(trace,definitions,*,from_tick=None,allow_active=False,observer
     limits=initial['world']['state']['execution_limits']
     if (version==2)!=(limits['schema_version']>=9):
         raise ValueError('L2 trace version does not match its execution limits')
+    if failure is not None and failure['stage']=='frame_recording' and limits['schema_version']<10:
+        raise ValueError('L2 frame recording failure requires frame limits')
     interval=trace.get('snapshot_interval_ticks')
     if version==2 and interval is not None and (type(interval) is not int or interval<1):
         raise ValueError('Invalid L2 snapshot interval')
@@ -145,6 +149,10 @@ def _verify_trace(trace,definitions,*,from_tick=None,allow_active=False,observer
                            if (event:=json.loads(value))['category']=='fact'),key=lambda event:event['id'])
     _compare(trace['initial_events'],initial_events,initial['world']['state']['tick'],'$.initial_events')
     if type(start) is not int: raise ValueError('Replay start tick must be an integer')
+    frame_bytes=0
+    for number,frame in enumerate(trace['frames']):
+        if not isinstance(frame,dict):raise ValueError('Invalid L2 frame')
+        frame_bytes=_frame_size_after(frame,number,frame_bytes,limits.get('frame_record_limits'))
     previous_tick=-1; previous_frame=-1;index_bytes=0
     for number,item in enumerate(trace['snapshots']):
         if not isinstance(item,dict) or set(item)!={'tick','round_cursor','frame_cursor','external_cursor','snapshot'}:
@@ -271,7 +279,7 @@ def _verify_trace(trace,definitions,*,from_tick=None,allow_active=False,observer
     if failure is not None and failure['stage']=='advance':
         if round_cursor<len(trace['rounds']):
             if round_cursor+1!=len(trace['rounds']): raise ValueError('Unconsumed L2 rounds before failure')
-            _replay_round(match,trace['rounds'][round_cursor],roster,match._published_state()['tick']); round_cursor+=1
+            _replay_round(match,trace['rounds'][round_cursor],roster,match._published_state()['tick'],observer); round_cursor+=1
         try:
             match.advance()
         except Exception as error:
@@ -283,7 +291,7 @@ def _verify_trace(trace,definitions,*,from_tick=None,allow_active=False,observer
         prior=match.snapshot()
         if round_cursor<len(trace['rounds']):
             if round_cursor+1!=len(trace['rounds']):raise ValueError('Unconsumed L2 rounds before recording failure')
-            _replay_round(match,trace['rounds'][round_cursor],roster,match._published_state()['tick']);round_cursor+=1
+            _replay_round(match,trace['rounds'][round_cursor],roster,match._published_state()['tick'],observer);round_cursor+=1
         match.advance()
         try:
             match.snapshot()
@@ -293,6 +301,24 @@ def _verify_trace(trace,definitions,*,from_tick=None,allow_active=False,observer
             _compare(failure,actual,match._published_state()['tick'],'$.failure');reproduced=True
         else:
             raise ReplayMismatch(match._published_state()['tick'],'$.failure','recorded snapshot failure','snapshot succeeded')
+        _compare(trace['final_snapshot'],prior,prior['world']['state']['tick'],'$.final_snapshot');final_checked=True
+    if failure is not None and failure['stage']=='frame_recording':
+        prior=match.snapshot()
+        if round_cursor<len(trace['rounds']):
+            if round_cursor+1!=len(trace['rounds']):raise ValueError('Unconsumed L2 rounds before frame failure')
+            _replay_round(match,trace['rounds'][round_cursor],roster,match._published_state()['tick'],observer);round_cursor+=1
+        result=match.advance();snapshot=match.snapshot()
+        frame={'tick':result['tick'],'terminated':result['terminated'],'truncated':result['truncated'],
+               'match_sha256':_hash(snapshot),'events':list(match._world.last_facts),
+               'round_cursor':round_cursor,'external_cursor':external_cursor}
+        try:
+            _frame_size_after(frame,len(trace['frames']),frame_bytes,limits['frame_record_limits'])
+        except Exception as error:
+            actual={'type':type(error).__name__,'message':str(error),'tick':result['tick'],
+                    'stage':'frame_recording','frame_sha256':_stream_hash(frame)}
+            _compare(failure,actual,result['tick'],'$.failure');reproduced=True
+        else:
+            raise ReplayMismatch(result['tick'],'$.failure','recorded frame failure','recording succeeded')
         _compare(trace['final_snapshot'],prior,prior['world']['state']['tick'],'$.final_snapshot');final_checked=True
     if failure is not None and failure['stage']=='snapshot_index':
         tick=match._published_state()['tick']
