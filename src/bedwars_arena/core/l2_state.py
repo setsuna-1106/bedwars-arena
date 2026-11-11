@@ -73,7 +73,7 @@ def validate_limits(limits):
     if not isinstance(limits, dict) or not LIMIT_KEYS.issubset(limits):
         raise ValueError('Explicit L2 execution limits are required')
     version=limits.get('schema_version')
-    if type(version) is not int or version not in (1,2,3,4,5,6,7,8,9,10,11,12,13) or limits.get('purpose') != 'temporary_test':
+    if type(version) is not int or version not in (1,2,3,4,5,6,7,8,9,10,11,12,13,14) or limits.get('purpose') != 'temporary_test':
         raise ValueError('Only explicitly marked temporary_test limits are supported')
     expected=LIMIT_KEYS if version==1 else LIMIT_KEYS | {'history_limits'}
     if version>=3:
@@ -99,6 +99,8 @@ def validate_limits(limits):
         expected=expected | {'external_input_binding'}
     if version>=13:
         expected=expected | {'input_capture_utf8_bytes'}
+    if version>=14:
+        expected=expected | {'round_record_utf8_bytes'}
     if set(limits) != expected:
         raise ValueError('Explicit L2 execution limits are required')
     for key in LIMIT_KEYS - {'schema_version', 'purpose'}:
@@ -157,6 +159,8 @@ def validate_limits(limits):
         raise ValueError('Explicit L2 trusted external input seat binding is required')
     if version>=13:
         integer(limits['input_capture_utf8_bytes'],'input capture utf8 bytes')
+    if version>=14:
+        integer(limits['round_record_utf8_bytes'],'round record utf8 bytes')
     return deepcopy(limits)
 
 

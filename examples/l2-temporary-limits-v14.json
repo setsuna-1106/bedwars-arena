@@ -1,0 +1,111 @@
+{
+  "schema_version": 14,
+  "purpose": "temporary_test",
+  "active_scheduled_tasks": 1024,
+  "pending_intents": 512,
+  "ground_entities": 512,
+  "other_entities": 128,
+  "seen_messages_and_requests": 50000,
+  "work_items_per_tick": 16384,
+  "input_bytes_per_player_per_round": 4096,
+  "public_references_per_team": 4096,
+  "pending_feedback_per_player": 1024,
+  "history_limits": {
+    "seen_messages": {
+      "count": 100000,
+      "utf8_bytes": 100000000
+    },
+    "request_records": {
+      "count": 100000,
+      "utf8_bytes": 100000000
+    },
+    "round_history": {
+      "count": 100000,
+      "utf8_bytes": 100000000
+    },
+    "action_outcomes": {
+      "count": 100000,
+      "utf8_bytes": 100000000
+    },
+    "packet_errors": {
+      "count": 100000,
+      "utf8_bytes": 100000000
+    },
+    "cancelled_tasks": {
+      "count": 100000,
+      "utf8_bytes": 100000000
+    },
+    "diagnostics": {
+      "count": 100000,
+      "utf8_bytes": 100000000
+    }
+  },
+  "active_limits": {
+    "pending_tasks": {
+      "count": 100000,
+      "utf8_bytes": 100000000
+    },
+    "pending_intents": {
+      "count": 100000,
+      "utf8_bytes": 100000000
+    },
+    "pending_requests": {
+      "count": 100000,
+      "utf8_bytes": 100000000
+    },
+    "round": {
+      "count": 100000,
+      "utf8_bytes": 100000000
+    },
+    "ground_items": {
+      "count": 100000,
+      "utf8_bytes": 100000000
+    },
+    "arrows": {
+      "count": 100000,
+      "utf8_bytes": 100000000
+    },
+    "tnt": {
+      "count": 100000,
+      "utf8_bytes": 100000000
+    },
+    "entities": {
+      "count": 100000,
+      "utf8_bytes": 100000000
+    }
+  },
+  "ground_units": 1000000,
+  "public_reference_bytes_per_team": 100000000,
+  "pending_feedback_bytes_per_player": 1000000,
+  "transaction_limits": {
+    "allocated_ids": 100000000,
+    "facts": 100000000,
+    "facts_utf8_bytes": 100000000,
+    "plan_utf8_bytes": 100000000
+  },
+  "geometry_work_per_tick": 100000000,
+  "observation_geometry_work_per_round": 100000000,
+  "match_snapshot_utf8_bytes": 100000000,
+  "input_shape_limits": {
+    "requests_per_packet": 32,
+    "payload_depth": 4,
+    "container_items": 32,
+    "string_utf8_bytes": 512,
+    "request_utf8_bytes": 2048
+  },
+  "snapshot_index_limits": {
+    "count": 128,
+    "utf8_bytes": 1000000000
+  },
+  "frame_record_limits": {
+    "count": 25000,
+    "utf8_bytes": 1000000000
+  },
+  "input_record_counts": {
+    "rounds": 25000,
+    "external_inputs": 100000
+  },
+  "external_input_binding": "trusted_seat_v1",
+  "input_capture_utf8_bytes": 16384,
+  "round_record_utf8_bytes": 1000000000
+}

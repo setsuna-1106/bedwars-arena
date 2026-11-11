@@ -5,6 +5,7 @@ from pathlib import Path
 
 from bedwars_arena.core.l2_match_engine import L2MatchEngine
 from bedwars_arena.core.l2_definitions import validate_l2_definitions
+from bedwars_arena.core.l2_capacity import _bytes, _json_exceeds_limit
 from bedwars_arena.core.l2_state import l2_definition_ref
 from bedwars_arena.core.time import identifier
 from bedwars_arena.core.world_state import runtime_info
@@ -12,7 +13,8 @@ from bedwars_arena.interfaces.l2_observations import L2MatchBoundary
 from bedwars_arena.replay.record import decode_packet, first_difference
 from bedwars_arena.replay.verify import ReplayMismatch
 from bedwars_arena.runner.l2_match import (L2MatchRunner, _CAPTURE_ERROR, _frame_size_after, _hash, _index_size_after,
-                                           _receive_bound_input, _reserve_input_record, _stream_hash)
+                                           _receive_bound_input, _reserve_input_record, _reserve_round_record,
+                                           _round_record_reservation, _stream_hash)
 
 
 def _compare(expected,actual,tick,path):
@@ -158,6 +160,13 @@ def _verify_trace(trace,definitions,*,from_tick=None,allow_active=False,observer
     record_counts=limits.get('input_record_counts')
     if record_counts is not None and any(len(trace[name])>record_counts[name] for name in ('rounds','external_inputs')):
         raise ValueError('L2 input record count budget exceeded')
+    round_bytes=0;roster_size=len(definitions.scenario.data['players'])
+    reserve=_round_record_reservation(limits,roster_size)
+    if reserve is not None:
+        for row in trace['rounds']:
+            _reserve_round_record(round_bytes,limits,roster_size)
+            if _json_exceeds_limit(row,reserve):raise ValueError('L2 round record exceeded its internal reservation')
+            round_bytes+=_bytes(row)
     interval=trace.get('snapshot_interval_ticks')
     if version==2 and interval is not None and (type(interval) is not int or interval<1):
         raise ValueError('Invalid L2 snapshot interval')
@@ -282,6 +291,7 @@ def _verify_trace(trace,definitions,*,from_tick=None,allow_active=False,observer
         name='rounds' if failure['stage']=='round_record_reservation' else 'external_inputs'
         try:
             _reserve_input_record(name,len(trace[name]),record_counts)
+            if name=='rounds':_reserve_round_record(round_bytes,limits,roster_size)
         except ValueError as error:
             actual={'type':type(error).__name__,'message':str(error),'tick':tick,'stage':failure['stage']}
             _compare(failure,actual,tick,'$.failure');reproduced=True

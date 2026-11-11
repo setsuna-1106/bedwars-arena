@@ -62,6 +62,22 @@ def _reserve_input_record(name,count,limits):
         raise ValueError(f'L2 {name} record count budget exceeded')
 
 
+def _round_record_reservation(limits,roster_size):
+    """Conservatively reserve room for packets, feedback and policy diagnostics."""
+    if 'round_record_utf8_bytes' not in limits:return None
+    capture=limits['input_capture_utf8_bytes'];requests=limits['input_shape_limits']['requests_per_packet']
+    # Per seat: initial/fallback packets, original/fault detail (4 captures),
+    # at most 2*requests+6 bounded receipt entries, plus fixed metadata.
+    return 65536+roster_size*(4*capture+(2*requests+8)*4096+16384)
+
+
+def _reserve_round_record(current_bytes,limits,roster_size):
+    reserve=_round_record_reservation(limits,roster_size)
+    if reserve is not None and current_bytes+reserve>limits['round_record_utf8_bytes']:
+        raise ValueError('L2 rounds record reservation utf8_bytes budget exceeded')
+    return reserve
+
+
 class InputCaptureLimit(ValueError):
     """The input could not be retained, so it was not submitted to the engine."""
 
@@ -131,7 +147,7 @@ class L2MatchRunner:
         self.initial_events=sorted((event for value in state['execution']['seen_messages'].values()
                                     if (event:=json.loads(value))['category']=='fact'),key=lambda event:event['id'])
         self.frames=[]; self.rounds=[]; self.external_inputs=[]; self.snapshots=[]; self.failure=None
-        self._snapshot_index_bytes=0;self._frame_record_bytes=0
+        self._snapshot_index_bytes=0;self._frame_record_bytes=0;self._round_record_bytes=0
         self.terminated=False; self.truncated=False; self._closed=False
         self._startup_errors={}; self._end_errors=[]
         self._index_snapshot(initial)
@@ -284,9 +300,19 @@ class L2MatchRunner:
                                                               else prepared[pid][0]),
                                      'receipt':deepcopy(replacement_receipt)})
         self.match.seal_round()
-        self.rounds.append({'observed_tick':tick,'round_id':round_id,
-                            'observation_sha256':{pid:_hash(observations[pid]) for pid in self.roster},
-                            'batch':encoded,'receipts':deepcopy(receipts),'replacements':replacements,'faults':faults})
+        entry={'observed_tick':tick,'round_id':round_id,
+               'observation_sha256':{pid:_hash(observations[pid]) for pid in self.roster},
+               'batch':encoded,'receipts':deepcopy(receipts),'replacements':replacements,'faults':faults}
+        reserve=_round_record_reservation(state['execution_limits'],len(self.roster))
+        if reserve is not None:
+            size=_chunked_json_size(entry,reserve)
+            if size>reserve:
+                # This is an internal reservation invariant failure, not a
+                # configured quota rejection; retain inputs for diagnosis.
+                self.rounds.append(entry)
+                raise ValueError('L2 round record exceeded its internal reservation')
+            self._round_record_bytes+=size
+        self.rounds.append(entry)
 
     def decision_step(self):
         if self.terminated or self.truncated or self.failure is not None:
@@ -305,6 +331,7 @@ class L2MatchRunner:
             if not sealed:
                 stage='round_record_reservation'
                 _reserve_input_record('rounds',len(self.rounds),state['execution_limits'].get('input_record_counts'))
+                _reserve_round_record(self._round_record_bytes,state['execution_limits'],len(self.roster))
                 stage='round_open'
                 self.match.open_round(f"round-{state['tick']}")
                 stage='round_observation'
@@ -498,6 +525,10 @@ class L2MatchRunner:
         runner._frame_record_bytes=0;limits=state['execution_limits'].get('frame_record_limits')
         for number,frame in enumerate(runner.frames):
             runner._frame_record_bytes=_frame_size_after(frame,number,runner._frame_record_bytes,limits)
+        runner._round_record_bytes=0;limits=state['execution_limits']
+        reserve=_round_record_reservation(limits,len(runner.roster))
+        if reserve is not None:
+            for entry in runner.rounds:runner._round_record_bytes+=_chunked_json_size(entry)
         runner._end_errors=deepcopy(raw['end_errors']); runner._last_complete_snapshot=deepcopy(checkpoint['match'])
         return runner
 
