@@ -29,6 +29,14 @@ def atomic_json(path,value):
         raise
 
 
+def file_sha256(path):
+    hasher=sha256()
+    with path.open('rb') as source:
+        for block in iter(lambda:source.read(1024*1024),b''):
+            hasher.update(block)
+    return hasher.hexdigest()
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output',required=True,help='New directory for progress and results')
@@ -130,8 +138,12 @@ def main():
     except KeyboardInterrupt:
         progress('interrupted');return 130
     progress('world_finished' if failure is None else 'world_failed')
-    trace_dir=runner.write_trace(root/'trace');trace=read_trace(trace_dir)
-    try: replay=verify_trace(trace,definitions)
+    trace_dir=runner.write_trace(root/'trace');trace_path=trace_dir/'trace.json'
+    try:
+        trace_sha256=file_sha256(trace_path);trace=read_trace(trace_dir)
+        replay=verify_trace(trace,definitions)
+        if file_sha256(trace_path)!=trace_sha256:
+            raise ValueError('Trace changed during verification')
     except Exception as error:
         atomic_json(root/'summary.json',{'monitor_stopped':False,'game':runner.summary(),
             'failure':failure,'replay_error':{'type':type(error).__name__,'message':str(error)},
@@ -141,7 +153,7 @@ def main():
     counts=Counter(event['kind'] for frame in trace['frames'] for event in frame['events'])
     report={'monitor_stopped':False,'game':runner.summary(),'failure':failure,'replay':replay,
             'policy_faults':sum(len(row['faults']) for row in trace['rounds']),
-            'events':dict(counts),'trace':str(trace_dir.resolve())}
+            'events':dict(counts),'trace':str(trace_dir.resolve()),'trace_sha256':trace_sha256}
     atomic_json(root/'summary.json',report)
     progress('record_verified')
     return 1 if failure is not None else 0

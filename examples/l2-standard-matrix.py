@@ -71,17 +71,23 @@ def prepare(root, seeds):
     return plan
 
 
-def case_command(root, name, output, resume=None):
+def validated_plan(root):
     root = root.resolve()
     plan = json.loads((root / 'matrix-plan.json').read_text(encoding='utf-8'))
-    driver = root / 'trial-driver.py'
-    driver_bytes = driver.read_bytes()
+    driver_bytes = (root / 'trial-driver.py').read_bytes()
     # Reconstruct the entire plan rather than trusting edited role assignments,
     # versions or a changed runtime. The copied driver stays frozen with it.
     if plan != make_plan(plan['seeds'], driver_bytes):
         raise ValueError('Matrix plan, driver or runtime does not match the original configuration')
     if json.loads((root / 'limits.json').read_text(encoding='utf-8')) != plan['limits']:
         raise ValueError('Matrix execution limits do not match the plan')
+    return plan
+
+
+def case_command(root, name, output, resume=None):
+    root = root.resolve()
+    plan = validated_plan(root)
+    driver = root / 'trial-driver.py'
     matches = [case for case in plan['cases'] if case['name'] == name]
     if len(matches) != 1:
         raise ValueError('Unknown matrix case')

@@ -1,4 +1,8 @@
 """The standard-trial driver keeps stoppage, failure and game outcome separate."""
+from contextlib import redirect_stdout
+from hashlib import sha256
+import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -6,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -40,6 +45,7 @@ class L2StandardTrialTests(unittest.TestCase):
             report=json.loads((root/'resumed'/'summary.json').read_text())
             self.assertFalse(report['monitor_stopped']);self.assertTrue(report['game']['truncated'])
             self.assertEqual(report['replay']['checked_ticks'],3);self.assertEqual(report['policy_faults'],0)
+            self.assertEqual(report['trace_sha256'],sha256((root/'resumed'/'trace'/'trace.json').read_bytes()).hexdigest())
 
     def test_temporary_limits_cannot_start_standard_length(self):
         with tempfile.TemporaryDirectory(prefix='l2-trial-') as directory:
@@ -72,6 +78,22 @@ class L2StandardTrialTests(unittest.TestCase):
             self.assertEqual(direct.returncode,0,direct.stderr)
             self.assertEqual(json.loads((root/'resumed'/'trace'/'trace.json').read_text()),
                              json.loads((root/'direct'/'trace'/'trace.json').read_text()))
+
+    def test_trace_change_during_replay_is_recorded_as_failure(self):
+        spec=importlib.util.spec_from_file_location('l2_standard_trial',SCRIPT)
+        driver=importlib.util.module_from_spec(spec);spec.loader.exec_module(driver)
+        with tempfile.TemporaryDirectory(prefix='l2-trial-hash-') as directory:
+            output=Path(directory)/'run'
+            argv=[str(SCRIPT),'--output',str(output),'--limits',str(LIMITS),'--episode-limit','1',
+                  '--snapshot-every','1','--checkpoint-every','1','--progress-every','1']
+            with patch.object(sys,'argv',argv), patch.object(driver,'file_sha256',side_effect=['a'*64,'b'*64]), \
+                    redirect_stdout(io.StringIO()), self.assertRaisesRegex(ValueError,'changed during verification'):
+                driver.main()
+            result=json.loads((output/'summary.json').read_text())
+            self.assertEqual(result['replay_error']['type'],'ValueError')
+            self.assertNotIn('trace_sha256',result)
+            progress=(output/'progress.jsonl').read_text().splitlines()
+            self.assertEqual(json.loads(progress[-1])['status'],'replay_failed')
 
     def test_world_fault_is_saved_and_reproduced_without_game_result(self):
         with tempfile.TemporaryDirectory(prefix='l2-trial-') as directory:
