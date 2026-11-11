@@ -17,7 +17,7 @@ from bedwars_arena.core.l2_capacity import _chunked_json_size, _json_exceeds_lim
 from bedwars_arena.core.l2_match_engine import L2MatchEngine
 from bedwars_arena.core.world_state import runtime_info
 from bedwars_arena.interfaces.l2_observations import L2MatchBoundary
-from bedwars_arena.interfaces.actions import validate_envelope
+from bedwars_arena.interfaces.actions import _definitely_oversized_json, validate_envelope
 from bedwars_arena.replay.record import canonical, encode_packet
 from .match import _json_safe
 
@@ -60,6 +60,31 @@ def _reserve_input_record(name,count,limits):
     """Fail before receiving input if its record slot cannot be retained."""
     if limits is not None and count>=limits[name]:
         raise ValueError(f'L2 {name} record count budget exceeded')
+
+
+class InputCaptureLimit(ValueError):
+    """The input could not be retained, so it was not submitted to the engine."""
+
+
+_CAPTURE_ERROR='L2 input capture utf8_bytes budget exceeded; input not admitted or recorded'
+
+
+def _capture_packet(packet,limit):
+    if limit is not None and _definitely_oversized_json(packet,limit):
+        raise InputCaptureLimit(_CAPTURE_ERROR)
+    encoded=encode_packet(packet)
+    if limit is not None and _json_exceeds_limit(encoded,limit):
+        raise InputCaptureLimit(_CAPTURE_ERROR)
+    return encoded
+
+
+def _capture_fault_original(value,limit):
+    if limit is not None and _definitely_oversized_json(value,limit):
+        raise InputCaptureLimit(_CAPTURE_ERROR)
+    safe=_json_safe(value)
+    if limit is not None and _json_exceeds_limit(safe,limit):
+        raise InputCaptureLimit(_CAPTURE_ERROR)
+    return safe
 
 
 def _receive_bound_input(match,packet,player_id):
@@ -178,7 +203,13 @@ class L2MatchRunner:
                           'stage':'external_record_reservation'}
             self._failure_snapshot=deepcopy(self._last_complete_snapshot);self._close()
             raise
-        tick=state['tick']; encoded=encode_packet(packet)
+        tick=state['tick']
+        try:
+            encoded=_capture_packet(packet,state['execution_limits'].get('input_capture_utf8_bytes'))
+        except InputCaptureLimit as error:
+            self.failure={'type':type(error).__name__,'message':str(error),'tick':tick,'stage':'external_capture'}
+            self._failure_snapshot=deepcopy(self._last_complete_snapshot);self._close()
+            raise
         binding={'bound_player_id':bound_player_id} if bound else {}
         try:
             receipt=_receive_bound_input(self.match,packet,bound_player_id)
@@ -196,6 +227,7 @@ class L2MatchRunner:
 
     def _collect_round(self,state,observations):
         tick=state['tick']; round_id=f'round-{tick}'
+        capture_limit=state['execution_limits'].get('input_capture_utf8_bytes')
         decisions={}; faults={}
         for pid in self.roster:
             observation=observations[pid]
@@ -219,22 +251,37 @@ class L2MatchRunner:
                     reason='policy_exception'; detail=f'{type(error).__name__}: {error}'
             requests=self._fallback(pid,round_id) if reason else raw
             decisions[pid]=requests
-            if reason: faults[pid]={'reason':reason,'detail':detail,'original':_json_safe(raw)}
+            if reason:
+                if capture_limit is not None and _json_exceeds_limit(detail,capture_limit):
+                    raise InputCaptureLimit(_CAPTURE_ERROR)
+                faults[pid]={'reason':reason,'detail':detail,'original':_capture_fault_original(raw,capture_limit)}
         packets=[{'protocol_version':1,'match_id':state['match_id'],'player_id':pid,
                   'decision_round_id':round_id,'observed_tick':tick,
                   'life_index':state['players'][pid]['life_index'],'requests':decisions[pid]}
                  for pid in self.roster if pid in decisions]
-        encoded=[encode_packet(packet) for packet in packets]
+        encoded=[_capture_packet(packet,capture_limit) for packet in packets]
+        # Reserve capture for every possible fallback before submitting any
+        # packet, so an oversized fallback cannot leave a partially logged batch.
+        prepared={}
+        if capture_limit is not None:
+            for packet in packets:
+                pid=packet['player_id'];replacement={**packet,'requests':self._fallback(pid,round_id)}
+                prepared[pid]=(_capture_packet(replacement,capture_limit),
+                               _capture_fault_original(packet['requests'],capture_limit))
         receipts=self.match.receive_actions_batch(packets)
         submitted=set(self.match._published_state()['execution']['round']['submitted']); replacements=[]
         for packet,receipt in zip(packets,receipts):
             pid=packet['player_id']
             if receipt['packet_errors'] and pid not in submitted:
-                faults[pid]={'reason':'malformed_packet','detail':str(receipt['packet_errors']),
-                             'original':_json_safe(packet['requests'])}
+                faults[pid]={'reason':'malformed_packet',
+                             'detail':(str(receipt['packet_errors']) if capture_limit is None
+                                       else 'packet rejected; see recorded receipt'),
+                             'original':(_capture_fault_original(packet['requests'],None) if capture_limit is None
+                                         else prepared[pid][1])}
                 replacement={**packet,'requests':self._fallback(pid,round_id)}
                 replacement_receipt=self.match.receive_actions(replacement)
-                replacements.append({'player_id':pid,'packet':encode_packet(replacement),
+                replacements.append({'player_id':pid,'packet':(_capture_packet(replacement,None) if capture_limit is None
+                                                              else prepared[pid][0]),
                                      'receipt':deepcopy(replacement_receipt)})
         self.match.seal_round()
         self.rounds.append({'observed_tick':tick,'round_id':round_id,

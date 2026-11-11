@@ -11,7 +11,7 @@ from bedwars_arena.core.world_state import runtime_info
 from bedwars_arena.interfaces.l2_observations import L2MatchBoundary
 from bedwars_arena.replay.record import decode_packet, first_difference
 from bedwars_arena.replay.verify import ReplayMismatch
-from bedwars_arena.runner.l2_match import (L2MatchRunner, _frame_size_after, _hash, _index_size_after,
+from bedwars_arena.runner.l2_match import (L2MatchRunner, _CAPTURE_ERROR, _frame_size_after, _hash, _index_size_after,
                                            _receive_bound_input, _reserve_input_record, _stream_hash)
 
 
@@ -135,7 +135,7 @@ def _verify_trace(trace,definitions,*,from_tick=None,allow_active=False,observer
             not isinstance(failure['type'],str) or not isinstance(failure['message'],str) or
             type(failure['tick']) is not int or failure['tick']<0 or
             failure['stage'] not in ('policy_validation','round_record_reservation','round_open','round_observation',
-                                     'round_collection','external_input','external_record_reservation',
+                                     'round_collection','external_input','external_record_reservation','external_capture',
                                      'advance','recording','frame_recording','snapshot_index')):
         raise ValueError('Invalid L2 failure record')
     if failure is not None and failure['stage']=='snapshot_index' and version!=2:
@@ -152,6 +152,9 @@ def _verify_trace(trace,definitions,*,from_tick=None,allow_active=False,observer
         raise ValueError('L2 frame recording failure requires frame limits')
     if failure is not None and failure['stage'] in ('round_record_reservation','external_record_reservation') and limits['schema_version']<11:
         raise ValueError('L2 input record reservation failure requires count limits')
+    if failure is not None and failure['stage']=='external_capture' and (
+            limits['schema_version']<13 or failure['type']!='InputCaptureLimit' or failure['message']!=_CAPTURE_ERROR):
+        raise ValueError('Invalid L2 external input capture failure')
     record_counts=limits.get('input_record_counts')
     if record_counts is not None and any(len(trace[name])>record_counts[name] for name in ('rounds','external_inputs')):
         raise ValueError('L2 input record count budget exceeded')
@@ -267,6 +270,9 @@ def _verify_trace(trace,definitions,*,from_tick=None,allow_active=False,observer
         _compare(failure,actual,match._published_state()['tick'],'$.failure'); reproduced=True
     elif failure is not None and failure['stage']=='external_input':
         raise ValueError('Missing failed L2 external input')
+    if failure is not None and failure['stage']=='external_capture' and (
+            round_cursor!=len(trace['rounds']) or failure['tick']!=match._published_state()['tick']):
+        raise ValueError('Invalid L2 external input capture failure boundary')
     if failure is not None and failure['stage'] in ('round_record_reservation','external_record_reservation'):
         if round_cursor!=len(trace['rounds']):raise ValueError('Unconsumed L2 rounds before input reservation failure')
         tick=match._published_state()['tick'];current=match._published_state()['execution']['round']
