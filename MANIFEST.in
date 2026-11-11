@@ -1,0 +1,12 @@
+include CONTRIBUTING.md Makefile bedwars_sim_research_resources.md
+recursive-include configs *.md *.json
+recursive-include docs *.md *.json
+recursive-include examples *.py *.json *.md
+recursive-include maps *.md *.json
+recursive-include reports *.md *.json
+recursive-include schemas *.json
+recursive-include scripts *.py
+recursive-include tests *.py *.json *.cjs *.md
+recursive-include web *.md
+global-exclude *.py[cod]
+global-exclude .DS_Store

@@ -1,8 +1,7 @@
 """L2 PPO single-frame information and legal request adapter."""
 from copy import deepcopy
+import importlib.util
 import unittest
-
-import numpy as np
 
 from bedwars_arena.core.l2_definitions import load_l2_definitions
 from bedwars_arena.core.l2_match_engine import L2MatchEngine
@@ -10,11 +9,15 @@ from bedwars_arena.core.transactions import ChangeSet
 from bedwars_arena.interfaces.l2_actions import request_error
 from bedwars_arena.interfaces.l2_observations import L2MatchBoundary
 from bedwars_arena.runner.l2_match import L2MatchRunner
-from bedwars_arena.training.l2_encoding import ACTIONS, FEATURE_SIZE, action_mask, decode_action, encode_observation
 from test_l2_life import LIMITS
 from test_l2_runner import Policy
 
+HAS_NUMPY=importlib.util.find_spec('numpy') is not None
+if HAS_NUMPY:
+    import numpy as np
+    from bedwars_arena.training.l2_encoding import ACTIONS, FEATURE_SIZE, action_mask, decode_action, encode_observation
 
+@unittest.skipUnless(HAS_NUMPY,'NumPy is an optional training dependency')
 class L2TrainingEncodingTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls): cls.definitions=load_l2_definitions()

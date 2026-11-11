@@ -3,12 +3,11 @@ from copy import deepcopy
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
+import importlib.util
 import json
 import tempfile
 import unittest
 from unittest.mock import patch
-
-import numpy as np
 
 from bedwars_arena.agents.l2_scripts import make_l2_script_policies
 from bedwars_arena.cli import main
@@ -18,16 +17,20 @@ from bedwars_arena.core.transactions import ChangeSet
 from bedwars_arena.interfaces.l2_observations import L2MatchBoundary
 from bedwars_arena.runner.l2_match import L2MatchRunner
 from bedwars_arena.replay.l2_verify import read_trace, verify_trace
-from bedwars_arena.training.l2_checkpoint import load_l2_checkpoint, save_l2_checkpoint
-from bedwars_arena.training.l2_model import PPOConfig, initial_parameters, parameter_hash
-from bedwars_arena.training.l2_policy import L2PPOPolicy
-from bedwars_arena.training.l2_trainer import L2PPOTrainer
-from bedwars_arena.training.l2_trajectory import trajectory
 from test_l2_life import LIMITS
 from test_l2_runner import Policy
 from test_l2_s3_engine import req
 
+HAS_NUMPY=importlib.util.find_spec('numpy') is not None
+if HAS_NUMPY:
+    import numpy as np
+    from bedwars_arena.training.l2_checkpoint import load_l2_checkpoint, save_l2_checkpoint
+    from bedwars_arena.training.l2_model import PPOConfig, initial_parameters, parameter_hash
+    from bedwars_arena.training.l2_policy import L2PPOPolicy
+    from bedwars_arena.training.l2_trainer import L2PPOTrainer
+    from bedwars_arena.training.l2_trajectory import trajectory
 
+@unittest.skipUnless(HAS_NUMPY,'NumPy is an optional training dependency')
 class L2PPOTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls): cls.definitions=load_l2_definitions()

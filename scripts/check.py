@@ -25,12 +25,17 @@ def check_files() -> None:
         for path in (ROOT / directory).rglob("*.json"):
             json.loads(path.read_text(encoding="utf-8"))
 
-    markdown = [ROOT / "README.md", ROOT / "CONTRIBUTING.md", ROOT / "AGENTS.md"]
+    markdown = [ROOT / "README.md", ROOT / "CONTRIBUTING.md"]
+    if (ROOT / "AGENTS.md").is_file():
+        markdown.append(ROOT / "AGENTS.md")
     for directory in (
         "docs", "reports", "configs", "maps", "schemas",
-        "examples", "tests", "web", "artifacts",
+        "examples", "tests", "web",
     ):
         markdown.extend((ROOT / directory).rglob("*.md"))
+    artifact_readme = ROOT / "artifacts" / "README.md"
+    if artifact_readme.is_file():
+        markdown.append(artifact_readme)
     markdown.append(ROOT / "bedwars_sim_research_resources.md")
     for path in markdown:
         content = path.read_text(encoding="utf-8")

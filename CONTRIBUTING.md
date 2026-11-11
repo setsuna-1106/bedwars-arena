@@ -28,6 +28,8 @@ python -m build
 
 `scripts/check.py` 检查 Python 语法、TOML/JSON 格式、Markdown 本地链接，从仓库外运行模块/命令行入口、加载 L1 定义，并执行标准库 unittest。也可单独运行 `python -m unittest discover -s tests -v`。行为测试范围见 [tests/README.md](tests/README.md)。
 
+PPO 测试需要可选训练依赖：运行 `python -m pip install -e '.[dev,training]'` 后再执行完整检查。只安装 `.[dev]` 时，L1/L2 的 NumPy 训练测试会明确跳过，其余测试仍运行。
+
 GitHub Actions 使用 Linux/Python 3.11、Linux/Python 3.14 和 macOS/Python 3.14，检查开发安装、构建、从 sdist 构建 wheel 以及独立环境中的 wheel 安装。这些检查不发布 PyPI 包。
 
 ## 修改约定
