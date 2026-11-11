@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 
 from bedwars_arena.agents.l2_scripts import make_l2_script_policies
+from bedwars_arena.core.l2_capacity import measure_l2_capacity
 from bedwars_arena.core.l2_definitions import load_l2_definitions
 from bedwars_arena.core.l2_match_engine import L2MatchEngine
 from bedwars_arena.core.l2_state import load_formal_l2_limits
@@ -67,7 +68,6 @@ def audit_trial(directory,*,full_replay=False):
     if full_replay:
         if verify_trace(trace,definitions)!=replay:raise ValueError('Independent replay differs from trial')
         verification='independent-full-replay-and-current-hash'
-    if file_sha256(trace_path)!=trace_hash:raise ValueError('Trace changed during audit')
     counts=Counter(event['kind'] for frame in trace['frames'] for event in frame['events'])
     if dict(counts)!=summary['events']:raise ValueError('Trial event counts differ from trace')
     decisions=sum(len(row['faults']) for row in trace['rounds'])
@@ -90,13 +90,18 @@ def audit_trial(directory,*,full_replay=False):
         raise ValueError('Invalid completed trial outcome')
     successful=(standard and game['failure'] is None and game['terminated'] and not game['truncated'] and
                 not schedule_fault and not (decisions or startup or ending or replacements))
+    records={name:trace[name] for name in ('rounds','frames','external_inputs','snapshots')}
+    capacity=measure_l2_capacity(trace['final_snapshot'],records=records)
+    trace_bytes=trace_path.stat().st_size
+    if file_sha256(trace_path)!=trace_hash:raise ValueError('Trace changed during audit')
     return {'kind':'bedwars-l2-single-trial-audit','schema_version':1,'directory':str(directory),
             'standard_trial':standard,'standard_trial_passed':successful,
             'game':game,'outcome':outcome,'events':dict(counts),'attributed_beds':beds,
             'policy_decision_faults':decisions,'policy_startup_errors':startup,'policy_end_errors':ending,
             'replacement_packets':replacements,
             'schedule_fault':schedule_fault,'replay':replay,'verification':verification,
-            'trace_sha256_at_audit':trace_hash,'world_seconds':completed[0]['elapsed_seconds'],
+            'trace_sha256_at_audit':trace_hash,'trace_file_bytes':trace_bytes,
+            'capacity_at_final_boundary':capacity,'world_seconds':completed[0]['elapsed_seconds'],
             'export_and_replay_seconds':round(progress[-1]['elapsed_seconds']-completed[0]['elapsed_seconds'],3),
             'resume_from':metadata.get('resume_from'),'runtime':metadata['runtime']}
 

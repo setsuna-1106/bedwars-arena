@@ -10,7 +10,7 @@ OPENBLAS_NUM_THREADS=1 artifacts/l2-formal-capacity-v2/isolated/bin/python \
   --output artifacts/l2-standard-first-formal-v1-audit.json
 ```
 
-工具只接受已写出 `record_verified` 的记录；进行中的检查点不能冒充结果。短诊断会标明截断，不能通过标准局验收。事件和策略统计来自实际记录，`world_seconds` 是对局推进耗时，`export_and_replay_seconds` 包括记录导出和驱动从零重放。若记录由检查点续接，`world_seconds` 只计本次输出目录开始后的推进，不含先前尝试及续接前的重建耗时，`resume_from` 会列出来源。
+工具只接受已写出 `record_verified` 的记录；进行中的检查点不能冒充结果。短诊断会标明截断，不能通过标准局验收。事件和策略统计来自实际记录，报告同时测量终局边界的容量用量和 trace 文件大小，不把文件大小当作进程内存。`world_seconds` 是对局推进耗时，`export_and_replay_seconds` 包括记录导出和驱动从零重放。若记录由检查点续接，`world_seconds` 只计本次输出目录开始后的推进，不含先前尝试及续接前的重建耗时，`resume_from` 会列出来源。
 
 首局使用的旧驱动保存了从零重放结果，但没有在摘要中绑定 trace 文件哈希。默认审计因此明确标记 `legacy-driver-replay-without-bound-hash`，并计算审计时文件的哈希；这个哈希只能标识当时文件，不能反证它与驱动重放时的文件逐字节相同。需要再次独立验证当前文件时，可加 `--full-replay`，工具在重放前后核对当前哈希；完整重放可能耗时很长。较新的驱动会保存重放前后的 trace 哈希，默认审计核对该哈希。哈希只是本地一致性证据，不是防篡改签名。
 
