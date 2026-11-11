@@ -26,6 +26,12 @@ def file_sha256(path):
     return hasher.hexdigest()
 
 
+def attributed_beds(facts):
+    """Use the committed fact time rather than an invented event field."""
+    return [{'tick': event['happened_at'], **event['payload']} for event in facts
+            if event['kind'] == 'bed_destroyed' and event['payload'].get('player_id') is not None]
+
+
 def input_sequence_sha256(trace):
     """Hash submitted packets and fallbacks, excluding only the match ID.
 
@@ -111,8 +117,7 @@ def audit_case(plan, case, directory, *, full_replay=False):
     facts = [event for frame in trace['frames'] for event in frame['events']]
     if dict(Counter(event['kind'] for event in facts)) != report.get('events'):
         raise ValueError(f'Event count mismatch: {case["name"]}')
-    beds = [{'tick': event['tick'], **event['payload']} for event in facts
-            if event['kind'] == 'bed_destroyed' and event['payload'].get('player_id') is not None]
+    beds = attributed_beds(facts)
     comparable = not any(item == {'invalid_envelope': True}
                          for row in trace['rounds']
                          for item in (row['batch'] + [part['packet'] for part in row['replacements']]))

@@ -22,6 +22,12 @@ def file_sha256(path):
     return digest.hexdigest()
 
 
+def attributed_beds(facts):
+    """Use the committed fact time rather than an invented event field."""
+    return [{'tick':event['happened_at'],**event['payload']} for event in facts
+            if event['kind']=='bed_destroyed' and event['payload'].get('player_id') is not None]
+
+
 def audit_trial(directory,*,full_replay=False):
     """Check one completed record; never promote a diagnostic to a matrix case."""
     directory=Path(directory).resolve()
@@ -74,8 +80,7 @@ def audit_trial(directory,*,full_replay=False):
     if decisions!=summary['policy_faults']:raise ValueError('Policy decision fault count mismatch')
     replacements=sum(len(row['replacements']) for row in trace['rounds'])
     startup=len(trace['startup_errors']);ending=len(trace['end_errors'])
-    beds=[{'tick':event['tick'],**event['payload']} for frame in trace['frames'] for event in frame['events']
-          if event['kind']=='bed_destroyed' and event['payload'].get('player_id') is not None]
+    beds=attributed_beds(event for frame in trace['frames'] for event in frame['events'])
     schedule_tick=definitions.profile.data['schedule']['game_end_tick']
     schedule_fault=game['tick']>=schedule_tick and not game['terminated']
     if game['failure'] is not None:
