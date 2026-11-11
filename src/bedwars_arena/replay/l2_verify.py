@@ -12,7 +12,7 @@ from bedwars_arena.interfaces.l2_observations import L2MatchBoundary
 from bedwars_arena.replay.record import decode_packet, first_difference
 from bedwars_arena.replay.verify import ReplayMismatch
 from bedwars_arena.runner.l2_match import (L2MatchRunner, _frame_size_after, _hash, _index_size_after,
-                                           _reserve_input_record, _stream_hash)
+                                           _receive_bound_input, _reserve_input_record, _stream_hash)
 
 
 def _compare(expected,actual,tick,path):
@@ -76,11 +76,17 @@ def _replay_round(match,record,roster,observed_tick,observer=None):
 
 
 def _replay_external(match,item,tick):
-    if (not isinstance(item,dict) or set(item)!={'boundary_tick','packet','receipt','error'} or
+    fields={'boundary_tick','packet','receipt','error'}
+    bound=match._published_state()['execution_limits'].get('external_input_binding') is not None
+    if bound:fields.add('bound_player_id')
+    if (not isinstance(item,dict) or set(item)!=fields or
             item['boundary_tick']!=tick):
         raise ValueError('L2 external input belongs to a different boundary')
+    player_id=item['bound_player_id'] if bound else None
+    if bound and (type(player_id) is not str or player_id not in match._published_state()['players']):
+        raise ValueError('Invalid recorded L2 external player binding')
     try:
-        receipt=match.receive_actions(decode_packet(item['packet']))
+        receipt=_receive_bound_input(match,decode_packet(item['packet']),player_id)
     except Exception as error:
         actual={'type':type(error).__name__,'message':str(error)}
         _compare(item['error'],actual,tick,'$.external.error')

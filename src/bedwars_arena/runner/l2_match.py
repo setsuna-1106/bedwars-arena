@@ -17,6 +17,7 @@ from bedwars_arena.core.l2_capacity import _chunked_json_size, _json_exceeds_lim
 from bedwars_arena.core.l2_match_engine import L2MatchEngine
 from bedwars_arena.core.world_state import runtime_info
 from bedwars_arena.interfaces.l2_observations import L2MatchBoundary
+from bedwars_arena.interfaces.actions import validate_envelope
 from bedwars_arena.replay.record import canonical, encode_packet
 from .match import _json_safe
 
@@ -59,6 +60,20 @@ def _reserve_input_record(name,count,limits):
     """Fail before receiving input if its record slot cannot be retained."""
     if limits is not None and count>=limits[name]:
         raise ValueError(f'L2 {name} record count budget exceeded')
+
+
+def _receive_bound_input(match,packet,player_id):
+    """Apply an adapter-bound packet without trusting its claimed player."""
+    if match._ended() or getattr(match._world,'fault',None) is not None:
+        return match.receive_actions(packet)
+    if player_id is not None:
+        state=match._published_state();limits=state['execution_limits']
+        issue=validate_envelope(packet,match_id=state['match_id'],players=state['players'],
+            max_bytes=limits['input_bytes_per_player_per_round'],
+            max_requests=limits['input_shape_limits']['requests_per_packet'])
+        if issue is None and packet['player_id']!=player_id:
+            return {'request_results':[],'packet_errors':[{'reason':'INVALID_BINDING','decision_round_id':None}]}
+    return match.receive_actions(packet)
 
 
 class L2MatchRunner:
@@ -142,13 +157,19 @@ class L2MatchRunner:
                      1 if state['players'][pid]['team_id']==result['winner_team_id'] else -1)
                 for pid in self.roster}
 
-    def receive_recorded(self,packet):
+    def receive_recorded(self,packet,*,bound_player_id=None):
         """Record a retry or late input at the current published boundary."""
         if self.terminated or self.truncated or self.failure is not None:
             raise ValueError('Episode is already finished')
         state=self.match._published_state(); current=state['execution']['round']
         if current is not None and current['observed_tick']==state['tick'] and not current['sealed']:
             raise ValueError('Runner cannot record external input during an unsealed round')
+        bound=state['execution_limits'].get('external_input_binding') is not None
+        if bound:
+            if type(bound_player_id) is not str or bound_player_id not in self.roster:
+                raise ValueError('A known trusted external player binding is required')
+        elif bound_player_id is not None:
+            raise ValueError('External player binding is not enabled by these limits')
         try:
             _reserve_input_record('external_inputs',len(self.external_inputs),
                                   state['execution_limits'].get('input_record_counts'))
@@ -158,16 +179,17 @@ class L2MatchRunner:
             self._failure_snapshot=deepcopy(self._last_complete_snapshot);self._close()
             raise
         tick=state['tick']; encoded=encode_packet(packet)
+        binding={'bound_player_id':bound_player_id} if bound else {}
         try:
-            receipt=self.match.receive_actions(packet)
+            receipt=_receive_bound_input(self.match,packet,bound_player_id)
         except Exception as error:
             issue={'type':type(error).__name__,'message':str(error)}
-            self.external_inputs.append({'boundary_tick':tick,'packet':encoded,'receipt':None,'error':issue})
+            self.external_inputs.append({'boundary_tick':tick,'packet':encoded,'receipt':None,'error':issue,**binding})
             self.failure={**issue,'tick':tick,'stage':'external_input'}
             self._failure_snapshot=deepcopy(self._last_complete_snapshot); self._close()
             raise
         snapshot=self.match.snapshot()
-        self.external_inputs.append({'boundary_tick':tick,'packet':encoded,'receipt':deepcopy(receipt),'error':None})
+        self.external_inputs.append({'boundary_tick':tick,'packet':encoded,'receipt':deepcopy(receipt),'error':None,**binding})
         self._last_complete_snapshot=deepcopy(snapshot)
         return deepcopy(receipt)
 
