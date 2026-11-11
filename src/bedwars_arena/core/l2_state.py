@@ -73,7 +73,7 @@ def validate_limits(limits):
     if not isinstance(limits, dict) or not LIMIT_KEYS.issubset(limits):
         raise ValueError('Explicit L2 execution limits are required')
     version=limits.get('schema_version')
-    if type(version) is not int or version not in (1,2,3,4,5,6,7,8) or limits.get('purpose') != 'temporary_test':
+    if type(version) is not int or version not in (1,2,3,4,5,6,7,8,9) or limits.get('purpose') != 'temporary_test':
         raise ValueError('Only explicitly marked temporary_test limits are supported')
     expected=LIMIT_KEYS if version==1 else LIMIT_KEYS | {'history_limits'}
     if version>=3:
@@ -89,6 +89,8 @@ def validate_limits(limits):
         expected=expected | {'match_snapshot_utf8_bytes'}
     if version>=8:
         expected=expected | {'input_shape_limits'}
+    if version>=9:
+        expected=expected | {'snapshot_index_limits'}
     if set(limits) != expected:
         raise ValueError('Explicit L2 execution limits are required')
     for key in LIMIT_KEYS - {'schema_version', 'purpose'}:
@@ -128,6 +130,11 @@ def validate_limits(limits):
         if not isinstance(shape,dict) or set(shape)!=names:
             raise ValueError('Explicit L2 input shape limits are required')
         for name,value in shape.items():integer(value,f'input shape {name}')
+    if version>=9:
+        index=limits['snapshot_index_limits']
+        if not isinstance(index,dict) or set(index)!={'count','utf8_bytes'}:
+            raise ValueError('Explicit L2 snapshot index count and byte limits are required')
+        for name,value in index.items():integer(value,f'snapshot index {name}')
     return deepcopy(limits)
 
 

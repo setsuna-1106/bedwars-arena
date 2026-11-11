@@ -111,30 +111,35 @@ def _json_exceeds_limit(value,limit):
 
 def _chunked_json_exceeds(value,limit):
     """Count plain, string-key JSON without constructing a full string value."""
-    remaining=limit;stack=[iter((value,))]
+    return _chunked_json_size(value,limit)>limit
+
+
+def _chunked_json_size(value,limit=None):
+    """Count a validated plain JSON value; optionally stop after exceeding limit."""
+    size=0;stack=[iter((value,))]
     while stack:
         try:item=next(stack[-1])
         except StopIteration:
             stack.pop();continue
         kind=type(item)
         if kind is dict:
-            remaining-=2+max(0,len(item)-1)+len(item)
+            size+=2+max(0,len(item)-1)+len(item)
             stack.append(chain.from_iterable(item.items()))
         elif kind in (list,tuple):
-            remaining-=2+max(0,len(item)-1)
+            size+=2+max(0,len(item)-1)
             stack.append(iter(item))
         elif kind is str:
-            remaining-=2
+            size+=2
             for start in range(0,len(item),8192):
                 # JSON string escaping is local to each Unicode code point;
                 # omit each fragment's surrounding quotes, counted above.
                 fragment=json.dumps(item[start:start+8192],ensure_ascii=False)[1:-1]
-                remaining-=len(fragment.encode('utf-8'))
-                if remaining<0:return True
+                size+=len(fragment.encode('utf-8'))
+                if limit is not None and size>limit:return size
         else:
-            remaining-=len(json.dumps(item,ensure_ascii=False,allow_nan=False).encode('utf-8'))
-        if remaining<0:return True
-    return False
+            size+=len(json.dumps(item,ensure_ascii=False,allow_nan=False).encode('utf-8'))
+        if limit is not None and size>limit:return size
+    return size
 
 
 def _validate_transaction_messages(plan):

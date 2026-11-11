@@ -11,7 +11,7 @@ from bedwars_arena.core.world_state import runtime_info
 from bedwars_arena.interfaces.l2_observations import L2MatchBoundary
 from bedwars_arena.replay.record import decode_packet, first_difference
 from bedwars_arena.replay.verify import ReplayMismatch
-from bedwars_arena.runner.l2_match import L2MatchRunner, _hash
+from bedwars_arena.runner.l2_match import L2MatchRunner, _hash, _index_size_after
 
 
 def _compare(expected,actual,tick,path):
@@ -94,7 +94,7 @@ def _verify_trace(trace,definitions,*,from_tick=None,allow_active=False,observer
     """Replay recorded requests, never policies; snapshots must be indexed boundaries.
 
     Engine failures during opening, observation, external input and advance are reproduced.
-    The deterministic match-snapshot byte limit is also reproduced at recording.
+    Deterministic snapshot and snapshot-index limits are also reproduced.
     Policy/collection failures can only verify the saved boundary, not the
     original callback failure.
     Starting from a later snapshot verifies only its suffix.
@@ -102,8 +102,11 @@ def _verify_trace(trace,definitions,*,from_tick=None,allow_active=False,observer
     fields={'kind','schema_version','runtime','definition_ref','definitions','policies','soft_timeout_ms',
             'initial_snapshot','final_snapshot','initial_events','rounds','frames','external_inputs',
             'snapshots','startup_errors','end_errors','summary'}
-    if (not isinstance(trace,dict) or set(trace)!=fields or trace['kind']!='bedwars-l2-run-trace' or
-            type(trace['schema_version']) is not int or trace['schema_version']!=1):
+    if not isinstance(trace,dict) or type(trace.get('schema_version')) is not int:
+        raise ValueError('Unsupported L2 trace')
+    version=trace['schema_version']
+    if version==2:fields=fields | {'snapshot_interval_ticks'}
+    if (set(trace)!=fields or trace['kind']!='bedwars-l2-run-trace' or version not in (1,2)):
         raise ValueError('Unsupported L2 trace')
     data=trace['definitions']
     if not isinstance(data,dict) or set(data)!={'profile','map','scenario'}:
@@ -123,19 +126,27 @@ def _verify_trace(trace,definitions,*,from_tick=None,allow_active=False,observer
             not isinstance(failure['type'],str) or not isinstance(failure['message'],str) or
             type(failure['tick']) is not int or failure['tick']<0 or
             failure['stage'] not in ('policy_validation','round_open','round_observation','round_collection',
-                                     'external_input','advance','recording')):
+                                     'external_input','advance','recording','snapshot_index')):
         raise ValueError('Invalid L2 failure record')
+    if failure is not None and failure['stage']=='snapshot_index' and version!=2:
+        raise ValueError('L2 snapshot index failure requires a versioned trace')
     if failure is not None and failure['stage']=='recording' and (
             failure['type']!='WorldFault' or failure['message']!=
             'World failed while creating match snapshot: L2 match snapshot utf8_bytes budget exceeded'):
         raise ValueError('L2 recording failure cannot yet be replay-verified')
     initial=trace['initial_snapshot']; start=initial['world']['state']['tick'] if from_tick is None else from_tick
+    limits=initial['world']['state']['execution_limits']
+    if (version==2)!=(limits['schema_version']>=9):
+        raise ValueError('L2 trace version does not match its execution limits')
+    interval=trace.get('snapshot_interval_ticks')
+    if version==2 and interval is not None and (type(interval) is not int or interval<1):
+        raise ValueError('Invalid L2 snapshot interval')
     initial_events=sorted((event for value in initial['world']['state']['execution']['seen_messages'].values()
                            if (event:=json.loads(value))['category']=='fact'),key=lambda event:event['id'])
     _compare(trace['initial_events'],initial_events,initial['world']['state']['tick'],'$.initial_events')
     if type(start) is not int: raise ValueError('Replay start tick must be an integer')
-    previous_tick=-1; previous_frame=-1
-    for item in trace['snapshots']:
+    previous_tick=-1; previous_frame=-1;index_bytes=0
+    for number,item in enumerate(trace['snapshots']):
         if not isinstance(item,dict) or set(item)!={'tick','round_cursor','frame_cursor','external_cursor','snapshot'}:
             raise ValueError('Invalid L2 snapshot index entry')
         tick,cursor,frame_index,external=item['tick'],item['round_cursor'],item['frame_cursor'],item['external_cursor']
@@ -145,6 +156,7 @@ def _verify_trace(trace,definitions,*,from_tick=None,allow_active=False,observer
                 not 0<=external<=len(trace['external_inputs']) or
                 item['snapshot']['world']['state']['tick']!=tick):
             raise ValueError('Invalid L2 snapshot index order or cursor')
+        index_bytes=_index_size_after(item,number,index_bytes,limits.get('snapshot_index_limits'))
         if frame_index==0:
             if item['snapshot']!=initial or cursor!=0 or external!=0: raise ValueError('Invalid initial L2 snapshot index')
         else:
@@ -155,6 +167,17 @@ def _verify_trace(trace,definitions,*,from_tick=None,allow_active=False,observer
         previous_tick=tick; previous_frame=frame_index
     if not trace['snapshots'] or trace['snapshots'][0]['frame_cursor']!=0:
         raise ValueError('Missing initial L2 snapshot index')
+    if version==2:
+        expected_ticks=[initial['world']['state']['tick']]
+        for frame in trace['frames']:
+            if not isinstance(frame,dict) or type(frame.get('tick')) is not int:
+                raise ValueError('Invalid L2 frame in snapshot index schedule')
+            tick=frame['tick']
+            if interval is not None and tick%interval==0:
+                if failure is None or failure['stage']!='snapshot_index' or tick!=failure['tick']:
+                    expected_ticks.append(tick)
+        if [item['tick'] for item in trace['snapshots']]!=expected_ticks:
+            raise ValueError('L2 snapshot index schedule mismatch')
     entries=[entry for entry in trace['snapshots'] if entry['tick']==start]
     if not entries: raise ValueError(f'No indexed L2 snapshot at tick {start}')
     entry=entries[0]
@@ -271,6 +294,20 @@ def _verify_trace(trace,definitions,*,from_tick=None,allow_active=False,observer
         else:
             raise ReplayMismatch(match._published_state()['tick'],'$.failure','recorded snapshot failure','snapshot succeeded')
         _compare(trace['final_snapshot'],prior,prior['world']['state']['tick'],'$.final_snapshot');final_checked=True
+    if failure is not None and failure['stage']=='snapshot_index':
+        tick=match._published_state()['tick']
+        if (round_cursor!=len(trace['rounds']) or not trace['frames'] or
+                trace['frames'][-1]['tick']!=tick or interval is None or tick%interval!=0):
+            raise ValueError('Invalid L2 snapshot index failure boundary')
+        entry={'tick':tick,'round_cursor':round_cursor,'frame_cursor':len(trace['frames']),
+               'external_cursor':external_cursor,'snapshot':match.snapshot()}
+        try:
+            _index_size_after(entry,len(trace['snapshots']),index_bytes,limits['snapshot_index_limits'])
+        except Exception as error:
+            actual={'type':type(error).__name__,'message':str(error),'tick':tick,'stage':'snapshot_index'}
+            _compare(failure,actual,tick,'$.failure');reproduced=True
+        else:
+            raise ReplayMismatch(tick,'$.failure','recorded snapshot index failure','indexing succeeded')
     if round_cursor!=len(trace['rounds']): raise ValueError('Unconsumed L2 rounds')
     if not final_checked:
         _compare(trace['final_snapshot'],match.snapshot(),match._published_state()['tick'],'$.final_snapshot')

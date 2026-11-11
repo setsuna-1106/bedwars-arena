@@ -13,6 +13,7 @@ import tempfile
 import time
 
 from bedwars_arena.core.time import identifier, integer
+from bedwars_arena.core.l2_capacity import _chunked_json_size, _json_exceeds_limit
 from bedwars_arena.core.l2_match_engine import L2MatchEngine
 from bedwars_arena.core.world_state import runtime_info
 from bedwars_arena.interfaces.l2_observations import L2MatchBoundary
@@ -22,6 +23,17 @@ from .match import _json_safe
 
 def _hash(value):
     return sha256(canonical(value)).hexdigest()
+
+
+def _index_size_after(entry,count,current_bytes,limits):
+    """Check and account for one snapshot index entry before retaining it."""
+    if limits is None: return 0
+    if count>=limits['count']:
+        raise ValueError('L2 snapshot index count budget exceeded')
+    remaining=limits['utf8_bytes']-current_bytes
+    if _json_exceeds_limit(entry,remaining):
+        raise ValueError('L2 snapshot index utf8_bytes budget exceeded')
+    return current_bytes+_chunked_json_size(entry)
 
 
 class L2MatchRunner:
@@ -54,6 +66,7 @@ class L2MatchRunner:
         self.initial_events=sorted((event for value in state['execution']['seen_messages'].values()
                                     if (event:=json.loads(value))['category']=='fact'),key=lambda event:event['id'])
         self.frames=[]; self.rounds=[]; self.external_inputs=[]; self.snapshots=[]; self.failure=None
+        self._snapshot_index_bytes=0
         self.terminated=False; self.truncated=False; self._closed=False
         self._startup_errors={}; self._end_errors=[]
         self._index_snapshot(initial)
@@ -71,9 +84,11 @@ class L2MatchRunner:
                     self._startup_errors[pid]={'reason':'startup_error','detail':f'{type(error).__name__}: {error}'}
 
     def _index_snapshot(self,snapshot):
-        self.snapshots.append({'tick':snapshot['world']['state']['tick'],'round_cursor':len(self.rounds),
-                               'frame_cursor':len(self.frames),'external_cursor':len(self.external_inputs),
-                               'snapshot':deepcopy(snapshot)})
+        entry={'tick':snapshot['world']['state']['tick'],'round_cursor':len(self.rounds),
+               'frame_cursor':len(self.frames),'external_cursor':len(self.external_inputs),'snapshot':snapshot}
+        limits=self.match._published_state()['execution_limits'].get('snapshot_index_limits')
+        size=_index_size_after(entry,len(self.snapshots),self._snapshot_index_bytes,limits)
+        self.snapshots.append(deepcopy(entry));self._snapshot_index_bytes=size
 
     @staticmethod
     def _fallback(pid,round_id):
@@ -203,13 +218,14 @@ class L2MatchRunner:
                     'events':list(self.world.last_facts),'round_cursor':len(self.rounds),
                     'external_cursor':len(self.external_inputs)})
                 if self.snapshot_interval is not None and result['tick']%self.snapshot_interval==0:
+                    stage='snapshot_index'
                     self._index_snapshot(snapshot)
                 if self.terminated or self.truncated:
                     self._close(); break
         except Exception as error:
             self.failure={'type':type(error).__name__,'message':str(error),'tick':self.match._published_state()['tick'],
                           'stage':stage}
-            if stage in ('policy_validation','round_open','round_observation','round_collection','recording'):
+            if stage in ('policy_validation','round_open','round_observation','round_collection','recording','snapshot_index'):
                 self._failure_snapshot=deepcopy(self._last_complete_snapshot)
             else:
                 try: self._failure_snapshot=self.match.snapshot()
@@ -234,7 +250,8 @@ class L2MatchRunner:
             raise ValueError('Only a finished or faulted episode has a complete trace')
         copy_value=deepcopy if detached else lambda value:value
         final=copy_value(self._failure_snapshot) if self.failure is not None else self.match.snapshot()
-        return {'kind':'bedwars-l2-run-trace','schema_version':1,'runtime':runtime_info(),
+        version=2 if self.initial_snapshot['world']['state']['execution_limits']['schema_version']>=9 else 1
+        record={'kind':'bedwars-l2-run-trace','schema_version':version,'runtime':runtime_info(),
                 'definition_ref':copy_value(self.initial_snapshot['world']['definition_ref']),
                 'definitions':{name:getattr(self.world.definitions,name).data for name in ('profile','map','scenario')},
                 'policies':copy_value(self.identities),'soft_timeout_ms':self.timeout_ms,
@@ -244,6 +261,8 @@ class L2MatchRunner:
                 'external_inputs':copy_value(self.external_inputs),'snapshots':copy_value(self.snapshots),
                 'startup_errors':copy_value(self._startup_errors),'end_errors':copy_value(self._end_errors),
                 'summary':self.summary()}
+        if version==2:record['snapshot_interval_ticks']=self.snapshot_interval
+        return record
 
     def trace(self):
         """Return internal evidence; it contains full snapshots and is not policy input."""
@@ -320,7 +339,8 @@ class L2MatchRunner:
                 raise ValueError(f'Invalid L2 checkpoint session: {pid}') from error
         # Check the whole recorded prefix before any policy session is mutated.
         from bedwars_arena.replay.l2_verify import _verify_trace
-        prefix={'kind':'bedwars-l2-run-trace','schema_version':1,'runtime':runtime_info(),
+        version=2 if raw['initial_snapshot']['world']['state']['execution_limits']['schema_version']>=9 else 1
+        prefix={'kind':'bedwars-l2-run-trace','schema_version':version,'runtime':runtime_info(),
                 'definition_ref':deepcopy(raw['initial_snapshot']['world']['definition_ref']),
                 'definitions':{name:getattr(definitions,name).data for name in ('profile','map','scenario')},
                 'policies':deepcopy(identities),'soft_timeout_ms':raw['soft_timeout_ms'],
@@ -332,6 +352,7 @@ class L2MatchRunner:
                 'summary':{'match_id':state['match_id'],'start_tick':raw['episode']['start_tick'],'tick':state['tick'],
                            'terminated':False,'truncated':False,'result':None,
                            'rewards':{pid:0 for pid in roster},'failure':None}}
+        if version==2:prefix['snapshot_interval_ticks']=raw['snapshot_interval_ticks']
         _verify_trace(prefix,definitions,allow_active=True)
         # Restore into detached sessions; a failed callback cannot leave the
         # caller's live policy objects partially restored.
@@ -355,6 +376,10 @@ class L2MatchRunner:
         runner.episode=deepcopy(raw['episode']); runner.rounds=deepcopy(rounds); runner.frames=deepcopy(frames)
         runner.external_inputs=deepcopy(raw['external_inputs'])
         runner.snapshots=deepcopy(raw['snapshots']); runner._startup_errors=deepcopy(raw['startup_errors'])
+        runner._snapshot_index_bytes=0
+        limits=state['execution_limits'].get('snapshot_index_limits')
+        for number,entry in enumerate(runner.snapshots):
+            runner._snapshot_index_bytes=_index_size_after(entry,number,runner._snapshot_index_bytes,limits)
         runner._end_errors=deepcopy(raw['end_errors']); runner._last_complete_snapshot=deepcopy(checkpoint['match'])
         return runner
 
