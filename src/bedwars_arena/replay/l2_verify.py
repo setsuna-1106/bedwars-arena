@@ -15,7 +15,8 @@ from bedwars_arena.replay.verify import ReplayMismatch
 from bedwars_arena.runner.l2_match import (L2MatchRunner, _CAPTURE_ERROR, _external_issue,
                                            _external_record_reservation, _frame_size_after, _hash, _index_size_after,
                                            _receive_bound_input, _reserve_external_record, _reserve_input_record,
-                                           _reserve_round_record, _round_record_reservation, _stream_hash)
+                                           _reserve_round_record, _round_record_reservation, _stream_hash,
+                                           _validate_external_round)
 
 
 def _compare(expected,actual,tick,path):
@@ -82,14 +83,19 @@ def _replay_external(match,item,tick):
     fields={'boundary_tick','packet','receipt','error'}
     bound=match._published_state()['execution_limits'].get('external_input_binding') is not None
     if bound:fields.add('bound_player_id')
+    round_bound=match._published_state()['execution_limits'].get('external_round_binding') is not None
+    if round_bound:fields.update({'bound_round_id','bound_observed_tick'})
     if (not isinstance(item,dict) or set(item)!=fields or
             item['boundary_tick']!=tick):
         raise ValueError('L2 external input belongs to a different boundary')
     player_id=item['bound_player_id'] if bound else None
     if bound and (type(player_id) is not str or player_id not in match._published_state()['players']):
         raise ValueError('Invalid recorded L2 external player binding')
+    round_id=item['bound_round_id'] if round_bound else None
+    observed_tick=item['bound_observed_tick'] if round_bound else None
+    if round_bound:_validate_external_round(match._published_state(),round_id,observed_tick)
     try:
-        receipt=_receive_bound_input(match,decode_packet(item['packet']),player_id)
+        receipt=_receive_bound_input(match,decode_packet(item['packet']),player_id,round_id,observed_tick)
     except Exception as error:
         limits=match._published_state()['execution_limits']
         actual=_external_issue(error,limits.get('input_capture_utf8_bytes')

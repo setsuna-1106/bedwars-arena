@@ -125,7 +125,13 @@ def _capture_fault_original(value,limit):
     return safe
 
 
-def _receive_bound_input(match,packet,player_id):
+def _validate_external_round(state,round_id,observed_tick):
+    if (type(round_id) is not str or type(observed_tick) is not int or
+            state['execution']['round_history'].get(round_id)!=observed_tick):
+        raise ValueError('A known trusted external decision binding is required')
+
+
+def _receive_bound_input(match,packet,player_id,round_id=None,observed_tick=None):
     """Apply an adapter-bound packet without trusting its claimed player."""
     if match._ended() or getattr(match._world,'fault',None) is not None:
         return match.receive_actions(packet)
@@ -134,8 +140,10 @@ def _receive_bound_input(match,packet,player_id):
         issue=validate_envelope(packet,match_id=state['match_id'],players=state['players'],
             max_bytes=limits['input_bytes_per_player_per_round'],
             max_requests=limits['input_shape_limits']['requests_per_packet'])
-        if issue is None and packet['player_id']!=player_id:
-            return {'request_results':[],'packet_errors':[{'reason':'INVALID_BINDING','decision_round_id':None}]}
+        if issue is None:
+            wrong=(packet['player_id']!=player_id or round_id is not None and
+                   (packet['decision_round_id']!=round_id or packet['observed_tick']!=observed_tick))
+            if wrong:return {'request_results':[],'packet_errors':[{'reason':'INVALID_BINDING','decision_round_id':None}]}
     return match.receive_actions(packet)
 
 
@@ -228,7 +236,7 @@ class L2MatchRunner:
                      1 if state['players'][pid]['team_id']==result['winner_team_id'] else -1)
                 for pid in self.roster}
 
-    def receive_recorded(self,packet,*,bound_player_id=None):
+    def receive_recorded(self,packet,*,bound_player_id=None,bound_round_id=None,bound_observed_tick=None):
         """Record a retry or late input at the current published boundary."""
         if self.terminated or self.truncated or self.failure is not None:
             raise ValueError('Episode is already finished')
@@ -241,6 +249,10 @@ class L2MatchRunner:
                 raise ValueError('A known trusted external player binding is required')
         elif bound_player_id is not None:
             raise ValueError('External player binding is not enabled by these limits')
+        round_bound=state['execution_limits'].get('external_round_binding') is not None
+        if round_bound:_validate_external_round(state,bound_round_id,bound_observed_tick)
+        elif bound_round_id is not None or bound_observed_tick is not None:
+            raise ValueError('External decision binding is not enabled by these limits')
         try:
             _reserve_input_record('external_inputs',len(self.external_inputs),
                                   state['execution_limits'].get('input_record_counts'))
@@ -258,8 +270,9 @@ class L2MatchRunner:
             self._failure_snapshot=deepcopy(self._last_complete_snapshot);self._close()
             raise
         binding={'bound_player_id':bound_player_id} if bound else {}
+        if round_bound:binding.update({'bound_round_id':bound_round_id,'bound_observed_tick':bound_observed_tick})
         try:
-            receipt=_receive_bound_input(self.match,packet,bound_player_id)
+            receipt=_receive_bound_input(self.match,packet,bound_player_id,bound_round_id,bound_observed_tick)
         except Exception as error:
             issue=_external_issue(error,state['execution_limits'].get('input_capture_utf8_bytes')
                                   if 'external_record_utf8_bytes' in state['execution_limits'] else None)

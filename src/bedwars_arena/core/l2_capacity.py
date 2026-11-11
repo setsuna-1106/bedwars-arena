@@ -324,6 +324,7 @@ def _input_metrics(records):
 def _aggregate_input_metrics(records):
     """Measure recorded packets per seat/round, without asserting their authority."""
     player_round={};rounds={};unmeasurable=unattributed=unresolved=unbound=0;measured=0
+    bound_rounds=claimed_rounds=0
 
     def add(encoded,player_id,round_id,*,external=False):
         nonlocal unmeasurable,unattributed,unresolved,unbound,measured
@@ -354,10 +355,16 @@ def _aggregate_input_metrics(records):
             add(entry.get('packet'),entry.get('player_id'),round_id)
     for entry in records['external_inputs']:
         if not isinstance(entry,dict):
+            claimed_rounds+=1
             add(None,None,None,external=True);continue
         value=packet(entry.get('packet'))
+        bound_round=entry.get('bound_round_id')
+        if isinstance(bound_round,str) and bound_round:
+            bound_rounds+=1;round_id=bound_round
+        else:
+            claimed_rounds+=1;round_id=None if value is None else value.get('decision_round_id')
         add(entry.get('packet'),entry.get('bound_player_id'),
-            None if value is None else value.get('decision_round_id'),external=True)
+            round_id,external=True)
     return {'measured_packets':measured,'unmeasurable_packets':unmeasurable,
             'unattributed_packets':unattributed,'unresolved_round_packets':unresolved,
             'unbound_external_packets':unbound,'measured_player_rounds':len(player_round),
@@ -366,7 +373,9 @@ def _aggregate_input_metrics(records):
             'measured_rounds':len(rounds),'max_round_utf8_bytes':max((value[0] for value in rounds.values()),default=None),
             'max_round_packets':max((value[1] for value in rounds.values()),default=None),
             'complete':not (unmeasurable or unattributed or unresolved),
-            'external_round_attribution':'packet_claimed'}
+            'external_round_attribution':('mixed' if bound_rounds and claimed_rounds else
+                                          'adapter_bound' if bound_rounds else 'packet_claimed'),
+            'bound_external_round_packets':bound_rounds,'claimed_external_round_packets':claimed_rounds}
 
 
 def measure_l2_capacity(snapshot,*,records=None):
@@ -388,7 +397,7 @@ def measure_l2_capacity(snapshot,*,records=None):
     references=snapshot['public_references']['teams']
     feedback_counts=pending_feedback_counts(state)
     feedback_payloads=_pending_feedback_payloads(state,feedback_counts)
-    result={'schema_version':3,'tick':state['tick'],'snapshot_utf8_bytes':_bytes(snapshot),
+    result={'schema_version':4,'tick':state['tick'],'snapshot_utf8_bytes':_bytes(snapshot),
             'execution_counts':count,'execution_utf8_bytes':{name:_bytes(value) for name,value in groups.items()},
             'pending_feedback_by_player':feedback_counts,
             'pending_feedback_utf8_bytes_by_player':{pid:_bytes(payload) for pid,payload in feedback_payloads.items()},

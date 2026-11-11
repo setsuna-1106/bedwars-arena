@@ -46,6 +46,16 @@ class L2AggregateInputMetricsTests(unittest.TestCase):
         self.assertEqual(result['max_player_round_packets'],1)
         self.assertEqual(result['max_round_packets'],2)
 
+    def test_mixed_round_binding_is_reported_without_promoting_claims(self):
+        records={'rounds':[],'frames':[],'snapshots':[],
+                 'external_inputs':[{'bound_player_id':'red_1','bound_round_id':'r0',
+                                     'packet':self.packet('red_1',round_id='spoof')},
+                                    {'bound_player_id':'red_1','packet':self.packet('red_1',round_id='r0')}]}
+        result=_aggregate_input_metrics(records)
+        self.assertEqual(result['external_round_attribution'],'mixed')
+        self.assertEqual((result['bound_external_round_packets'],result['claimed_external_round_packets']),(1,1))
+        self.assertEqual(result['measured_rounds'],1);self.assertEqual(result['max_player_round_packets'],2)
+
     def test_missing_round_and_non_utf8_are_explicit(self):
         records={'rounds':[{'batch':[self.packet('red_1')],'replacements':[]}],
                  'external_inputs':[{'bound_player_id':'red_1','packet':self.packet('red_1',label='\ud800')}],
@@ -66,7 +76,7 @@ class L2AggregateInputMetricsTests(unittest.TestCase):
         runner.receive_recorded(packet,bound_player_id='red_1');runner.receive_recorded(packet,bound_player_id='red_1')
         records={key:getattr(runner,key) for key in ('rounds','frames','external_inputs','snapshots')}
         report=measure_l2_capacity(runner.match.snapshot(),records=records)
-        self.assertEqual(report['schema_version'],3);metrics=report['recorded_input_aggregate']
+        self.assertEqual(report['schema_version'],4);metrics=report['recorded_input_aggregate']
         self.assertTrue(metrics['complete']);self.assertEqual(metrics['measured_packets'],14)
         self.assertEqual(metrics['measured_player_rounds'],12);self.assertEqual(metrics['max_player_round_packets'],3)
         self.assertEqual(metrics['max_round_packets'],14)

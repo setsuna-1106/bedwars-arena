@@ -73,7 +73,7 @@ def validate_limits(limits):
     if not isinstance(limits, dict) or not LIMIT_KEYS.issubset(limits):
         raise ValueError('Explicit L2 execution limits are required')
     version=limits.get('schema_version')
-    if type(version) is not int or version not in (1,2,3,4,5,6,7,8,9,10,11,12,13,14,15) or limits.get('purpose') != 'temporary_test':
+    if type(version) is not int or version not in (1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16) or limits.get('purpose') != 'temporary_test':
         raise ValueError('Only explicitly marked temporary_test limits are supported')
     expected=LIMIT_KEYS if version==1 else LIMIT_KEYS | {'history_limits'}
     if version>=3:
@@ -103,6 +103,8 @@ def validate_limits(limits):
         expected=expected | {'round_record_utf8_bytes'}
     if version>=15:
         expected=expected | {'external_record_utf8_bytes'}
+    if version>=16:
+        expected=expected | {'external_round_binding'}
     if set(limits) != expected:
         raise ValueError('Explicit L2 execution limits are required')
     for key in LIMIT_KEYS - {'schema_version', 'purpose'}:
@@ -165,6 +167,8 @@ def validate_limits(limits):
         integer(limits['round_record_utf8_bytes'],'round record utf8 bytes')
     if version>=15:
         integer(limits['external_record_utf8_bytes'],'external record utf8 bytes')
+    if version>=16 and limits['external_round_binding']!='trusted_round_v1':
+        raise ValueError('Explicit L2 trusted external decision binding is required')
     return deepcopy(limits)
 
 
