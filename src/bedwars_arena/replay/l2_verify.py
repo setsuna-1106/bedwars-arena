@@ -138,6 +138,7 @@ def _verify_trace(trace,definitions,*,from_tick=None,allow_active=False,observer
             type(failure['tick']) is not int or failure['tick']<0 or
             failure['stage'] not in ('policy_validation','round_record_reservation','round_open','round_observation',
                                      'round_collection','external_input','external_record_reservation','external_capture',
+                                     'external_recording',
                                      'advance','recording','frame_recording','snapshot_index')):
         raise ValueError('Invalid L2 failure record')
     if failure is not None and failure['stage']=='snapshot_index' and version!=2:
@@ -146,6 +147,10 @@ def _verify_trace(trace,definitions,*,from_tick=None,allow_active=False,observer
             failure['type']!='WorldFault' or failure['message']!=
             'World failed while creating match snapshot: L2 match snapshot utf8_bytes budget exceeded'):
         raise ValueError('L2 recording failure cannot yet be replay-verified')
+    if failure is not None and failure['stage']=='external_recording' and (
+            failure['type']!='WorldFault' or failure['message']!=
+            'World failed while creating match snapshot: L2 match snapshot utf8_bytes budget exceeded'):
+        raise ValueError('L2 external recording failure cannot yet be replay-verified')
     initial=trace['initial_snapshot']; start=initial['world']['state']['tick'] if from_tick is None else from_tick
     limits=initial['world']['state']['execution_limits']
     if (version==2)!=(limits['schema_version']>=9):
@@ -251,6 +256,7 @@ def _verify_trace(trace,definitions,*,from_tick=None,allow_active=False,observer
             item=trace['external_inputs'][external_cursor]
             if _replay_external(match,item,tick-1) is not None:
                 raise ValueError('L2 external input failed before a completed frame')
+            match.snapshot()
             external_cursor+=1
         target_cursor=frame['round_cursor']
         if type(target_cursor) is not int or target_cursor not in (round_cursor,round_cursor+1):
@@ -264,14 +270,19 @@ def _verify_trace(trace,definitions,*,from_tick=None,allow_active=False,observer
         _compare(frame['match_sha256'],_hash(match.snapshot()),tick,'$.match_sha256')
         if observer is not None: observer.frame(match.state,frame)
         checked+=1
-    external_failure=None
+    external_failure=None;external_prior=None
     while external_cursor<len(trace['external_inputs']):
         item=trace['external_inputs'][external_cursor]
+        failing_snapshot=(failure is not None and failure['stage']=='external_recording' and
+                          external_cursor+1==len(trace['external_inputs']))
+        if failing_snapshot:external_prior=match.snapshot()
         issue=_replay_external(match,item,match._published_state()['tick'])
         if issue is not None:
             if external_failure is not None or external_cursor+1!=len(trace['external_inputs']):
                 raise ValueError('Invalid sequence after failed L2 external input')
             external_failure=issue
+        elif not failing_snapshot:
+            match.snapshot()
         external_cursor+=1
     reproduced=False;final_checked=False
     if external_failure is not None:
@@ -279,6 +290,18 @@ def _verify_trace(trace,definitions,*,from_tick=None,allow_active=False,observer
         _compare(failure,actual,match._published_state()['tick'],'$.failure'); reproduced=True
     elif failure is not None and failure['stage']=='external_input':
         raise ValueError('Missing failed L2 external input')
+    if failure is not None and failure['stage']=='external_recording':
+        if external_prior is None or external_failure is not None or round_cursor!=len(trace['rounds']):
+            raise ValueError('Missing L2 external input before recording failure')
+        tick=match._published_state()['tick']
+        try:
+            match.snapshot()
+        except Exception as error:
+            actual={'type':type(error).__name__,'message':str(error),'tick':tick,'stage':'external_recording'}
+            _compare(failure,actual,tick,'$.failure');reproduced=True
+        else:
+            raise ReplayMismatch(tick,'$.failure','recorded external snapshot failure','snapshot succeeded')
+        _compare(trace['final_snapshot'],external_prior,tick,'$.final_snapshot');final_checked=True
     if failure is not None and failure['stage']=='external_capture' and (
             round_cursor!=len(trace['rounds']) or failure['tick']!=match._published_state()['tick']):
         raise ValueError('Invalid L2 external input capture failure boundary')

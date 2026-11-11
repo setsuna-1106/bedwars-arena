@@ -235,8 +235,13 @@ class L2MatchRunner:
             self.failure={**issue,'tick':tick,'stage':'external_input'}
             self._failure_snapshot=deepcopy(self._last_complete_snapshot); self._close()
             raise
-        snapshot=self.match.snapshot()
         self.external_inputs.append({'boundary_tick':tick,'packet':encoded,'receipt':deepcopy(receipt),'error':None,**binding})
+        try:
+            snapshot=self.match.snapshot()
+        except Exception as error:
+            self.failure={'type':type(error).__name__,'message':str(error),'tick':tick,'stage':'external_recording'}
+            self._failure_snapshot=deepcopy(self._last_complete_snapshot);self._close()
+            raise
         # snapshot() already returns a detached tree owned only by this runner.
         self._last_complete_snapshot=snapshot
         return deepcopy(receipt)
