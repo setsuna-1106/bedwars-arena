@@ -321,6 +321,54 @@ def _input_metrics(records):
             'max_complete_primary_round_utf8_bytes':max(complete_rounds,default=None)}
 
 
+def _aggregate_input_metrics(records):
+    """Measure recorded packets per seat/round, without asserting their authority."""
+    player_round={};rounds={};unmeasurable=unattributed=unresolved=unbound=0;measured=0
+
+    def add(encoded,player_id,round_id,*,external=False):
+        nonlocal unmeasurable,unattributed,unresolved,unbound,measured
+        size=_packet_bytes(encoded)
+        if size is None:unmeasurable+=1
+        else:measured+=1
+        if external and player_id is None:unbound+=1
+        if not isinstance(player_id,str) or not player_id:unattributed+=1;player_id=None
+        if not isinstance(round_id,str) or not round_id:unresolved+=1;round_id=None
+        if size is None or round_id is None:return
+        total,count=rounds.get(round_id,(0,0));rounds[round_id]=(total+size,count+1)
+        if player_id is not None:
+            key=(player_id,round_id);total,count=player_round.get(key,(0,0))
+            player_round[key]=(total+size,count+1)
+
+    def packet(encoded):
+        if not isinstance(encoded,dict) or not isinstance(encoded.get('json'),str):return None
+        try:
+            value=json.loads(encoded['json'])
+            return value if isinstance(value,dict) else None
+        except (ValueError,TypeError,RecursionError):return None
+
+    for row in records['rounds']:
+        round_id=row.get('round_id')
+        for encoded in row['batch']:
+            value=packet(encoded);add(encoded,None if value is None else value.get('player_id'),round_id)
+        for entry in row['replacements']:
+            add(entry.get('packet'),entry.get('player_id'),round_id)
+    for entry in records['external_inputs']:
+        if not isinstance(entry,dict):
+            add(None,None,None,external=True);continue
+        value=packet(entry.get('packet'))
+        add(entry.get('packet'),entry.get('bound_player_id'),
+            None if value is None else value.get('decision_round_id'),external=True)
+    return {'measured_packets':measured,'unmeasurable_packets':unmeasurable,
+            'unattributed_packets':unattributed,'unresolved_round_packets':unresolved,
+            'unbound_external_packets':unbound,'measured_player_rounds':len(player_round),
+            'max_player_round_utf8_bytes':max((value[0] for value in player_round.values()),default=None),
+            'max_player_round_packets':max((value[1] for value in player_round.values()),default=None),
+            'measured_rounds':len(rounds),'max_round_utf8_bytes':max((value[0] for value in rounds.values()),default=None),
+            'max_round_packets':max((value[1] for value in rounds.values()),default=None),
+            'complete':not (unmeasurable or unattributed or unresolved),
+            'external_round_attribution':'packet_claimed'}
+
+
 def measure_l2_capacity(snapshot,*,records=None):
     """Measure a trusted internal match snapshot; this does not validate it."""
     if not isinstance(snapshot,dict) or snapshot.get('kind')!='bedwars-l2-match-boundary':
@@ -340,7 +388,7 @@ def measure_l2_capacity(snapshot,*,records=None):
     references=snapshot['public_references']['teams']
     feedback_counts=pending_feedback_counts(state)
     feedback_payloads=_pending_feedback_payloads(state,feedback_counts)
-    result={'schema_version':2,'tick':state['tick'],'snapshot_utf8_bytes':_bytes(snapshot),
+    result={'schema_version':3,'tick':state['tick'],'snapshot_utf8_bytes':_bytes(snapshot),
             'execution_counts':count,'execution_utf8_bytes':{name:_bytes(value) for name,value in groups.items()},
             'pending_feedback_by_player':feedback_counts,
             'pending_feedback_utf8_bytes_by_player':{pid:_bytes(payload) for pid,payload in feedback_payloads.items()},
@@ -358,4 +406,5 @@ def measure_l2_capacity(snapshot,*,records=None):
             raise ValueError('Expected four L2 record collections')
         result['record_collections']={key:{'count':len(records[key]),'utf8_bytes':_bytes(records[key])} for key in keys}
         result['recorded_input_bytes']=_input_metrics(records)
+        result['recorded_input_aggregate']=_aggregate_input_metrics(records)
     return result
