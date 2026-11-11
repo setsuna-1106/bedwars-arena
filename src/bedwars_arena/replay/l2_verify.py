@@ -12,9 +12,10 @@ from bedwars_arena.core.world_state import runtime_info
 from bedwars_arena.interfaces.l2_observations import L2MatchBoundary
 from bedwars_arena.replay.record import decode_packet, first_difference
 from bedwars_arena.replay.verify import ReplayMismatch
-from bedwars_arena.runner.l2_match import (L2MatchRunner, _CAPTURE_ERROR, _frame_size_after, _hash, _index_size_after,
-                                           _receive_bound_input, _reserve_input_record, _reserve_round_record,
-                                           _round_record_reservation, _stream_hash)
+from bedwars_arena.runner.l2_match import (L2MatchRunner, _CAPTURE_ERROR, _external_issue,
+                                           _external_record_reservation, _frame_size_after, _hash, _index_size_after,
+                                           _receive_bound_input, _reserve_external_record, _reserve_input_record,
+                                           _reserve_round_record, _round_record_reservation, _stream_hash)
 
 
 def _compare(expected,actual,tick,path):
@@ -90,7 +91,9 @@ def _replay_external(match,item,tick):
     try:
         receipt=_receive_bound_input(match,decode_packet(item['packet']),player_id)
     except Exception as error:
-        actual={'type':type(error).__name__,'message':str(error)}
+        limits=match._published_state()['execution_limits']
+        actual=_external_issue(error,limits.get('input_capture_utf8_bytes')
+                               if 'external_record_utf8_bytes' in limits else None)
         _compare(item['error'],actual,tick,'$.external.error')
         if item['receipt'] is not None: raise ValueError('Faulted L2 external input has a receipt')
         return actual
@@ -172,6 +175,12 @@ def _verify_trace(trace,definitions,*,from_tick=None,allow_active=False,observer
             _reserve_round_record(round_bytes,limits,roster_size)
             if _json_exceeds_limit(row,reserve):raise ValueError('L2 round record exceeded its internal reservation')
             round_bytes+=_bytes(row)
+    external_bytes=0;reserve=_external_record_reservation(limits)
+    if reserve is not None:
+        for row in trace['external_inputs']:
+            _reserve_external_record(external_bytes,limits)
+            if _json_exceeds_limit(row,reserve):raise ValueError('L2 external record exceeded its internal reservation')
+            external_bytes+=_bytes(row)
     interval=trace.get('snapshot_interval_ticks')
     if version==2 and interval is not None and (type(interval) is not int or interval<1):
         raise ValueError('Invalid L2 snapshot interval')
@@ -315,6 +324,7 @@ def _verify_trace(trace,definitions,*,from_tick=None,allow_active=False,observer
         try:
             _reserve_input_record(name,len(trace[name]),record_counts)
             if name=='rounds':_reserve_round_record(round_bytes,limits,roster_size)
+            else:_reserve_external_record(external_bytes,limits)
         except ValueError as error:
             actual={'type':type(error).__name__,'message':str(error),'tick':tick,'stage':failure['stage']}
             _compare(failure,actual,tick,'$.failure');reproduced=True

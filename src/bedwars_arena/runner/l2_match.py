@@ -78,6 +78,28 @@ def _reserve_round_record(current_bytes,limits,roster_size):
     return reserve
 
 
+def _external_record_reservation(limits):
+    if 'external_record_utf8_bytes' not in limits:return None
+    capture=limits['input_capture_utf8_bytes'];requests=limits['input_shape_limits']['requests_per_packet']
+    return 65536+2*capture+(2*requests+8)*4096
+
+
+def _reserve_external_record(current_bytes,limits):
+    reserve=_external_record_reservation(limits)
+    if reserve is not None and current_bytes+reserve>limits['external_record_utf8_bytes']:
+        raise ValueError('L2 external_inputs record reservation utf8_bytes budget exceeded')
+    return reserve
+
+
+def _external_issue(error,limit):
+    issue={'type':type(error).__name__,'message':str(error)}
+    if limit is None:return issue
+    issue={key:value.encode('utf-8','backslashreplace').decode('utf-8') for key,value in issue.items()}
+    if _json_exceeds_limit(issue,limit):
+        return {'type':'ExternalErrorDigest','message':'sha256:'+_stream_hash(issue)}
+    return issue
+
+
 class InputCaptureLimit(ValueError):
     """The input could not be retained, so it was not submitted to the engine."""
 
@@ -147,7 +169,7 @@ class L2MatchRunner:
         self.initial_events=sorted((event for value in state['execution']['seen_messages'].values()
                                     if (event:=json.loads(value))['category']=='fact'),key=lambda event:event['id'])
         self.frames=[]; self.rounds=[]; self.external_inputs=[]; self.snapshots=[]; self.failure=None
-        self._snapshot_index_bytes=0;self._frame_record_bytes=0;self._round_record_bytes=0
+        self._snapshot_index_bytes=0;self._frame_record_bytes=0;self._round_record_bytes=0;self._external_record_bytes=0
         self.terminated=False; self.truncated=False; self._closed=False
         self._startup_errors={}; self._end_errors=[]
         self._index_snapshot(initial)
@@ -170,6 +192,14 @@ class L2MatchRunner:
         limits=self.match._published_state()['execution_limits'].get('snapshot_index_limits')
         size=_index_size_after(entry,len(self.snapshots),self._snapshot_index_bytes,limits)
         self.snapshots.append(deepcopy(entry));self._snapshot_index_bytes=size
+
+    def _append_external_record(self,entry):
+        self.external_inputs.append(entry)
+        reserve=_external_record_reservation(self.match._published_state()['execution_limits'])
+        if reserve is not None:
+            size=_chunked_json_size(entry,reserve)
+            if size>reserve:raise ValueError('L2 external record exceeded its internal reservation')
+            self._external_record_bytes+=size
 
     @staticmethod
     def _fallback(pid,round_id):
@@ -214,6 +244,7 @@ class L2MatchRunner:
         try:
             _reserve_input_record('external_inputs',len(self.external_inputs),
                                   state['execution_limits'].get('input_record_counts'))
+            _reserve_external_record(self._external_record_bytes,state['execution_limits'])
         except ValueError as error:
             self.failure={'type':type(error).__name__,'message':str(error),'tick':state['tick'],
                           'stage':'external_record_reservation'}
@@ -230,13 +261,19 @@ class L2MatchRunner:
         try:
             receipt=_receive_bound_input(self.match,packet,bound_player_id)
         except Exception as error:
-            issue={'type':type(error).__name__,'message':str(error)}
-            self.external_inputs.append({'boundary_tick':tick,'packet':encoded,'receipt':None,'error':issue,**binding})
+            issue=_external_issue(error,state['execution_limits'].get('input_capture_utf8_bytes')
+                                  if 'external_record_utf8_bytes' in state['execution_limits'] else None)
+            try:
+                self._append_external_record({'boundary_tick':tick,'packet':encoded,'receipt':None,'error':issue,**binding})
+            except Exception as record_error:
+                self.failure={'type':type(record_error).__name__,'message':str(record_error),'tick':tick,'stage':'external_recording'}
+                self._failure_snapshot=deepcopy(self._last_complete_snapshot);self._close()
+                raise
             self.failure={**issue,'tick':tick,'stage':'external_input'}
             self._failure_snapshot=deepcopy(self._last_complete_snapshot); self._close()
             raise
-        self.external_inputs.append({'boundary_tick':tick,'packet':encoded,'receipt':deepcopy(receipt),'error':None,**binding})
         try:
+            self._append_external_record({'boundary_tick':tick,'packet':encoded,'receipt':deepcopy(receipt),'error':None,**binding})
             snapshot=self.match.snapshot()
         except Exception as error:
             self.failure={'type':type(error).__name__,'message':str(error),'tick':tick,'stage':'external_recording'}
@@ -534,6 +571,9 @@ class L2MatchRunner:
         reserve=_round_record_reservation(limits,len(runner.roster))
         if reserve is not None:
             for entry in runner.rounds:runner._round_record_bytes+=_chunked_json_size(entry)
+        runner._external_record_bytes=0
+        if _external_record_reservation(limits) is not None:
+            for entry in runner.external_inputs:runner._external_record_bytes+=_chunked_json_size(entry)
         runner._end_errors=deepcopy(raw['end_errors']); runner._last_complete_snapshot=deepcopy(checkpoint['match'])
         return runner
 
