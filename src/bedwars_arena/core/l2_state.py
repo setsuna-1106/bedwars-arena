@@ -7,6 +7,7 @@ from copy import deepcopy
 from functools import lru_cache
 import json
 import math
+from pathlib import Path
 import random
 import re
 from threading import Lock
@@ -35,6 +36,17 @@ _MESSAGE_CACHE_MAX_ENTRIES=65536
 _MESSAGE_CACHE_MAX_CHARS=512
 _message_cache={}
 _message_cache_lock=Lock()
+
+
+@lru_cache(maxsize=1)
+def _registered_formal_limits():
+    path=Path(__file__).resolve().parent.parent/'data'/'l2'/'execution-limits-standard-v1.json'
+    return json.loads(path.read_text(encoding='utf-8'))
+
+
+def load_formal_l2_limits():
+    """Return a detached copy of the registered, definition-bound profile."""
+    return deepcopy(_registered_formal_limits())
 
 
 def _decode_ledger_message(encoded):
@@ -73,8 +85,11 @@ def validate_limits(limits):
     if not isinstance(limits, dict) or not LIMIT_KEYS.issubset(limits):
         raise ValueError('Explicit L2 execution limits are required')
     version=limits.get('schema_version')
-    if type(version) is not int or version not in (1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19) or limits.get('purpose') != 'temporary_test':
-        raise ValueError('Only explicitly marked temporary_test limits are supported')
+    if type(version) is not int or version not in (1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20):
+        raise ValueError('Unsupported L2 execution limits schema')
+    if limits.get('purpose') != ('formal' if version==20 else 'temporary_test'):
+        if version<20:raise ValueError('Only explicitly marked temporary_test limits are supported')
+        raise ValueError('Schema 20 requires the registered formal L2 execution limits')
     expected=LIMIT_KEYS if version==1 else LIMIT_KEYS | {'history_limits'}
     if version>=3:
         expected=expected | {'active_limits','ground_units','public_reference_bytes_per_team',
@@ -109,6 +124,9 @@ def validate_limits(limits):
         expected=expected | {'input_aggregate_limits'}
     if version>=18:
         expected=expected | {'geometry_accounting_revision'}
+    if version>=20:
+        expected=expected | {'formal_profile_id','formal_definition_ref',
+                             'policy_session_utf8_bytes_per_player','policy_diagnostic_utf8_bytes_per_player'}
     if set(limits) != expected:
         raise ValueError('Explicit L2 execution limits are required')
     for key in LIMIT_KEYS - {'schema_version', 'purpose'}:
@@ -186,6 +204,11 @@ def validate_limits(limits):
         if (type(limits['geometry_accounting_revision']) is not int or
                 limits['geometry_accounting_revision']!=required_revision):
             raise ValueError(f'Explicit L2 geometry accounting revision {required_revision} is required')
+    if version>=20:
+        for key in ('policy_session_utf8_bytes_per_player','policy_diagnostic_utf8_bytes_per_player'):
+            integer(limits[key],key,1)
+        if limits!=_registered_formal_limits():
+            raise ValueError('Unregistered or modified formal L2 execution limits')
     return deepcopy(limits)
 
 
@@ -227,6 +250,8 @@ def create_l2_state(definitions, *, seed, limits, match_id=None, preset=None):
     """Create a validated tick-zero L2 boundary using explicit temporary limits."""
     reference = l2_definition_ref(definitions)
     limits = validate_limits(limits)
+    if limits['purpose']=='formal' and limits['formal_definition_ref']!=reference:
+        raise ValueError('Formal L2 execution limits do not match the definitions')
     profile, map_data, scenario = definitions.profile.data, definitions.map.data, definitions.scenario.data
     match_id = uuid4().hex if match_id is None else identifier(match_id, 'match_id')
     preset = {} if preset is None else deepcopy(preset)
@@ -563,6 +588,8 @@ def validate_l2_state(state, definitions, *, boundary=False):
     identifier(state['match_id'],'match_id'); integer(state['tick'],'tick')
     if state['definition_ref'] != l2_definition_ref(definitions): raise ValueError('L2 definition reference mismatch')
     limits = validate_limits(state['execution_limits'])
+    if limits['purpose']=='formal' and limits['formal_definition_ref']!=state['definition_ref']:
+        raise ValueError('Formal L2 execution limits do not match the definitions')
     if state['preset_source'] is not None: identifier(state['preset_source'],'preset source')
     if not all(isinstance(state[k],dict) for k in ('players','teams','terrain','generators','containers','entities','execution')):
         raise ValueError('Invalid world collections')

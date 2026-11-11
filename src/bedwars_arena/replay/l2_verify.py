@@ -12,11 +12,11 @@ from bedwars_arena.core.world_state import runtime_info
 from bedwars_arena.interfaces.l2_observations import L2MatchBoundary
 from bedwars_arena.replay.record import decode_packet, first_difference
 from bedwars_arena.replay.verify import ReplayMismatch
-from bedwars_arena.runner.l2_match import (L2MatchRunner, _CAPTURE_ERROR, _external_issue,
+from bedwars_arena.runner.l2_match import (L2MatchRunner, _CAPTURE_ERROR, _SESSION_ERROR, _external_issue,
                                            _external_record_reservation, _frame_size_after, _hash, _index_size_after,
                                            _receive_bound_input, _reserve_external_record, _reserve_input_record,
                                            _reserve_round_record, _round_record_reservation, _stream_hash,
-                                           _validate_external_round)
+                                           _validate_external_round, _validate_policy_diagnostics)
 from bedwars_arena.runner.l2_input_quota import L2InputQuota
 
 
@@ -149,7 +149,7 @@ def _verify_trace(trace,definitions,*,from_tick=None,allow_active=False,observer
             type(failure['tick']) is not int or failure['tick']<0 or
             failure['stage'] not in ('policy_validation','round_record_reservation','round_open','round_observation',
                                      'round_collection','external_input','external_record_reservation','external_capture',
-                                     'external_recording',
+                                     'external_recording','checkpoint_session',
                                      'advance','recording','frame_recording','snapshot_index')):
         raise ValueError('Invalid L2 failure record')
     if failure is not None and failure['stage']=='snapshot_index' and version!=2:
@@ -173,6 +173,9 @@ def _verify_trace(trace,definitions,*,from_tick=None,allow_active=False,observer
     if failure is not None and failure['stage']=='external_capture' and (
             limits['schema_version']<13 or failure['type']!='InputCaptureLimit' or failure['message']!=_CAPTURE_ERROR):
         raise ValueError('Invalid L2 external input capture failure')
+    if failure is not None and failure['stage']=='checkpoint_session' and (
+            limits['schema_version']<20 or failure['type']!='PolicySessionLimit' or failure['message']!=_SESSION_ERROR):
+        raise ValueError('Invalid L2 policy session capacity failure')
     record_counts=limits.get('input_record_counts')
     if record_counts is not None and any(len(trace[name])>record_counts[name] for name in ('rounds','external_inputs')):
         raise ValueError('L2 input record count budget exceeded')
@@ -253,6 +256,8 @@ def _verify_trace(trace,definitions,*,from_tick=None,allow_active=False,observer
     match=L2MatchBoundary.restore(entry['snapshot'],definitions,world_type=L2MatchEngine)
     if match._published_state()['tick']!=start: raise ValueError('L2 snapshot tick mismatch')
     roster=[row['player_id'] for row in definitions.scenario.data['players']]
+    _validate_policy_diagnostics(trace['startup_errors'],trace['end_errors'],roster,
+                                 limits.get('policy_diagnostic_utf8_bytes_per_player'))
     quota=L2InputQuota(limits,roster) if 'input_aggregate_limits' in limits else None
     if quota is not None:
         for row in trace['rounds'][:round_cursor]:quota.add_round(row)
@@ -331,6 +336,9 @@ def _verify_trace(trace,definitions,*,from_tick=None,allow_active=False,observer
     if failure is not None and failure['stage']=='external_capture' and (
             round_cursor!=len(trace['rounds']) or failure['tick']!=match._published_state()['tick']):
         raise ValueError('Invalid L2 external input capture failure boundary')
+    if failure is not None and failure['stage']=='checkpoint_session' and (
+            round_cursor!=len(trace['rounds']) or failure['tick']!=match._published_state()['tick']):
+        raise ValueError('Invalid L2 policy session failure boundary')
     if failure is not None and failure['stage'] in ('round_record_reservation','external_record_reservation'):
         if round_cursor!=len(trace['rounds']):raise ValueError('Unconsumed L2 rounds before input reservation failure')
         tick=match._published_state()['tick'];current=match._published_state()['execution']['round']

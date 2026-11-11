@@ -99,7 +99,11 @@ def main():
             if tick%args.progress_every==0: progress('running')
             if not (runner.terminated or runner.truncated):
                 stopping=args.stop_after is not None and tick>=args.stop_after
-                if tick%args.checkpoint_every==0 or stopping: save_checkpoint()
+                if tick%args.checkpoint_every==0 or stopping:
+                    try:save_checkpoint()
+                    except Exception as error:
+                        if runner.failure is None:raise
+                        failure={'type':type(error).__name__,'message':str(error)};break
                 if stopping:
                     progress('monitor_stopped')
                     atomic_json(root/'summary.json',{'monitor_stopped':True,'game':runner.summary()})

@@ -378,7 +378,7 @@ def main():
             json.dump(runner.checkpoint(),out,ensure_ascii=False,separators=(',',':'),allow_nan=False)
     else:
         runner.write_trace(root/'trace')
-    summary={'scenario':args.scenario,'purpose':'temporary_test','limits':limits,'wall_budget_seconds':args.wall_seconds,
+    summary={'scenario':args.scenario,'purpose':limits['purpose'],'limits':limits,'wall_budget_seconds':args.wall_seconds,
              'elapsed_seconds':round(elapsed,3),'monitor_stopped':failure is None and not (runner.terminated or runner.truncated),
              'game_summary':runner.summary(),'failure':failure,'timings':timings.values,
              'work_items_per_tick':None if work_meter is None else work_meter.report(),

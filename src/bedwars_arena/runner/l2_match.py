@@ -108,6 +108,39 @@ class InputCaptureLimit(ValueError):
 _CAPTURE_ERROR='L2 input capture utf8_bytes budget exceeded; input not admitted or recorded'
 
 
+class PolicySessionLimit(ValueError):
+    """A policy session cannot fit in a recoverable checkpoint."""
+
+
+_SESSION_ERROR='L2 policy session utf8_bytes budget exceeded; session not retained'
+
+
+def _policy_error_detail(error,limit):
+    if limit is None:return f'{type(error).__name__}: {error}'
+    issue=_external_issue(error,limit)
+    detail=f"{issue['type']}: {issue['message']}"
+    return 'sha256:'+_stream_hash(issue) if _json_exceeds_limit(detail,limit) else detail
+
+
+def _validate_policy_diagnostics(startup,end,roster,limit):
+    """Check bounded Runner diagnostics without treating them as gameplay."""
+    if limit is None:return
+    if not isinstance(startup,dict) or not set(startup).issubset(roster) or not isinstance(end,list):
+        raise ValueError('Invalid L2 policy diagnostics')
+    for entry in startup.values():
+        if (not isinstance(entry,dict) or set(entry)!={'reason','detail'} or
+                entry['reason'] not in ('startup_error','startup_soft_timeout') or
+                not isinstance(entry['detail'],str) or _json_exceeds_limit(entry['detail'],limit)):
+            raise ValueError('Invalid L2 startup diagnostic')
+    seen=set()
+    for entry in end:
+        if (not isinstance(entry,dict) or set(entry)!={'player_id','error'} or
+                entry['player_id'] not in roster or entry['player_id'] in seen or
+                not isinstance(entry['error'],str) or _json_exceeds_limit(entry['error'],limit)):
+            raise ValueError('Invalid L2 end diagnostic')
+        seen.add(entry['player_id'])
+
+
 def _capture_packet(packet,limit):
     if limit is not None and _definitely_oversized_json(packet,limit):
         raise InputCaptureLimit(_CAPTURE_ERROR)
@@ -195,7 +228,8 @@ class L2MatchRunner:
                     if elapsed>self.timeout_ms:
                         self._startup_errors[pid]={'reason':'startup_soft_timeout','detail':f'{elapsed:.3f} ms'}
                 except Exception as error:
-                    self._startup_errors[pid]={'reason':'startup_error','detail':f'{type(error).__name__}: {error}'}
+                    limit=state['execution_limits'].get('policy_diagnostic_utf8_bytes_per_player')
+                    self._startup_errors[pid]={'reason':'startup_error','detail':_policy_error_detail(error,limit)}
 
     def _index_snapshot(self,snapshot):
         entry={'tick':snapshot['world']['state']['tick'],'round_cursor':len(self.rounds),
@@ -231,7 +265,8 @@ class L2MatchRunner:
                     if elapsed>self.timeout_ms:
                         self._end_errors.append({'player_id':pid,'error':f'soft_timeout: {elapsed:.3f} ms'})
                 except Exception as error:
-                    self._end_errors.append({'player_id':pid,'error':f'{type(error).__name__}: {error}'})
+                    limit=self.match._published_state()['execution_limits'].get('policy_diagnostic_utf8_bytes_per_player')
+                    self._end_errors.append({'player_id':pid,'error':_policy_error_detail(error,limit)})
 
     def rewards(self):
         state=self.match._published_state(); result=state['result']
@@ -487,7 +522,17 @@ class L2MatchRunner:
             save=getattr(policy,'save_session',None); restore=getattr(policy,'restore_session',None)
             if not callable(save) or not callable(restore):
                 raise ValueError(f'Policy session is not serializable: {pid}')
-            try: session=json.loads(canonical(save()))
+            try:
+                session_value=save()
+                limit=self.match._published_state()['execution_limits'].get('policy_session_utf8_bytes_per_player')
+                if limit is not None and _json_exceeds_limit(session_value,limit):
+                    raise PolicySessionLimit(_SESSION_ERROR)
+                session=json.loads(canonical(session_value))
+            except PolicySessionLimit as error:
+                tick=self.match._published_state()['tick']
+                self.failure={'type':type(error).__name__,'message':str(error),'tick':tick,'stage':'checkpoint_session'}
+                self._failure_snapshot=deepcopy(self._last_complete_snapshot);self._close()
+                raise
             except Exception as error:
                 raise ValueError(f'Invalid policy session: {pid}') from error
             sessions[pid]={'identity':deepcopy(self.identities[pid]),'state':session}
@@ -537,6 +582,9 @@ class L2MatchRunner:
             entry=sessions[pid]
             if not isinstance(entry,dict) or set(entry)!={'identity','state'} or entry['identity']!=identities[pid]:
                 raise ValueError('Invalid L2 checkpoint policy identity')
+            limit=state['execution_limits'].get('policy_session_utf8_bytes_per_player')
+            if limit is not None and _json_exceeds_limit(entry['state'],limit):
+                raise ValueError('L2 checkpoint policy session utf8_bytes budget exceeded')
             try: canonical(entry['state'])
             except (TypeError,ValueError,UnicodeError,OverflowError) as error:
                 raise ValueError(f'Invalid L2 checkpoint session: {pid}') from error
