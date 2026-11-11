@@ -173,7 +173,10 @@ class L2S3Engine(WorldEngine, L2Boundary):
         if phase==32:
             entities=sorted((e for e in state['entities'].values() if e['kind']=='ground_item'),
                             key=lambda item:(item['created_at'],item['entity_id']))
-            candidates=[('pickup',pid,e['entity_id']) for pid in roster for e in entities]
+            # Freeze the original entity order, but do not materialize the
+            # player-by-entity Cartesian product before its work-budget checks.
+            entity_ids=tuple(entity['entity_id'] for entity in entities)
+            candidates=(('pickup',pid,entity_id) for pid in roster for entity_id in entity_ids)
         elif phase==35:
             candidates=[('bed_check',pid,None) for pid in roster]
         elif phase==40:

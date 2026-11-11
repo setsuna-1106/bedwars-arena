@@ -102,6 +102,20 @@ class L2GroundTests(unittest.TestCase):
         self.assertTrue(all(state['players'][pid]['life']['inventory']['iron']==64 for pid in expected))
         self.assertEqual(sum(e['quantity'] for e in state['entities'].values() if e['kind']=='ground_item'),18)
 
+    def test_full_stack_does_not_prevent_pickup_of_a_later_item(self):
+        bag={'wooden_sword':1,'shears':1,'iron':64,'gold':63,'speed_potion':20}
+        preset={'players':{'red_1':{'x':0,'z':0,'inventory':bag}},
+                'ground_items':[{'item_key':'iron','quantity':2,'x':0,'z':0},
+                                {'item_key':'gold','quantity':2,'x':0,'z':0}]}
+        world=self.world(preset);world.step();state=world.state
+        self.assertEqual(state['players']['red_1']['life']['inventory']['gold'],64)
+        remaining={item['item_key']:item['quantity'] for item in state['entities'].values()
+                   if item['kind']=='ground_item'}
+        self.assertEqual(remaining,{'iron':2,'gold':1})
+        picks=[fact['payload'] for fact in world.last_facts if fact['kind']=='item_picked_up']
+        self.assertEqual([(pick['player_id'],pick['item'],pick['quantity']) for pick in picks],
+                         [('red_1','gold',1)])
+
     def test_all_thirteen_streams_have_independent_sources_and_deadlines(self):
         profile=self.defs.profile.data
         for stream in self.defs.map.data['generators']:
