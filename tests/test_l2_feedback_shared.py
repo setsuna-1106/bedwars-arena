@@ -2,7 +2,12 @@
 from copy import deepcopy
 import json
 import unittest
+from unittest.mock import patch
 
+from bedwars_arena.core.geometry_work import geometry_work
+from bedwars_arena.core.l2_state import _inspect_ledger_message, _message_cache
+from bedwars_arena.core.messages import FactEvent
+from bedwars_arena.core.scheduler import _json
 from bedwars_arena.interfaces.l2_observations import _feedback, _feedback_context
 
 
@@ -58,6 +63,32 @@ class L2SharedFeedbackTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'feedback budget'):
             _feedback(state,'red_1','r11',context=context)
         self.assertEqual(len(_feedback(state,'red_2','r11',context=context)['trap_alarms']),1)
+
+    def test_cached_ledger_metadata_preserves_windows_and_work_accounting(self):
+        state=self.state()
+        def fact(fid,kind,tick,payload):
+            return _json(FactEvent.create(fact_id=fid,commit_id='commit',kind=kind,
+                                         happened_at=tick,phase=60,payload=payload).to_dict())
+        events=[fact('old','melee_hit',10,{'player_id':'red_1','target_player_id':'blue_1'}),
+                fact('new','trap_triggered',11,{'team_id':'red','trap_type':'reveal'}),
+                fact('other','unrelated',11,{})]
+        state['execution']['seen_messages']={str(index):event for index,event in enumerate(events)}
+        original=deepcopy(state)
+        with patch.dict(_message_cache,{},clear=True):
+            with geometry_work(1000,revision=3) as cold_work:
+                cold=_feedback_context(state,'r11')
+            for event in events:_inspect_ledger_message(event)
+            with geometry_work(1000,revision=3) as warm_work:
+                warm=_feedback_context(state,'r11')
+            self.assertEqual(warm,cold)
+            self.assertEqual(warm_work.report(),cold_work.report())
+            replacement=fact('newer','arrow_hit',11,{'player_id':'blue_1','target_player_id':'red_1'})
+            state['execution']['seen_messages']['1']=replacement
+            replaced=_feedback_context(state,'r11')
+            self.assertEqual(replaced['hits'],{'blue_1':[11]})
+            self.assertEqual(replaced['alarms'],{})
+        original['execution']['seen_messages']['1']=replacement
+        self.assertEqual(state,original)
 
 
 if __name__=='__main__': unittest.main()

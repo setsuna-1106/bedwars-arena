@@ -3,7 +3,7 @@ from copy import deepcopy
 import json
 import math
 
-from bedwars_arena.core.l2_state import L2Boundary, validate_l2_state
+from bedwars_arena.core.l2_state import L2Boundary, _message_cache, validate_l2_state
 from bedwars_arena.core.l2_capacity import _json_exceeds_limit
 from bedwars_arena.core.geometry_work import charge, counted, geometry_work
 from bedwars_arena.core.world_state import runtime_info
@@ -55,6 +55,14 @@ def _feedback_context(state,round_id):
                   if identifier!=round_id and tick==since}
     hits={};alarms={}
     for encoded in counted(execution['seen_messages'].values(),'feedback_message_scans',since=3):
+        # Previously validated canonical messages have immutable metadata in
+        # the bounded ledger cache. Most historical entries are irrelevant to
+        # this window; parse their payload only when it can actually be used.
+        metadata=_message_cache.get(encoded) if type(encoded) is str else None
+        if metadata is not None:
+            if metadata[1]!='fact' or metadata[5] not in ('melee_hit','arrow_hit','tnt_hit','trap_triggered'):
+                continue
+            if not since<metadata[4]<=state['tick']: continue
         raw=json.loads(encoded)
         if raw['category']!='fact' or raw['kind'] not in ('melee_hit','arrow_hit','tnt_hit','trap_triggered'):
             continue
