@@ -5,10 +5,10 @@ import math
 
 from bedwars_arena.core.l2_state import L2Boundary, validate_l2_state
 from bedwars_arena.core.l2_capacity import _json_exceeds_limit
-from bedwars_arena.core.geometry_work import counted, geometry_work
+from bedwars_arena.core.geometry_work import charge, counted, geometry_work
 from bedwars_arena.core.world_state import runtime_info
 from bedwars_arena.core.world import WorldFault
-from bedwars_arena.core.time import identifier, integer
+from bedwars_arena.core.time import MAX_SAFE_INTEGER, identifier, integer
 from bedwars_arena.core.l2_traps import INTERNAL_TO_PUBLIC
 from .l2_action_mask import action_mask
 from .l2_feedback import public_reason, public_result
@@ -48,13 +48,13 @@ def _visible_enemy(player):
 def _feedback_context(state,round_id):
     """Collect the common event window once for an immutable observation frame."""
     execution=state['execution']
-    earlier=[tick for identifier,tick in execution['round_history'].items()
+    earlier=[tick for identifier,tick in counted(execution['round_history'].items(),'feedback_round_scans',since=3)
              if identifier!=round_id and tick<state['tick']]
     since=max(earlier,default=state['tick'])
-    previous_ids={identifier for identifier,tick in execution['round_history'].items()
+    previous_ids={identifier for identifier,tick in counted(execution['round_history'].items(),'feedback_round_scans',since=3)
                   if identifier!=round_id and tick==since}
     hits={};alarms={}
-    for encoded in execution['seen_messages'].values():
+    for encoded in counted(execution['seen_messages'].values(),'feedback_message_scans',since=3):
         raw=json.loads(encoded)
         if raw['category']!='fact' or raw['kind'] not in ('melee_hit','arrow_hit','tnt_hit','trap_triggered'):
             continue
@@ -75,18 +75,21 @@ def _feedback(state,player_id,round_id,*,context=None,_enforce_budget=True):
     context=_feedback_context(state,round_id) if context is None else context
     since=context['since'];previous_ids=context['previous_ids']
     results=[]
-    for _,entry in sorted(execution['request_records'].get(player_id,{}).items()):
+    request_records=execution['request_records'].get(player_id,{})
+    charge('feedback_request_sort_items',len(request_records),since=3)
+    for _,entry in counted(sorted(request_records.items()),'feedback_request_checks',since=3):
         value=entry['result']
         if (value['decision_round_id'] == round_id or value['processed_tick'] is None or
                 not since<value['processed_tick']<=state['tick']):
             continue
         results.append(public_result(value))
     errors=[{'reason':public_reason(error['reason']),'decision_round_id':error.get('decision_round_id')}
-            for error in execution['packet_errors'].get(player_id,[])
+            for error in counted(execution['packet_errors'].get(player_id,[]),'feedback_error_checks',since=3)
             if isinstance(error,dict) and error.get('decision_round_id') in previous_ids and isinstance(error.get('reason'),str)]
     outcomes=[{'request_id':item['request_id'],'at_tick':item['at_tick'],
                'status':item['status'],'reason':public_reason(item['reason'])}
-              for item in execution['action_outcomes'].get(player_id,[]) if since<item['at_tick']<=state['tick']]
+              for item in counted(execution['action_outcomes'].get(player_id,[]),'feedback_outcome_checks',since=3)
+              if since<item['at_tick']<=state['tick']]
     team_id=state['players'][player_id]['team_id']
     hits=[{'kind':'hit','tick':tick} for tick in context['hits'].get(player_id,())]
     alarms=[{'team_id':team_id,'trap_type':payload['trap_type'],'tick':tick}
@@ -225,7 +228,8 @@ class L2MatchBoundary:
             if current['observed_tick']==state['tick']:
                 if state['result'] is not None or state['tick']-self._start_tick>=self._limit:
                     raise ValueError('Finished episode cannot have a current sealed round')
-                frame,frame_references=self._build_frame(state,current['id'],getattr(world,'policy_action_kinds',()))
+                frame,frame_references=self._build_frame(state,current['id'],getattr(world,'policy_action_kinds',()),
+                                                         reconstruction=True)
                 if frame_references.data != self._references.data:
                     raise ValueError('Snapshot is missing visible reference assignments')
                 if state['tick'] == self._start_tick:
@@ -248,14 +252,29 @@ class L2MatchBoundary:
         state=self._published_state()
         return state['result'] is not None or state['tick']-self._start_tick>=self._limit
 
-    def _build_frame(self,state,round_id,enabled_actions):
+    def _build_frame(self,state,round_id,enabled_actions,*,reconstruction=False):
         limit=state['execution_limits'].get('observation_geometry_work_per_round')
         def build(eager):
             frame=L2ObservationFrame(self._world.definitions,state,self._references,round_id,
                 enabled_actions=enabled_actions,_borrow_published=True,_eager_observations=eager)
             return frame,frame.references
         if limit is None:return build(False)
-        with geometry_work(limit,revision=state['execution_limits'].get('geometry_accounting_revision',1)) as meter:
+        revision=state['execution_limits'].get('geometry_accounting_revision',1)
+        # Sealed input arrived after the original observation and can enlarge
+        # the history scanned during reconstruction. Bound that separate work
+        # from the validated snapshot rather than charging it to the earlier
+        # decision's geometry budget. The factor covers the fixed 12-seat
+        # frame's repeated scans; update it if new reconstruction loops are added.
+        reconstructing_history=reconstruction and revision>=3
+        extra_limit=None
+        if reconstructing_history:
+            execution=state['execution']
+            size=sum(len(execution[name]) for name in ('pending_tasks','pending_intents','pending_requests',
+                                                       'seen_messages','round_history'))+len(state['entities'])
+            size+=sum(len(rows) for name in ('request_records','action_outcomes','packet_errors')
+                      for rows in execution[name].values())
+            extra_limit=min(MAX_SAFE_INTEGER,32*(size+1))
+        with geometry_work(limit,revision=revision,extra_limit=extra_limit) as meter:
             try:return build(True)
             finally:self._last_observation_geometry=meter.report()
 

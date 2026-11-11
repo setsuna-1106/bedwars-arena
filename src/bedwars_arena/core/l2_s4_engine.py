@@ -1,5 +1,6 @@
 """Restricted S4 stage engine using the shared L2/S3 phase pipeline."""
 from .l2_arrow import check_shoot, complete_shoot, expire_arrow, move_arrow
+from .geometry_work import counted
 from .l2_controls import process_controls
 from .l2_s3_engine import L2S3Engine
 from .l2_tnt import check_placement, complete_placement, explode_tnt
@@ -35,7 +36,8 @@ class L2S4Engine(L2S3Engine):
     def _process_gameplay_phase(self,tick,phase,work,budget):
         work=super()._process_gameplay_phase(tick,phase,work,budget)
         if phase==30:
-            entities=sorted((e for e in self._state['entities'].values() if e['kind']=='arrow'),
+            entities=sorted((e for e in counted(self._state['entities'].values(),'arrow_entity_scans',since=3)
+                             if e['kind']=='arrow'),
                             key=lambda e:(e['created_at'],e['entity_id']))
             candidates=[(move_arrow,e['entity_id']) for e in entities]
         elif phase in (35,45):
@@ -55,7 +57,8 @@ class L2S4Engine(L2S3Engine):
                 plan=handler(self._state,self.definitions,tick,row['player_id'])
                 if plan is not None: self._commit(plan)
         if phase==45:
-            due=[ScheduledTask.from_dict(raw) for raw in self._state['execution']['pending_tasks']
+            due=[ScheduledTask.from_dict(raw) for raw in counted(self._state['execution']['pending_tasks'],
+                                                                  'tnt_task_scans',since=3)
                  if raw['kind']=='explode_tnt' and raw['execute_at']==tick and raw['phase']==45]
             def explosion_order(task):
                 entity=self._state['entities'].get(task.payload['entity_id'])

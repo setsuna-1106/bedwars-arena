@@ -3,6 +3,7 @@ from copy import deepcopy
 import math
 
 from .geometry import AABB, Vec2, distance_to_aabb
+from .geometry_work import counted
 from .l2_items import capacity_for, create_ground, safe_ground
 from .l2_life import _require_phase, interrupt_interaction, remove_effects, reset_regeneration
 from .messages import ScheduledTask
@@ -27,7 +28,7 @@ def melee_target(state, definitions, player_id, *, excluded=()):
     terrain=Terrain.from_world(state,definitions.map.data); source=_center(attacker)
     spatial=attacker['life']['spatial']; candidates=[]; excluded=set(excluded)
     threshold=math.cos(math.radians(combat['facing_half_angle_degrees']))
-    for order,row in enumerate(definitions.scenario.data['players']):
+    for order,row in enumerate(counted(definitions.scenario.data['players'],'melee_target_checks',since=3)):
         target=state['players'][row['player_id']]
         if (target['team_id']==attacker['team_id'] or target['life']['kind']!='alive' or
                 (target['player_id'],target['life_index']) in excluded):
@@ -51,7 +52,7 @@ def _killer(state, victim, tick, window):
 
 def _phase_intents(state, tick):
     due=[]; voids=[]; damage=[]
-    for raw in state['execution']['pending_intents']:
+    for raw in counted(state['execution']['pending_intents'],'combat_intent_checks',since=3):
         if raw['target_phase']!=60: continue
         if raw['created_at']!=tick: raise ValueError('Invalid void candidate time')
         due.append(raw)
@@ -77,7 +78,7 @@ def resolve_melee_and_deaths(state, definitions, tick):
     due_intents,intents,damage_intents=_phase_intents(state,tick)
     voids={(i['payload']['player_id'],i['payload']['life_index']):i for i in intents}
     eligible=[]
-    for pid in order:
+    for pid in counted(order,'combat_attacker_checks',since=3):
         player=state['players'][pid]
         if player['life']['kind']!='alive' or (pid,player['life_index']) in voids: continue
         action=player['life']['interaction']
@@ -89,7 +90,7 @@ def resolve_melee_and_deaths(state, definitions, tick):
     players=deepcopy(state['players']); lethal={}
     outcomes=deepcopy(state['execution']['action_outcomes'])
     attacks=[]
-    for attacker_id,target_id in eligible:
+    for attacker_id,target_id in counted(eligible,'combat_melee_candidates',since=3):
         attacker=state['players'][attacker_id]; target=state['players'][target_id]
         held=attacker['life']['held_item']
         item=None if held is None else profile['inventory']['items'][held]
@@ -107,7 +108,7 @@ def resolve_melee_and_deaths(state, definitions, tick):
     damage_intents.sort(key=lambda raw:(ranks[raw['payload']['mechanism']],
         raw['payload']['source']['entity_created_at'],raw['payload']['source']['entity_id'],
         roster_order[raw['payload']['target']['player_id']],raw['id']))
-    for raw in damage_intents:
+    for raw in counted(damage_intents,'combat_damage_candidates',since=3):
         payload=raw['payload']; source=payload['source']; target=payload['target']
         if (target['player_id'],target['life_index']) in voids: continue
         target_player=state['players'][target['player_id']]
@@ -118,14 +119,15 @@ def resolve_melee_and_deaths(state, definitions, tick):
                         'target_id':target['player_id'],'target_life':target['life_index'],
                         'amount':payload['amount'],'impulse':Vec2(payload['knockback_x'],payload['knockback_z']),
                         'cause':{'category':'intent','id':raw['id']}})
-    for hit in attacks:
+    for hit in counted(attacks,'combat_hit_checks',since=3):
         attacker_id,target_id,mechanism=hit['player_id'],hit['target_id'],hit['mechanism']
         attacker=players[attacker_id]; target=players[target_id]
         if mechanism=='melee': attacker['cooldowns']['attack']=tick+combat['attack_interval_ticks']
         if target['life']['kind']!='alive' or target['life_index']!=hit['target_life']: continue
         life=target['life']
         is_self=mechanism=='tnt' and attacker_id==target_id
-        protected=not is_self and any(e['effect_type']=='spawn_protection' and tick<e['expires_at'] for e in life['effects'])
+        protected=not is_self and any(e['effect_type']=='spawn_protection' and tick<e['expires_at']
+            for e in counted(life['effects'],'combat_effect_checks',since=3))
         if protected or tick<target['cooldowns'].get('hurt',0) or life['vitality']['health']<=0:
             plan.emit(kind=f'{mechanism}_blocked',tick=tick,phase=60,caused_by=hit['cause'],
                       payload={'player_id':attacker_id,'target_player_id':target_id,
@@ -155,7 +157,7 @@ def resolve_melee_and_deaths(state, definitions, tick):
                   payload={'player_id':attacker_id,'target_player_id':target_id,
                            'absorption_damage':absorbed,'health_damage':health})
     dead=[]
-    for pid in order:
+    for pid in counted(order,'combat_death_checks',since=3):
         before=state['players'][pid]
         if before['life']['kind']!='alive': continue
         void=voids.get((pid,before['life_index']))
@@ -169,7 +171,7 @@ def resolve_melee_and_deaths(state, definitions, tick):
                      'tallies':{key:{'received':0,'dropped':0,'destroyed':0} for key in RESOURCE_PRIORITY},
                      'entities':[]})
     dying={entry['player_id'] for entry in dead}
-    for entry in dead:
+    for entry in counted(dead,'combat_life_transitions',since=3):
         pid=entry['player_id']; player=players[pid]
         interrupt_interaction(state,player,tick,'LIFE_ENDED',outcomes)
         action=player['life']['movement']
@@ -195,7 +197,7 @@ def resolve_melee_and_deaths(state, definitions, tick):
             players[entry['killer']]['stats'][key]+=1
     # Group by recipient and resource before allocating finite slots; dead players
     # never receive and no resource received in this batch can be transferred again.
-    for receiver_id in order:
+    for receiver_id in counted(order,'combat_receiver_checks',since=3):
         entries=[entry for entry in dead if entry['killer']==receiver_id]
         if not entries: continue
         receiver=players[receiver_id]
@@ -217,7 +219,7 @@ def resolve_melee_and_deaths(state, definitions, tick):
                         source={'kind':'death','source_id':entry['player_id']}))
                     tally['dropped']=remaining
                 else: tally['destroyed']=remaining
-    for entry in dead:
+    for entry in counted(dead,'combat_resource_checks',since=3):
         if entry['killer'] is None:
             for item in RESOURCE_PRIORITY:
                 quantity=entry['resources'][item]

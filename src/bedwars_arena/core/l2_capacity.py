@@ -3,6 +3,7 @@ from collections import Counter
 from itertools import chain
 import json
 
+from .geometry_work import counted
 
 HISTORY_FIELDS=('seen_messages','request_records','round_history','action_outcomes',
                 'packet_errors','cancelled_tasks','diagnostics')
@@ -16,19 +17,20 @@ _ENTITY_KINDS={'ground_items':'ground_item','arrows':'arrow','tnt':'tnt'}
 def pending_feedback_base(state,now):
     """Return the start of the undelivered window and per-player non-event counts."""
     execution=state['execution']; current=execution['round']; history=execution['round_history']
-    since=(max((tick for tick in history.values() if tick<now),default=now) if current is None
+    since=(max((tick for tick in counted(history.values(),'capacity_round_scans',since=3) if tick<now),default=now) if current is None
            else current['observed_tick'])
-    previous_ids={name for name,tick in history.items() if tick==since}
+    previous_ids={name for name,tick in counted(history.items(),'capacity_round_scans',since=3) if tick==since}
     counts={pid:0 for pid in state['players']}
     for pid in counts:
         counts[pid]+=sum(value['result']['processed_tick'] is not None and
                          since<value['result']['processed_tick']<=now
-                         for value in execution['request_records'].get(pid,{}).values())
+                         for value in counted(execution['request_records'].get(pid,{}).values(),
+                                              'capacity_feedback_request_scans',since=3))
         counts[pid]+=sum(isinstance(error,dict) and error.get('decision_round_id') in previous_ids and
                          isinstance(error.get('reason'),str)
-                         for error in execution['packet_errors'].get(pid,[]))
+                         for error in counted(execution['packet_errors'].get(pid,[]),'capacity_feedback_error_scans',since=3))
         counts[pid]+=sum(since<outcome['at_tick']<=now
-                         for outcome in execution['action_outcomes'].get(pid,[]))
+                         for outcome in counted(execution['action_outcomes'].get(pid,[]),'capacity_feedback_outcome_scans',since=3))
     return since,counts
 
 
@@ -227,7 +229,8 @@ def _active_value(state,name):
         return state['execution'][name]
     entities=state['entities']
     if name=='entities': return entities
-    return {key:value for key,value in entities.items() if value['kind']==_ENTITY_KINDS[name]}
+    return {key:value for key,value in counted(entities.items(),'capacity_entity_scans',since=3)
+            if value['kind']==_ENTITY_KINDS[name]}
 
 
 def _active_count(name,value):

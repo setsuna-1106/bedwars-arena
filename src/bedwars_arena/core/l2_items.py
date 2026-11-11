@@ -1,5 +1,6 @@
 """L2 capacity and atomic ground-item creation shared by phase processors."""
 from .geometry import AABB, Vec2
+from .geometry_work import charge, counted
 from .messages import ScheduledTask
 from .terrain import Terrain
 from .time import integer
@@ -30,8 +31,10 @@ def create_ground(plan,state,definitions,*,tick,item,quantity,x,z,delay,source):
     if item not in profile['container']['allowed_items'] or not safe_ground(state,definitions,x,z):
         raise ValueError('Invalid L2 ground item or position')
     limit=rules['entity_limit']; needed=(quantity+limit-1)//limit
-    existing=sum(e['kind']=='ground_item' for eid,e in state['entities'].items() if eid not in plan.entities)
-    pending=sum(e is not None and e['kind']=='ground_item' for e in plan.entities.values())
+    existing=sum(e['kind']=='ground_item' for eid,e in counted(state['entities'].items(),'ground_existing_scans',since=3)
+                 if eid not in plan.entities)
+    pending=sum(e is not None and e['kind']=='ground_item'
+                for e in counted(plan.entities.values(),'ground_pending_scans',since=3))
     if existing+pending+needed>state['execution_limits']['ground_entities']:
         raise ValueError('L2 ground entity budget exceeded')
     if not isinstance(source,dict) or set(source)!={'kind','source_id'}:
@@ -39,6 +42,7 @@ def create_ground(plan,state,definitions,*,tick,item,quantity,x,z,delay,source):
     # Every creation is a distinct batch; only its split entities may coalesce.
     source={**source,'batch_id':plan.allocate()}; ids=[]
     while quantity:
+        charge('ground_entity_creations',since=3)
         count=min(quantity,limit); quantity-=count
         entity_id=plan.allocate(); expires=tick+rules['lifetime_ticks']
         plan.entities[entity_id]={'entity_id':entity_id,'kind':'ground_item','item_key':item,
@@ -59,6 +63,7 @@ def merge_ground(state,definitions,tick,*,budget):
 
     def account(count=1):
         nonlocal work
+        charge('ground_merge_checks',count,since=3)
         work+=count
         if work>budget: raise ValueError('Work budget exceeded')
 

@@ -8,19 +8,21 @@ from copy import deepcopy
 
 from .controls import _outcome
 from .geometry import Vec2
+from .geometry_work import counted
 from .l2_life import _require_phase, remove_effects
 from .transactions import ChangeSet
 
 
 def process_controls(state, definitions, tick, *, enabled=frozenset(), resolve_block=None):
     _require_phase(state,tick,20)
-    due=[r for r in state['execution']['pending_requests'] if r['tick']==tick and r['phase']==20]
+    due=[r for r in counted(state['execution']['pending_requests'],'control_request_scans',since=3)
+         if r['tick']==tick and r['phase']==20]
     if not due: return None
     work=deepcopy(state); execution=work['execution']; plan=ChangeSet.from_state(state)
     roster={row['player_id']:index for index,row in enumerate(definitions.scenario.data['players'])}
     priority={'turn':0,'select_item':1,'movement':2,'interaction':3}
     due.sort(key=lambda r:(priority[r['group']],roster[r['player_id']],r['request_id']))
-    for request in due:
+    for request in counted(due,'control_request_checks',since=3):
         pid=request['player_id']; rid=request['request_id']; kind=request['kind']; payload=request['payload']
         player=work['players'][pid]; result=execution['request_records'][pid][rid]['result']
         reason='OK'; action_id=None; action_target=deepcopy(payload)

@@ -4,6 +4,7 @@ Pickup, dropped-item merging and the rest of S2 are deliberately separate.
 """
 from copy import deepcopy
 
+from .geometry_work import counted
 from .l2_items import create_ground
 from .l2_life import _require_phase
 from .l2_upgrades import generator_period
@@ -21,10 +22,12 @@ def generator_attempt(state, definitions, task):
             gen['schedule_id']!=raw['schedule_id'] or gen['next_spawn_at']!=tick):
         plan.diagnostics.append({'tick':tick,'phase':25,'task_id':task.task_id,'reason':'stale_instance'})
         return plan
-    gdef=next(g for g in definitions.map.data['generators'] if g['generator_id']==gen['generator_id'])
+    gdef=next(g for g in counted(definitions.map.data['generators'],'generator_definition_scans',since=3)
+              if g['generator_id']==gen['generator_id'])
     profile=definitions.profile.data; rules=profile['generators'][gdef['kind']]
     item=rules['resource']; pos=gdef['position']; half=profile['generators']['accumulation_half_width']
-    count=sum(e['quantity'] for e in state['entities'].values() if e['kind']=='ground_item' and
+    count=sum(e['quantity'] for e in counted(state['entities'].values(),'generator_entity_scans',since=3)
+              if e['kind']=='ground_item' and
               e['item_key']==item and pos['x']-half<=e['spatial']['x']<pos['x']+half and
               pos['z']-half<=e['spatial']['z']<pos['z']+half and
               profile['generators']['accumulation_min_y']<=e['spatial']['y']<profile['generators']['accumulation_max_y'])

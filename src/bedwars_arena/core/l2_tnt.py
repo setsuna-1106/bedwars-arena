@@ -4,6 +4,7 @@ import math
 
 from .controls import _outcome
 from .geometry import AABB, Vec2, distance, distance_to_aabb
+from .geometry_work import charge, counted
 from .l2_life import _require_phase, remove_effects
 from .legality import _aim, _pending_void
 from .messages import Intent, ScheduledTask
@@ -27,10 +28,11 @@ def placement_error(state,definitions,player_id,x,z):
     box=AABB(x,x+1,z,z+1)
     if any(box.overlaps(AABB(r['bounds']['min_x'],r['bounds']['max_x'],
                              r['bounds']['min_z'],r['bounds']['max_z']))
-           for r in definitions.map.data['protected_regions']): return 'PROTECTED_REGION'
+           for r in counted(definitions.map.data['protected_regions'],'tnt_region_checks',since=3)): return 'PROTECTED_REGION'
     if not terrain.ground_at(x,z): return 'UNSUPPORTED_BLOCK'
-    if ((x,z) in terrain.walls or any((bx,bz)==(x,z) for _,bx,bz in terrain.beds) or
-            any(e['kind']=='tnt' and e['cell']=={'x':x,'z':z} for e in state['entities'].values())):
+    if ((x,z) in terrain.walls or any((bx,bz)==(x,z) for _,bx,bz in counted(terrain.beds,'tnt_bed_checks',since=3)) or
+            any(e['kind']=='tnt' and e['cell']=={'x':x,'z':z}
+                for e in counted(state['entities'].values(),'tnt_placement_entity_checks',since=3))):
         return 'OCCUPIED'
     return None
 
@@ -102,19 +104,20 @@ def explode_tnt(state,definitions,task):
     high_x=math.ceil(center.x+radius)+1; low_z=math.floor(center.z-radius)-1; high_z=math.ceil(center.z+radius)+1
     for x in range(low_x,high_x+1):
         for z in range(low_z,high_z+1):
+            charge('tnt_blast_cells',since=3)
             block_distance=distance_to_aabb(center,AABB(x,x+1,z,z+1))
-            for y in (-1,0):
+            for y in counted((-1,0),'tnt_blast_layers',since=3):
                 key=f'{x},{y},{z}'; block=state['terrain'].get(key)
                 if block is None: continue
                 limit=rules['wool_radius'] if block['kind']=='wool' else rules['wood_radius'] if block['kind']=='wood' else None
                 if limit is not None and block_distance<=limit: plan.terrain[key]=None
-    for key in list(plan.terrain):
+    for key in counted(list(plan.terrain),'tnt_removed_block_checks',since=3):
         x,y,z=map(int,key.split(','))
         if y==-1 and f'{x},0,{z}' in state['terrain']:
             plan.terrain[f'{x},0,{z}']=None
     plan.entities[entity['entity_id']]=None
     source=entity['source']; excluded=set()
-    for row in definitions.scenario.data['players']:
+    for row in counted(definitions.scenario.data['players'],'tnt_damage_player_checks',since=3):
         pid=row['player_id']; player=state['players'][pid]
         if player['life']['kind']!='alive' or _pending_void(state,player): continue
         if player['team_id']==source['team_id'] and pid!=source['player_id']: continue
@@ -129,9 +132,9 @@ def explode_tnt(state,definitions,task):
         plan.add_intents.append(Intent.create(intent_id=plan.allocate(),kind='damage_candidate',created_at=tick,
                                              target_phase=60,payload=payload,caused_by={'category':'task','id':task.task_id}))
     changed=deepcopy(state)
-    for key in plan.terrain: changed['terrain'].pop(key,None)
+    for key in counted(plan.terrain,'tnt_apply_removals',since=3): changed['terrain'].pop(key,None)
     after=Terrain.from_world(changed,definitions.map.data); physics=profile['physics']; ground=profile['ground_items']
-    for row in definitions.scenario.data['players']:
+    for row in counted(definitions.scenario.data['players'],'tnt_support_player_checks',since=3):
         pid=row['player_id']; player=state['players'][pid]
         if player['life']['kind']!='alive' or _pending_void(state,player): continue
         pos=player['life']['spatial']; point=Vec2(pos['x'],pos['z'])
@@ -140,8 +143,9 @@ def explode_tnt(state,definitions,task):
             plan.add_intents.append(Intent.create(intent_id=plan.allocate(),kind='void_death_candidate',created_at=tick,
                 target_phase=60,payload={'player_id':pid,'life_index':player['life_index'],
                                          'position':{'x':point.x,'z':point.z}},caused_by={'category':'task','id':task.task_id}))
-    for item in sorted((e for e in state['entities'].values() if e['kind']=='ground_item'),
-                       key=lambda e:(e['created_at'],e['entity_id'])):
+    for item in sorted((e for e in counted(state['entities'].values(),'tnt_entity_scans',since=3)
+                        if e['kind']=='ground_item'),key=lambda e:(e['created_at'],e['entity_id'])):
+        charge('tnt_ground_support_checks',since=3)
         pos=item['spatial']; body=AABB.centered(Vec2(pos['x'],pos['z']),ground['width'],ground['depth'])
         if not after.supported(body):
             plan.entities[item['entity_id']]=None

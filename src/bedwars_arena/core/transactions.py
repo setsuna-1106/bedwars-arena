@@ -2,6 +2,7 @@
 from copy import deepcopy
 from dataclasses import dataclass, field
 
+from .geometry_work import charge, counted
 from .messages import FactEvent, Intent, ScheduledTask
 from .scheduler import _json
 from .time import integer
@@ -150,7 +151,7 @@ def apply_plan(state: dict, plan: ChangeSet, *, budget: dict, validate,
             candidate['terrain'].pop(key, None)
         else:
             candidate['terrain'][key] = deepcopy(value)
-    pending = {item['id']: item for item in execution['pending_tasks']}
+    pending = {item['id']: item for item in counted(execution['pending_tasks'],'transaction_task_scans',since=3)}
     if len(set(plan.consume_tasks)) != len(plan.consume_tasks):
         raise ValueError('Duplicate task consumption')
     for task_id in plan.consume_tasks:
@@ -160,6 +161,7 @@ def apply_plan(state: dict, plan: ChangeSet, *, budget: dict, validate,
         cursor = execution['cursor']
         if (item.execute_at, item.phase) != (cursor['tick'], cursor['phase']):
             raise ValueError('Cannot consume task outside its phase')
+    charge('transaction_task_sort_items',len(pending),since=3)
     execution['pending_tasks'] = sorted(pending.values(), key=lambda item: ScheduledTask.from_dict(item).key)
     for task_id in plan.cancel_tasks:
         if task_id not in execution['seen_messages']:
@@ -172,7 +174,7 @@ def apply_plan(state: dict, plan: ChangeSet, *, budget: dict, validate,
     execution['cancelled'].sort()
     for task in plan.add_tasks:
         schedule(candidate, task, budget)
-    intents = {item['id']: item for item in execution['pending_intents']}
+    intents = {item['id']: item for item in counted(execution['pending_intents'],'transaction_intent_scans',since=3)}
     if len(set(plan.consume_intents)) != len(plan.consume_intents):
         raise ValueError('Duplicate intent consumption')
     for intent_id in plan.consume_intents:
@@ -198,6 +200,7 @@ def apply_plan(state: dict, plan: ChangeSet, *, budget: dict, validate,
             raise ValueError('Intent must target a later phase of this tick')
         execution['seen_messages'][intent.intent_id] = fingerprint
         intents[intent.intent_id] = raw
+    charge('transaction_intent_sort_items',len(intents),since=3)
     execution['pending_intents'] = sorted(intents.values(), key=lambda x: (x['target_phase'], x['id']))
     if len(intents) > budget['pending_intents']:
         raise ValueError('Pending intent budget exceeded')
@@ -225,8 +228,9 @@ def apply_plan(state: dict, plan: ChangeSet, *, budget: dict, validate,
     if len(execution['seen_messages']) > budget['seen_messages_and_requests']:
         raise ValueError('Message ledger budget exceeded')
     def instance_ids(value):
-        ids = {block['instance_id'] for block in value['terrain'].values()}
+        ids = {block['instance_id'] for block in counted(value['terrain'].values(),'transaction_terrain_id_scans',since=3)}
         ids.update(gen['schedule_id'] for gen in value['generators'].values())
+        charge('transaction_entity_id_scans',len(value['entities']),since=3)
         ids.update(value['entities'].keys())
         for team in value['teams'].values():
             ids.update(trap['trap_id'] for trap in team['trap_queue'])

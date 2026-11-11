@@ -5,6 +5,7 @@ from itertools import chain
 from threading import Lock
 
 from bedwars_arena.core.scheduler import _json
+from bedwars_arena.core.geometry_work import counted
 from bedwars_arena.core.time import MAX_SAFE_INTEGER, identifier, integer
 
 FIELDS = {'protocol_version','match_id','player_id','decision_round_id','observed_tick','life_index','requests'}
@@ -205,7 +206,7 @@ def validate_execution_requests(execution, state, profile, *, action_spec=None, 
         raise ValueError('Invalid request ledgers')
     if any(k not in players for k in records.keys() | outcomes.keys() | errors.keys()):
         raise ValueError('Unknown player in request ledgers')
-    for round_id,tick in history.items():
+    for round_id,tick in counted(history.items(),'request_round_history_checks',since=3):
         identifier(round_id,'round id');integer(tick,'round tick')
     current=execution['round']
     if current is not None:
@@ -222,7 +223,7 @@ def validate_execution_requests(execution, state, profile, *, action_spec=None, 
     for pid,by_id in records.items():
         if not isinstance(by_id,dict):
             raise ValueError('Invalid request records')
-        for rid,entry in by_id.items():
+        for rid,entry in counted(by_id.items(),'request_record_checks',since=3):
             total+=1;identifier(rid,'request id')
             if not isinstance(entry,dict) or set(entry) != {'fingerprint','result'} or not isinstance(entry['fingerprint'],str):
                 raise ValueError('Invalid request record')
@@ -251,7 +252,7 @@ def validate_execution_requests(execution, state, profile, *, action_spec=None, 
     if len(execution['seen_messages']) + total > budget['seen_messages_and_requests']:
         raise ValueError('Message/request ledger budget exceeded')
     pending_keys=set()
-    for item in pending:
+    for item in counted(pending,'pending_request_checks',since=3):
         if not isinstance(item,dict) or set(item) != {'player_id','request_id','kind','payload','group','phase','tick','life_index','decision_round_id'}:
             raise ValueError('Invalid pending request')
         pid,rid=item['player_id'],item['request_id']
@@ -273,7 +274,7 @@ def validate_execution_requests(execution, state, profile, *, action_spec=None, 
         if (item['tick'],item['phase']) < (cursor['tick'],cursor['phase']):
             raise ValueError('Pending request is behind phase cursor')
     for pid,by_id in records.items():
-        for rid,entry in by_id.items():
+        for rid,entry in counted(by_id.items(),'accepted_request_checks',since=3):
             if entry['result']['status']=='accepted' and (pid,rid) not in pending_keys:
                 raise ValueError('Accepted request is missing from pending queue')
     for mapping in (outcomes,errors):

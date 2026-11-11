@@ -7,6 +7,7 @@ from copy import deepcopy
 
 from .controls import _outcome
 from .geometry import AABB, Vec2, distance
+from .geometry_work import counted
 from .l2_items import capacity_for, create_ground, safe_ground
 from .l2_life import _require_phase
 from .l2_upgrades import mining_work_rate
@@ -38,18 +39,18 @@ def placement_error(state,definitions,player_id,payload):
     if error: return error
     box=AABB(x,x+1,z,z+1)
     if any(box.overlaps(AABB(r['bounds']['min_x'],r['bounds']['max_x'],r['bounds']['min_z'],r['bounds']['max_z']))
-           for r in definitions.map.data['protected_regions']): return 'PROTECTED_REGION'
-    if any((bx,bz)==(x,z) for _,bx,bz in terrain.beds): return 'OCCUPIED'
+           for r in counted(definitions.map.data['protected_regions'],'building_region_checks',since=3)): return 'PROTECTED_REGION'
+    if any((bx,bz)==(x,z) for _,bx,bz in counted(terrain.beds,'building_bed_checks',since=3)): return 'OCCUPIED'
     if layer=='bridge':
         if terrain.ground_at(x,z): return 'OCCUPIED'
         if not any(terrain.ground_at(x+dx,z+dz) for dx,dz in ((1,0),(-1,0),(0,1),(0,-1))):
             return 'UNSUPPORTED_BLOCK'
     else:
         if (x,z) in terrain.walls or any(e['kind']=='tnt' and e['cell']=={'x':x,'z':z}
-                                          for e in state['entities'].values()): return 'OCCUPIED'
+                for e in counted(state['entities'].values(),'building_entity_checks',since=3)): return 'OCCUPIED'
         if not terrain.ground_at(x,z): return 'UNSUPPORTED_BLOCK'
         physics=definitions.profile.data['physics']
-        for other in state['players'].values():
+        for other in counted(state['players'].values(),'building_player_checks',since=3):
             if other['life']['kind']!='alive': continue
             p=other['life']['spatial']
             if box.overlaps(AABB.centered(Vec2(p['x'],p['z']),physics['player_width'],physics['player_depth'])):
@@ -119,12 +120,12 @@ def complete_placement(state,definitions,tick,player_id):
 
 def _support_after_removal(plan,state,definitions,tick):
     changed=deepcopy(state)
-    for key,block in plan.terrain.items():
+    for key,block in counted(plan.terrain.items(),'building_removal_checks',since=3):
         if block is None: changed['terrain'].pop(key,None)
         else: changed['terrain'][key]=deepcopy(block)
     terrain=Terrain.from_world(changed,definitions.map.data); profile=definitions.profile.data
     physics=profile['physics']; ground=profile['ground_items']
-    for row in definitions.scenario.data['players']:
+    for row in counted(definitions.scenario.data['players'],'building_support_player_checks',since=3):
         player=state['players'][row['player_id']]
         if player['life']['kind']!='alive' or _pending_void(state,player): continue
         pos=player['life']['spatial']; point=Vec2(pos['x'],pos['z'])
@@ -132,7 +133,7 @@ def _support_after_removal(plan,state,definitions,tick):
             plan.add_intents.append(Intent.create(intent_id=plan.allocate(),kind='void_death_candidate',
                 created_at=tick,target_phase=60,payload={'player_id':player['player_id'],
                 'life_index':player['life_index'],'position':{'x':point.x,'z':point.z}}))
-    for entity in state['entities'].values():
+    for entity in counted(state['entities'].values(),'building_support_entity_checks',since=3):
         if entity['kind']!='ground_item': continue
         pos=entity['spatial']; body=AABB.centered(Vec2(pos['x'],pos['z']),ground['width'],ground['depth'])
         if not terrain.supported(body):

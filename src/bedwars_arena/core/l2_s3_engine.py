@@ -6,6 +6,7 @@ mechanisms are rejected and unsupported scheduled work faults the engine.
 from copy import deepcopy
 
 from .economy import _request_finish
+from .geometry_work import charge, counted
 from .l2_bed import check_bed_action, complete_bed_break
 from .l2_combat import resolve_melee_and_deaths
 from .l2_controls import process_controls
@@ -92,6 +93,7 @@ class L2S3Engine(WorldEngine, L2Boundary):
         # L2 publishes detached boundaries, and each internal transaction
         # builds a new candidate. Reuse untouched, engine-owned history while
         # keeping the public commit API fully detached.
+        charge('transaction_attempts',since=3)
         candidate,facts=apply_plan(self._state,plan,budget=self._budget(),
                                    validate=self._validate,_share_unmodified=True)
         self._state=candidate
@@ -171,7 +173,8 @@ class L2S3Engine(WorldEngine, L2Boundary):
         order={pid:i for i,pid in enumerate(roster)}
         candidates=[]
         if phase==32:
-            entities=sorted((e for e in state['entities'].values() if e['kind']=='ground_item'),
+            entities=sorted((e for e in counted(state['entities'].values(),'pickup_entity_scans',since=3)
+                             if e['kind']=='ground_item'),
                             key=lambda item:(item['created_at'],item['entity_id']))
             # Freeze the original entity order, but do not materialize the
             # player-by-entity Cartesian product before its work-budget checks.
@@ -180,12 +183,14 @@ class L2S3Engine(WorldEngine, L2Boundary):
         elif phase==35:
             candidates=[('bed_check',pid,None) for pid in roster]
         elif phase==40:
-            due=[r for r in state['execution']['pending_requests'] if r['tick']==tick and r['phase']==40]
+            due=[r for r in counted(state['execution']['pending_requests'],'purchase_request_scans',since=3)
+                 if r['tick']==tick and r['phase']==40]
             candidates=[('purchase',r,None)
                         for r in sorted(due,key=lambda r:(order[r['player_id']],r['request_id']))]
         elif phase==45:
             candidates=[('consume',pid,None) for pid in roster]
-            due=[r for r in state['execution']['pending_requests'] if r['tick']==tick and r['phase']==45]
+            due=[r for r in counted(state['execution']['pending_requests'],'instant_request_scans',since=3)
+                 if r['tick']==tick and r['phase']==45]
             candidates.extend(('unavailable',r,None) for r in sorted(due,key=lambda r:(order[r['player_id']],r['request_id'])))
         else:
             candidates=[('bed_complete',pid,None) for pid in roster]
@@ -202,6 +207,7 @@ class L2S3Engine(WorldEngine, L2Boundary):
         return work
 
     def _handle_intents(self,tick,phase,work,budget):
-        if any(i['target_phase']==phase for i in self._state['execution']['pending_intents']):
+        if any(i['target_phase']==phase for i in counted(self._state['execution']['pending_intents'],
+                                                         'phase_intent_scans',since=3)):
             raise ValueError('Unsupported or unconsumed L2 intent')
         return work

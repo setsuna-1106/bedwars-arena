@@ -1,6 +1,7 @@
 """L1 world engine: phase pipeline, atomic commits, scheduling and snapshots."""
 from copy import deepcopy
 
+from .geometry_work import charge, counted
 from .messages import Intent, PHASES, ScheduledTask
 from .transactions import ChangeSet, apply_plan
 from .world_state import create_state, validate_state
@@ -153,11 +154,14 @@ class WorldEngine:
             raise ValueError('Phase cursor must advance')
         execution=self._state['execution']
         target=(tick,phase)
-        if any((t['execute_at'],t['phase']) < target for t in execution['pending_tasks']):
+        if any((t['execute_at'],t['phase']) < target
+               for t in counted(execution['pending_tasks'],'phase_task_scans',since=3)):
             raise ValueError('Scheduled task lies behind the phase cursor')
-        if any((r['tick'],r['phase']) < target for r in execution['pending_requests']):
+        if any((r['tick'],r['phase']) < target
+               for r in counted(execution['pending_requests'],'phase_request_scans',since=3)):
             raise ValueError('Pending request lies behind the phase cursor')
-        if any((i['created_at'],i['target_phase']) < target for i in execution['pending_intents']):
+        if any((i['created_at'],i['target_phase']) < target
+               for i in counted(execution['pending_intents'],'phase_intent_cursor_scans',since=3)):
             raise ValueError('Pending intent lies behind the phase cursor')
         candidate=self._state.copy()
         candidate['execution']=execution.copy()
@@ -376,9 +380,11 @@ class WorldEngine:
                     self._commit(plan)
                 work = self._process_gameplay_phase(tick,phase,work,budget)
                 while self._state['execution']['pending_tasks']:
+                    charge('scheduler_head_checks',since=3)
                     task = ScheduledTask.from_dict(self._state['execution']['pending_tasks'][0])
                     if (task.execute_at,task.phase) != (tick,phase):
                         break
+                    charge('scheduled_tasks_due',since=3)
                     work += 1
                     if work > budget:
                         raise ValueError('Work budget exceeded')

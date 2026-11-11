@@ -73,7 +73,7 @@ def validate_limits(limits):
     if not isinstance(limits, dict) or not LIMIT_KEYS.issubset(limits):
         raise ValueError('Explicit L2 execution limits are required')
     version=limits.get('schema_version')
-    if type(version) is not int or version not in (1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18) or limits.get('purpose') != 'temporary_test':
+    if type(version) is not int or version not in (1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19) or limits.get('purpose') != 'temporary_test':
         raise ValueError('Only explicitly marked temporary_test limits are supported')
     expected=LIMIT_KEYS if version==1 else LIMIT_KEYS | {'history_limits'}
     if version>=3:
@@ -181,9 +181,11 @@ def validate_limits(limits):
         if (aggregate['player_round_utf8_bytes']<2*limits['input_capture_utf8_bytes'] or
                 aggregate['round_utf8_bytes']<12*aggregate['player_round_utf8_bytes']):
             raise ValueError('L2 aggregate input limits do not reserve every seat and fallback')
-    if version>=18 and (type(limits['geometry_accounting_revision']) is not int or
-                        limits['geometry_accounting_revision']!=2):
-        raise ValueError('Explicit L2 geometry accounting revision 2 is required')
+    if version>=18:
+        required_revision=2 if version==18 else 3
+        if (type(limits['geometry_accounting_revision']) is not int or
+                limits['geometry_accounting_revision']!=required_revision):
+            raise ValueError(f'Explicit L2 geometry accounting revision {required_revision} is required')
     return deepcopy(limits)
 
 
@@ -652,7 +654,7 @@ def validate_l2_state(state, definitions, *, boundary=False):
                            isinstance(intent.get('payload'),dict) and
                            intent['payload'].get('player_id')==player['player_id'] and
                            intent['payload'].get('life_index')==player['life_index']
-                           for intent in execution['pending_intents'])
+                           for intent in counted(execution['pending_intents'],'validation_void_intent_scans',since=3))
         if not _ground_supported(body,ground) and not pending_void:
             raise ValueError('Alive player has no ground support')
     generator_defs = {g['generator_id']:g for g in map_data['generators']}
@@ -663,11 +665,12 @@ def validate_l2_state(state, definitions, *, boundary=False):
         integer(gen['next_spawn_at'],'next spawn',1)
         if _past_due(gen['next_spawn_at'],25,cursor): raise ValueError('Generator schedule expired')
         _unique_instance(gen['schedule_id'],instances,next_id)
-    ground_count = sum(e.get('kind') == 'ground_item' for e in state['entities'].values())
+    ground_count = sum(e.get('kind') == 'ground_item'
+                       for e in counted(state['entities'].values(),'validation_entity_count_scans',since=3))
     if ground_count > limits['ground_entities'] or len(state['entities']) - ground_count > limits['other_entities']:
         raise ValueError('L2 entity budget exceeded')
     tnt_cells = set(); ground_batches={}
-    for entity_id,entity in state['entities'].items():
+    for entity_id,entity in counted(state['entities'].items(),'validation_entity_checks',since=3):
         if not isinstance(entity,dict) or entity.get('entity_id') != entity_id: raise ValueError('Invalid entity identity')
         _unique_instance(entity_id,instances,next_id)
         kind = entity.get('kind')
@@ -769,7 +772,7 @@ def validate_l2_state(state, definitions, *, boundary=False):
         enforce_active_limits(state,limits['active_limits'],limits['ground_units'])
     for pid, outcomes in execution['action_outcomes'].items():
         completed = set()
-        for outcome in outcomes:
+        for outcome in counted(outcomes,'validation_outcome_checks',since=3):
             _fields(outcome,('request_id','action_id','at_tick','status','reason'),'action outcome')
             identifier(outcome['request_id'],'outcome request id')
             identifier(outcome['reason'],'outcome reason')
@@ -802,7 +805,7 @@ def validate_l2_state(state, definitions, *, boundary=False):
     # errors from that round count against the pending feedback limit.
     feedback_since,feedback_counts=pending_feedback_base(state,now)
     facts = 0; commit_ids = set()
-    for msg_id, encoded in execution['seen_messages'].items():
+    for msg_id, encoded in counted(execution['seen_messages'].items(),'validation_message_checks',since=3):
         if not isinstance(encoded,str): raise ValueError('Invalid message fingerprint')
         message_id,category,commit_id,cause_id,happened_at,kind,created_at,message_phase,_=_inspect_ledger_message(encoded)
         if message_id != msg_id or not ID_PATTERN.fullmatch(msg_id) or int(msg_id[1:],16) >= next_id:
@@ -830,7 +833,7 @@ def validate_l2_state(state, definitions, *, boundary=False):
             commit_ids & (instances | execution['seen_messages'].keys())):
         raise ValueError('Invalid fact count or ID collision')
     tasks=[]
-    for value in execution['pending_tasks']:
+    for value in counted(execution['pending_tasks'],'validation_task_checks',since=3):
         encoded=_json(value)
         metadata=_inspect_ledger_message(encoded)
         task=metadata[-1]
