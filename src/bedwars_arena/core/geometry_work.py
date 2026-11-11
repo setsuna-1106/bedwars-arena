@@ -10,8 +10,11 @@ _current=ContextVar('bedwars_geometry_work',default=None)
 
 
 class GeometryWork:
-    def __init__(self,limit):
+    def __init__(self,limit,revision=1,shareable=False):
         self.limit=integer(limit,'geometry work limit')
+        self.revision=integer(revision,'geometry accounting revision',1)
+        if self.revision not in (1,2):raise ValueError('Unsupported geometry accounting revision')
+        self.shareable=shareable
         self.total=0;self.counts=Counter()
 
     def add(self,kind,count=1):
@@ -23,20 +26,25 @@ class GeometryWork:
 
 
 @contextmanager
-def geometry_work(limit):
-    meter=GeometryWork(limit);token=_current.set(meter)
+def geometry_work(limit,*,revision=1,shareable=False,join_current=False):
+    active=_current.get()
+    if join_current and active is not None and active.shareable:
+        if active.limit!=limit or active.revision!=revision:raise ValueError('Mismatched geometry accounting scope')
+        yield active
+        return
+    meter=GeometryWork(limit,revision,shareable);token=_current.set(meter)
     try:yield meter
     finally:_current.reset(token)
 
 
-def charge(kind,count=1):
+def charge(kind,count=1,*,since=1):
     meter=_current.get()
-    if meter is not None:meter.add(kind,count)
+    if meter is not None and meter.revision>=since:meter.add(kind,count)
 
 
-def counted(values,kind):
+def counted(values,kind,*,since=1):
     meter=_current.get()
-    if meter is None:return iter(values)
+    if meter is None or meter.revision<since:return iter(values)
     def iterate():
         for value in values:
             meter.add(kind)

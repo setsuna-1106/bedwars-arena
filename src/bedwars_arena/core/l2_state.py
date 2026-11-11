@@ -73,7 +73,7 @@ def validate_limits(limits):
     if not isinstance(limits, dict) or not LIMIT_KEYS.issubset(limits):
         raise ValueError('Explicit L2 execution limits are required')
     version=limits.get('schema_version')
-    if type(version) is not int or version not in (1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17) or limits.get('purpose') != 'temporary_test':
+    if type(version) is not int or version not in (1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18) or limits.get('purpose') != 'temporary_test':
         raise ValueError('Only explicitly marked temporary_test limits are supported')
     expected=LIMIT_KEYS if version==1 else LIMIT_KEYS | {'history_limits'}
     if version>=3:
@@ -107,6 +107,8 @@ def validate_limits(limits):
         expected=expected | {'external_round_binding'}
     if version>=17:
         expected=expected | {'input_aggregate_limits'}
+    if version>=18:
+        expected=expected | {'geometry_accounting_revision'}
     if set(limits) != expected:
         raise ValueError('Explicit L2 execution limits are required')
     for key in LIMIT_KEYS - {'schema_version', 'purpose'}:
@@ -179,6 +181,9 @@ def validate_limits(limits):
         if (aggregate['player_round_utf8_bytes']<2*limits['input_capture_utf8_bytes'] or
                 aggregate['round_utf8_bytes']<12*aggregate['player_round_utf8_bytes']):
             raise ValueError('L2 aggregate input limits do not reserve every seat and fallback')
+    if version>=18 and (type(limits['geometry_accounting_revision']) is not int or
+                        limits['geometry_accounting_revision']!=2):
+        raise ValueError('Explicit L2 geometry accounting revision 2 is required')
     return deepcopy(limits)
 
 

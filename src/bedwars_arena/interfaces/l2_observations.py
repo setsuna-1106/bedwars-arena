@@ -255,7 +255,7 @@ class L2MatchBoundary:
                 enabled_actions=enabled_actions,_borrow_published=True,_eager_observations=eager)
             return frame,frame.references
         if limit is None:return build(False)
-        with geometry_work(limit) as meter:
+        with geometry_work(limit,revision=state['execution_limits'].get('geometry_accounting_revision',1)) as meter:
             try:return build(True)
             finally:self._last_observation_geometry=meter.report()
 
@@ -327,8 +327,22 @@ class L2MatchBoundary:
         advance=getattr(self._world,'step',None)
         if not callable(advance): raise ValueError('L2 world tick processor is unavailable')
         bind=getattr(self._world,'set_public_references',None)
-        if callable(bind): bind(self._references.data)
-        published=advance(); self._frame=None
+        limits=self._published_state()['execution_limits']
+        revision=limits.get('geometry_accounting_revision',1)
+        def run():
+            if callable(bind):
+                try:bind(self._references.data)
+                except Exception as error:
+                    fail=getattr(self._world,'_fail_boundary',None)
+                    if revision>=2 and callable(fail):fail('preparing public references',error)
+                    raise
+            return advance()
+        if revision>=2 and callable(getattr(self._world,'_run_geometry_limited',None)):
+            with geometry_work(limits['geometry_work_per_tick'],revision=revision,shareable=True) as meter:
+                try:published=run()
+                finally:self._world._last_geometry_work=meter.report()
+        else:published=run()
+        self._frame=None
         return {'tick':published['tick'],'terminated':published['result'] is not None,
                 'truncated':published['tick']-self._start_tick>=self._limit}
 

@@ -29,6 +29,8 @@ def main():
     parser.add_argument('--output',required=True,help='New JSON output file')
     parser.add_argument('--ticks',type=int,default=100)
     parser.add_argument('--limits',help='Explicit L2 execution limits JSON; defaults to the schema 1 baseline')
+    parser.add_argument('--normalize-limits',action='store_true',
+                        help='Exclude execution limits from state hashes when comparing different configurations')
     args=parser.parse_args();definitions=load_l2_definitions()
     limits=LIMITS if args.limits is None else json.loads(Path(args.limits).read_text(encoding='utf-8'))
     world=L2MatchEngine.create(definitions,seed=53,limits=limits,match_id='boundary-benchmark')
@@ -37,13 +39,15 @@ def main():
     frames=[];step_seconds=0.0;start=time.perf_counter()
     while not (runner.terminated or runner.truncated):
         t=time.perf_counter();outcome=runner.decision_step();step_seconds+=time.perf_counter()-t
-        round_=runner.rounds[-1];snapshot=match.snapshot()
-        frames.append({'tick':outcome['tick'],'state':digest(match.state),
+        round_=runner.rounds[-1];snapshot=match.snapshot();state=match.state
+        if args.normalize_limits:state['execution_limits']=None
+        frames.append({'tick':outcome['tick'],'state':digest(state),
             'references':digest(snapshot['public_references']),'observations':round_['observation_sha256'],
             'inputs':digest({'batch':round_['batch'],'receipts':round_['receipts'],
                              'replacements':round_['replacements'],'faults':round_['faults']}),
             'events':digest(world.last_facts),'terminated':outcome['terminated'],'truncated':outcome['truncated']})
-    result={'runtime':runtime_info(),'limits':limits,'ticks':args.ticks,'step_seconds':round(step_seconds,4),
+    result={'runtime':runtime_info(),'limits':limits,'normalized_limits':args.normalize_limits,
+            'ticks':args.ticks,'step_seconds':round(step_seconds,4),
             'elapsed_seconds':round(time.perf_counter()-start,4),'frames':frames}
     target=Path(args.output);target.parent.mkdir(parents=True,exist_ok=True)
     with target.open('x',encoding='utf-8') as out:json.dump(result,out,ensure_ascii=False,indent=2,allow_nan=False)

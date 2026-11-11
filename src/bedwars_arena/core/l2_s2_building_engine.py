@@ -1,5 +1,6 @@
 """Restricted engine integrating the S2 building dependency chain."""
 from .l2_building import check_building, complete_break, complete_placement
+from .geometry_work import counted
 from .l2_items import merge_ground
 from .l2_s2_economy_engine import L2S2EconomyEngine
 
@@ -22,10 +23,9 @@ class L2S2BuildingEngine(L2S2EconomyEngine):
         data=getattr(self,'_public_references',None)
         if data is None: return None
         refs=PublicReferenceState(self.definitions,state,data); team=state['players'][player_id]['team_id']
-        mapping=refs.data['teams'][team]['instances']
-        instance=next((instance for instance,public in mapping.items() if public==reference),None)
+        instance=refs._find_instance(team,reference)
         if instance is None: return None
-        for key,block in state['terrain'].items():
+        for key,block in counted(state['terrain'].items(),'reference_terrain_candidates',since=2):
             if block['instance_id']!=instance or block['kind']=='original': continue
             x,y,z=map(int,key.split(',')); visibility=L2Visibility(state,self.definitions)
             ignore=visibility.cell_ignore(x,z)

@@ -29,10 +29,11 @@ class PublicReferenceState:
             limits=state['execution_limits']
             if limits['schema_version']>=3 and _bytes(entry)>limits['public_reference_bytes_per_team']:
                 raise ValueError('Public reference utf8_bytes capacity exceeded')
-            expected = {f'{team}-r{index:016x}' for index in range(1,entry['next'])}
-            if set(entry['instances'].values()) != expected:
+            expected = {f'{team}-r{index:016x}' for index in
+                        counted(range(1,entry['next']),'reference_sequence_expected',since=2)}
+            if set(counted(entry['instances'].values(),'reference_sequence_values',since=2)) != expected:
                 raise ValueError('Invalid public reference sequence')
-            for instance in entry['instances']:
+            for instance in counted(entry['instances'],'reference_validations',since=2):
                 if not isinstance(instance,str) or not _ID.fullmatch(instance) or int(instance[1:],16) >= next_id:
                     raise ValueError('Public reference uses unallocated instance')
         self._data = deepcopy(data)
@@ -56,10 +57,18 @@ class PublicReferenceState:
         if team_id not in self._teams: raise ValueError('Unknown reference team')
         return self._data['teams'][team_id]['instances'].get(instance_id)
 
+    def _find_instance(self,team_id,reference):
+        if team_id not in self._teams: raise ValueError('Unknown reference team')
+        for instance,public in counted(self._data['teams'][team_id]['instances'].items(),
+                                       'reference_lookup_candidates',since=2):
+            if public == reference:return instance
+        return None
+
     def resolve(self,team_id,reference,currently_visible_ids):
         """Hidden, stale, foreign and unknown references have the same result."""
         if team_id not in self._teams: raise ValueError('Unknown reference team')
-        for instance,public in self._data['teams'][team_id]['instances'].items():
+        for instance,public in counted(self._data['teams'][team_id]['instances'].items(),
+                                       'reference_lookup_candidates',since=2):
             if public == reference and instance in currently_visible_ids:
                 return instance
         return None

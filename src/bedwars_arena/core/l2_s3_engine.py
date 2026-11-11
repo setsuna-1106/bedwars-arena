@@ -46,7 +46,8 @@ class L2S3Engine(WorldEngine, L2Boundary):
         limit=self._budget().get('geometry_work_per_tick')
         if limit is None:return step()
         from .geometry_work import geometry_work
-        with geometry_work(limit) as meter:
+        revision=self._budget().get('geometry_accounting_revision',1)
+        with geometry_work(limit,revision=revision,join_current=revision>=2) as meter:
             try:return step()
             finally:self._last_geometry_work=meter.report()
 
