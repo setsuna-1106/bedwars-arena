@@ -190,7 +190,8 @@ class L2MatchRunner:
             raise
         snapshot=self.match.snapshot()
         self.external_inputs.append({'boundary_tick':tick,'packet':encoded,'receipt':deepcopy(receipt),'error':None,**binding})
-        self._last_complete_snapshot=deepcopy(snapshot)
+        # snapshot() already returns a detached tree owned only by this runner.
+        self._last_complete_snapshot=snapshot
         return deepcopy(receipt)
 
     def _collect_round(self,state,observations):
@@ -277,7 +278,9 @@ class L2MatchRunner:
                 size=_frame_size_after(frame,len(self.frames),self._frame_record_bytes,
                     self.match._published_state()['execution_limits'].get('frame_record_limits'))
                 self.frames.append(frame);self._frame_record_bytes=size
-                self._last_complete_snapshot=deepcopy(snapshot)
+                # The match snapshot and indexed snapshot are already detached;
+                # retain this private result instead of copying the whole tree twice.
+                self._last_complete_snapshot=snapshot
                 if self.snapshot_interval is not None and result['tick']%self.snapshot_interval==0:
                     stage='snapshot_index'
                     self._index_snapshot(snapshot)
