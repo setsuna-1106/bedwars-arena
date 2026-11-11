@@ -50,6 +50,29 @@ class L2StandardTrialTests(unittest.TestCase):
             self.assertNotEqual(result.returncode,0)
             self.assertIn('requires formal',result.stderr);self.assertFalse((root/'run').exists())
 
+    def test_rotated_roles_are_recorded_and_required_for_resume(self):
+        with tempfile.TemporaryDirectory(prefix='l2-trial-roles-') as directory:
+            root=Path(directory)
+            role_args=('--focus-team','blue','--seat-rotation','1')
+            first=self.command(root,'first','--stop-after','1',*role_args)
+            self.assertEqual(first.returncode,0,first.stderr)
+            metadata=json.loads((root/'first'/'metadata.json').read_text())
+            self.assertEqual(metadata['roles_by_team']['blue'],['defender','raider','builder'])
+            self.assertEqual(metadata['roles_by_team']['red'],['builder','defender','raider'])
+            self.assertEqual(metadata['policies']['blue_3']['name'],'l2-economy-builder')
+            checkpoint=str(root/'first'/'checkpoint.json')
+            mismatch=self.command(root,'mismatch','--resume',checkpoint,'--focus-team','blue',
+                                  '--seat-rotation','2')
+            self.assertNotEqual(mismatch.returncode,0)
+            self.assertIn('role assignment',mismatch.stderr)
+            self.assertFalse((root/'mismatch').exists())
+            resumed=self.command(root,'resumed','--resume',checkpoint,*role_args)
+            direct=self.command(root,'direct',*role_args)
+            self.assertEqual(resumed.returncode,0,resumed.stderr)
+            self.assertEqual(direct.returncode,0,direct.stderr)
+            self.assertEqual(json.loads((root/'resumed'/'trace'/'trace.json').read_text()),
+                             json.loads((root/'direct'/'trace'/'trace.json').read_text()))
+
     def test_world_fault_is_saved_and_reproduced_without_game_result(self):
         with tempfile.TemporaryDirectory(prefix='l2-trial-') as directory:
             root=Path(directory);limits=json.loads(LIMITS.read_text());limits['work_items_per_tick']=1

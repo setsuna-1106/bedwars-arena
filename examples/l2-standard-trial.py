@@ -1,6 +1,7 @@
 """Run one recorded L2 episode with periodic, recoverable checkpoints."""
 import argparse
 from collections import Counter
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -37,12 +38,17 @@ def main():
     parser.add_argument('--checkpoint-every',type=int,default=500)
     parser.add_argument('--snapshot-every',type=int,default=500)
     parser.add_argument('--progress-every',type=int,default=50)
+    parser.add_argument('--focus-team',help='Team whose three roles are rotated; the other teams keep the baseline order')
+    parser.add_argument('--seat-rotation',type=int,choices=(0,1,2),default=0,
+                        help='Cyclic role rotation for the focus team (default: 0)')
     parser.add_argument('--stop-after',type=int,help='Stop monitoring at this tick and save an active checkpoint')
     parser.add_argument('--resume',help='Compatible active checkpoint; writes into a new output directory')
     args=parser.parse_args()
     if any(value<1 for value in (args.episode_limit,args.checkpoint_every,args.snapshot_every,args.progress_every)):
         parser.error('Episode, checkpoint, snapshot and progress intervals must be positive')
     if args.episode_limit>20000: parser.error('Episode limit cannot exceed the standard 20000 ticks')
+    if args.focus_team is None and args.seat_rotation:
+        parser.error('A nonzero seat rotation requires --focus-team')
     if args.stop_after is not None and not 0<args.stop_after<args.episode_limit:
         parser.error('stop-after must be positive and less than the episode limit')
     limits=json.loads(Path(args.limits).read_text(encoding='utf-8'))
@@ -52,7 +58,13 @@ def main():
     definitions=load_l2_definitions()
     if args.episode_limit>=definitions.profile.data['schedule']['game_end_tick'] and limits.get('purpose')!='formal':
         parser.error('A standard-length run requires formal L2 execution limits')
-    policies=make_l2_script_policies(definitions)
+    teams=[team['team_id'] for team in definitions.map.data['teams']]
+    if args.focus_team is not None and args.focus_team not in teams:
+        parser.error('Unknown focus team')
+    baseline=('builder','defender','raider')
+    rotated=baseline[args.seat_rotation:]+baseline[:args.seat_rotation]
+    roles={team:(rotated if team==args.focus_team else baseline) for team in teams}
+    policies=make_l2_script_policies(definitions,roles_by_team=roles)
     if args.resume:
         checkpoint=json.loads(Path(args.resume).read_text(encoding='utf-8'))
         state=checkpoint['match']['world']['state'];episode=checkpoint['match']['episode']
@@ -60,6 +72,11 @@ def main():
                 episode['limit_ticks']!=args.episode_limit or episode['decision_interval']!=1 or
                 int(state['execution']['rng_seed_hex'],16)!=args.seed):
             raise ValueError('Checkpoint does not match requested trial configuration')
+        expected={pid:{'name':policy.name,'version':policy.version} for pid,policy in policies.items()}
+        if checkpoint['runner']['identities']!=expected or any(
+                checkpoint['sessions'][pid]['state'].get('builder_id')!=policy.builder_id
+                for pid,policy in policies.items()):
+            raise ValueError('Checkpoint does not match requested role assignment')
         runner=L2MatchRunner.restore_checkpoint(checkpoint,definitions,policies)
         if runner.snapshot_interval!=args.snapshot_every:
             raise ValueError('Checkpoint snapshot interval does not match requested trial configuration')
@@ -73,6 +90,8 @@ def main():
     metadata={'kind':'standard-trial' if args.episode_limit==20000 else 'short-diagnostic',
               'runtime':runtime_info(),'definitions':definitions.hashes,'seed':args.seed,
               'episode_limit_ticks':args.episode_limit,'limits':limits,'policies':runner.identities,
+              'focus_team':args.focus_team,'seat_rotation':args.seat_rotation,
+              'roles_by_team':roles,'driver_sha256':sha256(Path(__file__).read_bytes()).hexdigest(),
               'checkpoint_every':args.checkpoint_every,'snapshot_every':runner.snapshot_interval,
               'resume_from':str(Path(args.resume).resolve()) if args.resume else None}
     atomic_json(root/'metadata.json',metadata);started=time.perf_counter()
