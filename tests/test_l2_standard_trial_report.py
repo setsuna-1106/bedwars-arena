@@ -73,5 +73,27 @@ class L2StandardTrialReportTests(unittest.TestCase):
         summary_path.write_text(json.dumps(summary),encoding='utf-8')
         with self.assertRaisesRegex(ValueError,'event counts'):audit.audit_trial(record)
 
+    def test_capacity_measurement_accepts_a_natural_elimination_boundary(self):
+        from bedwars_arena.core.transactions import ChangeSet
+        from bedwars_arena.runner.l2_match import L2MatchRunner
+        definitions=audit.load_l2_definitions()
+        world=audit.L2MatchEngine.create(definitions,seed=53,limits=audit.load_formal_l2_limits(),
+            match_id='audit-terminal',preset={'beds':dict.fromkeys(('red','blue','green','yellow'),False)})
+        plan=ChangeSet.from_state(world.state)
+        for team in ('blue','green','yellow'):
+            for index in (1,2,3):
+                pid=f'{team}_{index}';player=deepcopy(world.state['players'][pid])
+                player['life']={'kind':'eliminated','eliminated_at':0,'reason':'final_death'}
+                plan.players[pid]=player
+        world.commit(plan)
+        runner=L2MatchRunner(audit.L2MatchBoundary(world,episode_limit_ticks=3),
+                             audit.make_l2_script_policies(definitions),soft_timeout_ms=10000,
+                             snapshot_interval_ticks=2)
+        runner.decision_step();trace=runner.trace()
+        records={name:trace[name] for name in ('rounds','frames','external_inputs','snapshots')}
+        capacity=audit.measure_l2_capacity(trace['final_snapshot'],records=records)
+        self.assertEqual(runner.summary()['result']['reason'],'elimination')
+        self.assertEqual((capacity['tick'],capacity['record_collections']['rounds']['count']),(1,1))
+
 
 if __name__=='__main__':unittest.main()
