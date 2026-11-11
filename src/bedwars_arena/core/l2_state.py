@@ -43,14 +43,15 @@ def _decode_ledger_message(encoded):
     if not isinstance(raw,dict) or _json(raw)!=encoded:
         raise ValueError('Invalid message ledger')
     category=raw['category']
-    if category=='task': ScheduledTask.from_dict(raw)
+    task=None
+    if category=='task': task=ScheduledTask.from_dict(raw)
     elif category=='intent': Intent.from_dict(raw)
     elif category=='fact': fact_from_dict(raw)
     else: raise ValueError('Invalid message category')
     cause=raw.get('caused_by')
     return (raw['id'],category,raw['commit_id'] if category=='fact' else None,
             None if cause is None else cause['id'],raw.get('happened_at'),raw['kind'],
-            raw.get('created_at'),raw.get('phase'))
+            raw.get('created_at'),raw.get('phase'),task)
 
 
 def _inspect_ledger_message(encoded):
@@ -742,7 +743,7 @@ def validate_l2_state(state, definitions, *, boundary=False):
     facts = 0; commit_ids = set()
     for msg_id, encoded in execution['seen_messages'].items():
         if not isinstance(encoded,str): raise ValueError('Invalid message fingerprint')
-        message_id,category,commit_id,cause_id,happened_at,kind,created_at,message_phase=_inspect_ledger_message(encoded)
+        message_id,category,commit_id,cause_id,happened_at,kind,created_at,message_phase,_=_inspect_ledger_message(encoded)
         if message_id != msg_id or not ID_PATTERN.fullmatch(msg_id) or int(msg_id[1:],16) >= next_id:
             raise ValueError('Invalid message ledger')
         if category=='fact':
@@ -767,19 +768,25 @@ def validate_l2_state(state, definitions, *, boundary=False):
     if (execution['log_cursor'] != facts or instances & execution['seen_messages'].keys() or
             commit_ids & (instances | execution['seen_messages'].keys())):
         raise ValueError('Invalid fact count or ID collision')
-    tasks = [ScheduledTask.from_dict(value) for value in execution['pending_tasks']]
+    tasks=[]
+    for value in execution['pending_tasks']:
+        encoded=_json(value)
+        metadata=_inspect_ledger_message(encoded)
+        task=metadata[-1]
+        if metadata[1]!='task' or task is None or execution['seen_messages'].get(task.task_id)!=encoded:
+            raise ValueError('Invalid task time or ledger')
+        tasks.append(task)
     if [t.key for t in tasks] != sorted(t.key for t in tasks) or len({t.task_id for t in tasks}) != len(tasks):
         raise ValueError('Invalid pending task order')
     if len(set(execution['cancelled'])) != len(execution['cancelled']) or any(
-        value not in execution['seen_messages'] or json.loads(execution['seen_messages'][value])['category'] != 'task'
+        value not in execution['seen_messages'] or _inspect_ledger_message(execution['seen_messages'][value])[1] != 'task'
         for value in execution['cancelled']): raise ValueError('Invalid cancelled task')
     task_phases = {'generator_spawn':25,'global_bed_destruction':50,'game_end':90,
                    'natural_regeneration':55,'expire_l2_effect':0,'expire_ground_item':0,
                    'expire_arrow':0,'explode_tnt':45,'respawn':10}
     for task in tasks:
         if (_past_due(task.execute_at,task.phase,cursor) or
-                boundary and (task.execute_at,task.phase) == (cursor['tick'],cursor['phase']) or
-                execution['seen_messages'].get(task.task_id) != _json(task.to_dict())):
+                boundary and (task.execute_at,task.phase) == (cursor['tick'],cursor['phase'])):
             raise ValueError('Invalid task time or ledger')
         if task.kind not in task_phases or task.phase != task_phases[task.kind]:
             raise ValueError('Unsupported L2 task or phase')
