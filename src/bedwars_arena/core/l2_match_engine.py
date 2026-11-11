@@ -1,10 +1,10 @@
-"""L2 phase engine with scheduled and natural outcomes under test limits."""
+"""L2 phase engine with scheduled and natural outcomes and explicit limits."""
 from .l2_outcome import game_end, global_beds, natural_outcome
 from .l2_s2_building_engine import L2S2BuildingEngine
 
 
 class L2MatchEngine(L2S2BuildingEngine):
-    """Mechanisms plus outcomes; formal limits, runner and F8 are still pending."""
+    """Mechanisms plus scheduled and natural match outcomes."""
     boundary_engine='match-v1'
 
     def _phase_plan(self,tick,phase):

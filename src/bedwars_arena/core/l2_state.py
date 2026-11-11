@@ -247,7 +247,7 @@ def _effect(state, pid, life_index, kind, duration, order, limits, *, source):
 
 
 def create_l2_state(definitions, *, seed, limits, match_id=None, preset=None):
-    """Create a validated tick-zero L2 boundary using explicit temporary limits."""
+    """Create a validated tick-zero L2 boundary with explicit capacity limits."""
     reference = l2_definition_ref(definitions)
     limits = validate_limits(limits)
     if limits['purpose']=='formal' and limits['formal_definition_ref']!=reference:
@@ -255,9 +255,10 @@ def create_l2_state(definitions, *, seed, limits, match_id=None, preset=None):
     profile, map_data, scenario = definitions.profile.data, definitions.map.data, definitions.scenario.data
     match_id = uuid4().hex if match_id is None else identifier(match_id, 'match_id')
     preset = {} if preset is None else deepcopy(preset)
-    if not isinstance(preset, dict) or preset.keys() - {'source','players','beds','containers','ground_items','entities'}:
+    if not isinstance(preset, dict) or preset.keys() - {'source','players','beds','containers','ground_items','entities',
+                                                        'teams','generators'}:
         raise ValueError('Unknown L2 preset field')
-    for key in ('players', 'beds', 'containers'):
+    for key in ('players', 'beds', 'containers', 'teams', 'generators'):
         if not isinstance(preset.get(key, {}), dict):
             raise ValueError(f'Invalid preset {key}')
     for key in ('ground_items', 'entities'):
@@ -267,8 +268,12 @@ def create_l2_state(definitions, *, seed, limits, match_id=None, preset=None):
         identifier(preset['source'], 'preset source')
     entries = {row['player_id']:row['team_id'] for row in scenario['players']}
     team_defs = {team['team_id']:team for team in map_data['teams']}
-    if preset.get('players', {}).keys() - entries.keys() or preset.get('beds', {}).keys() - team_defs.keys() or preset.get('containers', {}).keys() - team_defs.keys():
+    if (preset.get('players', {}).keys() - entries.keys() or preset.get('beds', {}).keys() - team_defs.keys() or
+            preset.get('containers', {}).keys() - team_defs.keys() or preset.get('teams', {}).keys() - team_defs.keys()):
         raise ValueError('Unknown player or team in preset')
+    generator_ids = {row['generator_id'] for row in map_data['generators']}
+    if preset.get('generators', {}).keys() - generator_ids:
+        raise ValueError('Unknown generator in preset')
     execution = {'version':3, 'next_id':1, 'revision':0, 'cursor':{'tick':0,'phase':90},
                  'pending_tasks':[], 'pending_intents':[], 'seen_messages':{}, 'cancelled':[],
                  'pending_requests':[], 'request_records':{}, 'round':None, 'round_history':{},
@@ -342,12 +347,60 @@ def create_l2_state(definitions, *, seed, limits, match_id=None, preset=None):
                                 happened_at=0,phase=0,payload={'player_id':pid,'life_index':1}).to_dict()
         execution['seen_messages'][fact['id']] = _json(fact)
         initial_facts.append(fact)
+    for team_id in team_defs:
+        spec = preset.get('teams', {}).get(team_id, {})
+        if not isinstance(spec,dict) or spec.keys() - {'upgrades','trap_queue'}:
+            raise ValueError('Invalid preset team fields')
+        if not spec:
+            continue
+        upgrades = spec.get('upgrades', {})
+        from .l2_upgrades import PRICE_KEYS
+        if not isinstance(upgrades,dict) or upgrades.keys() - PRICE_KEYS.keys():
+            raise ValueError('Invalid preset team upgrades')
+        for upgrade in sorted(upgrades):
+            level = integer(upgrades[upgrade], 'preset upgrade level', 1)
+            if level > len(profile['upgrades'][PRICE_KEYS[upgrade]]):
+                raise ValueError('Preset upgrade level exceeds supported maximum')
+            state['teams'][team_id]['upgrades'][upgrade] = level
+            fact = FactEvent.create(fact_id=_id(execution),commit_id=commit_id,kind='team_upgrade_preset',
+                happened_at=0,phase=0,payload={'team_id':team_id,'upgrade':upgrade,'level':level}).to_dict()
+            execution['seen_messages'][fact['id']] = _json(fact)
+            initial_facts.append(fact)
+        traps = spec.get('trap_queue', [])
+        if not isinstance(traps,list) or len(traps)>profile['traps']['capacity']:
+            raise ValueError('Invalid preset trap queue')
+        from .l2_traps import PUBLIC_TO_INTERNAL
+        for trap in traps:
+            if (not isinstance(trap,dict) or set(trap)!={'trap_type','purchased_by'} or
+                    not isinstance(trap['trap_type'],str) or not isinstance(trap['purchased_by'],str) or
+                    trap['trap_type'] not in PUBLIC_TO_INTERNAL or entries.get(trap['purchased_by'])!=team_id):
+                raise ValueError('Invalid preset trap')
+            trap_id = _id(execution)
+            state['teams'][team_id]['trap_queue'].append({'trap_id':trap_id,
+                'trap_type':PUBLIC_TO_INTERNAL[trap['trap_type']],'purchased_by':trap['purchased_by'],'purchased_at':0})
+            fact = FactEvent.create(fact_id=_id(execution),commit_id=commit_id,kind='trap_preset',
+                happened_at=0,phase=0,payload={'team_id':team_id,'trap_id':trap_id,
+                                              'trap_type':trap['trap_type'],'purchased_by':trap['purchased_by']}).to_dict()
+            execution['seen_messages'][fact['id']] = _json(fact)
+            initial_facts.append(fact)
     for order, definition in enumerate(map_data['generators']):
         gid = definition['generator_id']
         due = profile['generators'][definition['kind']]['first_spawn_ticks']
+        overrides = preset.get('generators', {})
+        has_override = gid in overrides
+        if has_override:
+            override = overrides[gid]
+            if not isinstance(override,dict) or set(override)!={'next_spawn_at'}:
+                raise ValueError('Invalid preset generator schedule')
+            due = integer(override['next_spawn_at'], 'preset next_spawn_at', 1)
         schedule_id = _id(execution)
         state['generators'][gid] = {'generator_id':gid,'next_spawn_at':due,'schedule_id':schedule_id}
         _task(state,'generator_spawn',due,25,order,{'generator_id':gid,'schedule_id':schedule_id},limits)
+        if has_override:
+            fact = FactEvent.create(fact_id=_id(execution),commit_id=commit_id,kind='generator_schedule_preset',
+                happened_at=0,phase=0,payload={'generator_id':gid,'next_spawn_at':due}).to_dict()
+            execution['seen_messages'][fact['id']] = _json(fact)
+            initial_facts.append(fact)
     for kind, due, phase in (('global_bed_destruction',profile['schedule']['global_bed_destruction_tick'],50),
                              ('game_end',profile['schedule']['game_end_tick'],90)):
         _task(state,kind,due,phase,0,{},limits)

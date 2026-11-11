@@ -78,6 +78,26 @@ class L2PPOTests(unittest.TestCase):
             with (checkpoint/'parameters.npz').open('ab') as out: out.write(b'tampered')
             with self.assertRaisesRegex(ValueError,'file hash mismatch'): load_l2_checkpoint(checkpoint,self.definitions)
 
+    def test_training_with_team_and_generator_preset_is_replayable_and_restored(self):
+        preset={'source':'ppo-team-preset',
+                'teams':{'red':{'upgrades':{'forge':1},
+                                'trap_queue':[{'trap_type':'reveal','purchased_by':'red_1'}]}},
+                'generators':{'north_iron':{'next_spawn_at':2}}}
+        trainer=L2PPOTrainer(self.definitions,seed=101,limits=LIMITS,episode_limit_ticks=2,preset=preset,
+                             config=PPOConfig(epochs=1,minibatch_size=6))
+        with tempfile.TemporaryDirectory(prefix='l2-ppo-team-preset-') as directory:
+            root=Path(directory);report=trainer.collect_episode(learner_team='red',output=root/'trace')
+            self.assertTrue(report['truncated']);self.assertEqual(report['samples'],6)
+            trace=read_trace(root/'trace');initial=trace['initial_snapshot']['world']['state']
+            self.assertEqual(initial['teams']['red']['upgrades'],{'forge':1})
+            self.assertEqual(initial['teams']['red']['trap_queue'][0]['trap_type'],'reveal')
+            self.assertEqual(initial['generators']['north_iron']['next_spawn_at'],2)
+            self.assertEqual(verify_trace(trace,self.definitions)['checked_ticks'],2)
+            trainer.update();checkpoint=save_l2_checkpoint(trainer,root/'checkpoint')
+            restored=load_l2_checkpoint(checkpoint,self.definitions)
+            self.assertEqual(restored.preset,preset)
+            self.assertEqual(restored.model_sha256,trainer.model_sha256)
+
     def test_eliminated_seat_receives_later_team_reward_and_tick_discount(self):
         preset={'beds':{team:False for team in ('red','blue','green','yellow')},'players':{
             'red_1':{'x':0,'z':0,'health':1,'protection_ticks':0},
