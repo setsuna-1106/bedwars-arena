@@ -1,9 +1,11 @@
 """Integer simulation time; the 20 Hz clock is a platform convention."""
 
 from decimal import Decimal
+import re
 
 TICKS_PER_SECOND = 20
 MAX_SAFE_INTEGER = 2**53 - 1
+_CONTROL_CHAR = re.compile(r'[\x00-\x1f]')
 
 
 def integer(value: object, name: str, minimum: int = 0) -> int:
@@ -16,7 +18,10 @@ def integer(value: object, name: str, minimum: int = 0) -> int:
 def identifier(value: object, name: str = "id") -> str:
     if not isinstance(value, str) or not value or len(value) > 128:
         raise ValueError(f"{name} must be a nonempty string of at most 128 characters")
-    if any(ord(character) < 32 for character in value):
+    # Normal identifiers are immutable built-in strings.  Keep the original
+    # iteration semantics for subclasses, which may override __iter__.
+    if (_CONTROL_CHAR.search(value) is not None if type(value) is str else
+            any(ord(character) < 32 for character in value)):
         raise ValueError(f"{name} must not contain control characters")
     return value
 

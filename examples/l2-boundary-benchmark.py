@@ -28,8 +28,10 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output',required=True,help='New JSON output file')
     parser.add_argument('--ticks',type=int,default=100)
+    parser.add_argument('--limits',help='Explicit L2 execution limits JSON; defaults to the schema 1 baseline')
     args=parser.parse_args();definitions=load_l2_definitions()
-    world=L2MatchEngine.create(definitions,seed=53,limits=LIMITS,match_id='boundary-benchmark')
+    limits=LIMITS if args.limits is None else json.loads(Path(args.limits).read_text(encoding='utf-8'))
+    world=L2MatchEngine.create(definitions,seed=53,limits=limits,match_id='boundary-benchmark')
     match=L2MatchBoundary(world,episode_limit_ticks=args.ticks)
     runner=L2MatchRunner(match,make_l2_script_policies(definitions),soft_timeout_ms=10000)
     frames=[];step_seconds=0.0;start=time.perf_counter()
@@ -41,7 +43,7 @@ def main():
             'inputs':digest({'batch':round_['batch'],'receipts':round_['receipts'],
                              'replacements':round_['replacements'],'faults':round_['faults']}),
             'events':digest(world.last_facts),'terminated':outcome['terminated'],'truncated':outcome['truncated']})
-    result={'runtime':runtime_info(),'ticks':args.ticks,'step_seconds':round(step_seconds,4),
+    result={'runtime':runtime_info(),'limits':limits,'ticks':args.ticks,'step_seconds':round(step_seconds,4),
             'elapsed_seconds':round(time.perf_counter()-start,4),'frames':frames}
     target=Path(args.output);target.parent.mkdir(parents=True,exist_ok=True)
     with target.open('x',encoding='utf-8') as out:json.dump(result,out,ensure_ascii=False,indent=2,allow_nan=False)

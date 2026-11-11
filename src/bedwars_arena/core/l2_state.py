@@ -396,8 +396,13 @@ def _inventory(inventory, profile, capacity, *, chest=False):
 
 
 def _unique_instance(value, instances, next_id):
-    identifier(value, 'instance id')
-    if not ID_PATTERN.fullmatch(value) or int(value[1:],16) >= next_id or value in instances:
+    # A canonical built-in instance ID is already a valid identifier. Retain
+    # the full check and its diagnostics for every noncanonical input.
+    if type(value) is not str or not ID_PATTERN.fullmatch(value):
+        identifier(value, 'instance id')
+        if not ID_PATTERN.fullmatch(value):
+            raise ValueError('Duplicate or unallocated instance ID')
+    if int(value[1:],16) >= next_id or value in instances:
         raise ValueError('Duplicate or unallocated instance ID')
     instances.add(value)
 
