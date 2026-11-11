@@ -17,6 +17,7 @@ from bedwars_arena.runner.l2_match import (L2MatchRunner, _CAPTURE_ERROR, _exter
                                            _receive_bound_input, _reserve_external_record, _reserve_input_record,
                                            _reserve_round_record, _round_record_reservation, _stream_hash,
                                            _validate_external_round)
+from bedwars_arena.runner.l2_input_quota import L2InputQuota
 
 
 def _compare(expected,actual,tick,path):
@@ -79,7 +80,7 @@ def _replay_round(match,record,roster,observed_tick,observer=None):
     match.seal_round()
 
 
-def _replay_external(match,item,tick):
+def _replay_external(match,item,tick,quota=None):
     fields={'boundary_tick','packet','receipt','error'}
     bound=match._published_state()['execution_limits'].get('external_input_binding') is not None
     if bound:fields.add('bound_player_id')
@@ -95,6 +96,7 @@ def _replay_external(match,item,tick):
     observed_tick=item['bound_observed_tick'] if round_bound else None
     if round_bound:_validate_external_round(match._published_state(),round_id,observed_tick)
     try:
+        if quota is not None:quota.charge(player_id,round_id,item['packet'])
         receipt=_receive_bound_input(match,decode_packet(item['packet']),player_id,round_id,observed_tick)
     except Exception as error:
         limits=match._published_state()['execution_limits']
@@ -251,6 +253,12 @@ def _verify_trace(trace,definitions,*,from_tick=None,allow_active=False,observer
     match=L2MatchBoundary.restore(entry['snapshot'],definitions,world_type=L2MatchEngine)
     if match._published_state()['tick']!=start: raise ValueError('L2 snapshot tick mismatch')
     roster=[row['player_id'] for row in definitions.scenario.data['players']]
+    quota=L2InputQuota(limits,roster) if 'input_aggregate_limits' in limits else None
+    if quota is not None:
+        for row in trace['rounds'][:round_cursor]:quota.add_round(row)
+        for item in trace['external_inputs'][:external_cursor]:
+            if item.get('error') is not None:raise ValueError('Faulted L2 input precedes an indexed boundary')
+            quota.charge(item['bound_player_id'],item['bound_round_id'],item['packet'])
     if not isinstance(trace['policies'],dict) or set(trace['policies'])!=set(roster):
         raise ValueError('Invalid L2 policy roster')
     for identity in trace['policies'].values():
@@ -269,7 +277,7 @@ def _verify_trace(trace,definitions,*,from_tick=None,allow_active=False,observer
             raise ValueError('Invalid L2 frame external-input cursor')
         while external_cursor<target_external:
             item=trace['external_inputs'][external_cursor]
-            if _replay_external(match,item,tick-1) is not None:
+            if _replay_external(match,item,tick-1,quota) is not None:
                 raise ValueError('L2 external input failed before a completed frame')
             match.snapshot()
             external_cursor+=1
@@ -278,7 +286,10 @@ def _verify_trace(trace,definitions,*,from_tick=None,allow_active=False,observer
             raise ValueError('Invalid L2 frame round cursor')
         if target_cursor>round_cursor:
             if round_cursor>=len(trace['rounds']): raise ValueError('Missing L2 round')
-            _replay_round(match,trace['rounds'][round_cursor],roster,tick-1,observer); round_cursor+=1
+            row=trace['rounds'][round_cursor]
+            _replay_round(match,row,roster,tick-1,observer)
+            if quota is not None:quota.add_round(row)
+            round_cursor+=1
         result=match.advance()
         _compare({key:frame[key] for key in ('tick','terminated','truncated')},result,tick,'$.outcome')
         _compare(frame['events'],list(match._world.last_facts),tick,'$.events')
@@ -291,7 +302,7 @@ def _verify_trace(trace,definitions,*,from_tick=None,allow_active=False,observer
         failing_snapshot=(failure is not None and failure['stage']=='external_recording' and
                           external_cursor+1==len(trace['external_inputs']))
         if failing_snapshot:external_prior=match.snapshot()
-        issue=_replay_external(match,item,match._published_state()['tick'])
+        issue=_replay_external(match,item,match._published_state()['tick'],quota)
         if issue is not None:
             if external_failure is not None or external_cursor+1!=len(trace['external_inputs']):
                 raise ValueError('Invalid sequence after failed L2 external input')
@@ -361,7 +372,10 @@ def _verify_trace(trace,definitions,*,from_tick=None,allow_active=False,observer
     if failure is not None and failure['stage']=='advance':
         if round_cursor<len(trace['rounds']):
             if round_cursor+1!=len(trace['rounds']): raise ValueError('Unconsumed L2 rounds before failure')
-            _replay_round(match,trace['rounds'][round_cursor],roster,match._published_state()['tick'],observer); round_cursor+=1
+            row=trace['rounds'][round_cursor]
+            _replay_round(match,row,roster,match._published_state()['tick'],observer)
+            if quota is not None:quota.add_round(row)
+            round_cursor+=1
         try:
             match.advance()
         except Exception as error:
@@ -373,7 +387,10 @@ def _verify_trace(trace,definitions,*,from_tick=None,allow_active=False,observer
         prior=match.snapshot()
         if round_cursor<len(trace['rounds']):
             if round_cursor+1!=len(trace['rounds']):raise ValueError('Unconsumed L2 rounds before recording failure')
-            _replay_round(match,trace['rounds'][round_cursor],roster,match._published_state()['tick'],observer);round_cursor+=1
+            row=trace['rounds'][round_cursor]
+            _replay_round(match,row,roster,match._published_state()['tick'],observer)
+            if quota is not None:quota.add_round(row)
+            round_cursor+=1
         match.advance()
         try:
             match.snapshot()
@@ -388,7 +405,10 @@ def _verify_trace(trace,definitions,*,from_tick=None,allow_active=False,observer
         prior=match.snapshot()
         if round_cursor<len(trace['rounds']):
             if round_cursor+1!=len(trace['rounds']):raise ValueError('Unconsumed L2 rounds before frame failure')
-            _replay_round(match,trace['rounds'][round_cursor],roster,match._published_state()['tick'],observer);round_cursor+=1
+            row=trace['rounds'][round_cursor]
+            _replay_round(match,row,roster,match._published_state()['tick'],observer)
+            if quota is not None:quota.add_round(row)
+            round_cursor+=1
         result=match.advance();snapshot=match.snapshot()
         frame={'tick':result['tick'],'terminated':result['terminated'],'truncated':result['truncated'],
                'match_sha256':_hash(snapshot),'events':list(match._world.last_facts),

@@ -20,6 +20,7 @@ from bedwars_arena.interfaces.l2_observations import L2MatchBoundary
 from bedwars_arena.interfaces.actions import _definitely_oversized_json, validate_envelope
 from bedwars_arena.replay.record import canonical, encode_packet
 from .match import _json_safe
+from .l2_input_quota import L2InputQuota
 
 
 def _hash(value):
@@ -178,6 +179,8 @@ class L2MatchRunner:
                                     if (event:=json.loads(value))['category']=='fact'),key=lambda event:event['id'])
         self.frames=[]; self.rounds=[]; self.external_inputs=[]; self.snapshots=[]; self.failure=None
         self._snapshot_index_bytes=0;self._frame_record_bytes=0;self._round_record_bytes=0;self._external_record_bytes=0
+        self._input_quota=(L2InputQuota(state['execution_limits'],self.roster)
+                           if 'input_aggregate_limits' in state['execution_limits'] else None)
         self.terminated=False; self.truncated=False; self._closed=False
         self._startup_errors={}; self._end_errors=[]
         self._index_snapshot(initial)
@@ -272,6 +275,8 @@ class L2MatchRunner:
         binding={'bound_player_id':bound_player_id} if bound else {}
         if round_bound:binding.update({'bound_round_id':bound_round_id,'bound_observed_tick':bound_observed_tick})
         try:
+            if self._input_quota is not None:
+                self._input_quota.charge(bound_player_id,bound_round_id,encoded)
             receipt=_receive_bound_input(self.match,packet,bound_player_id,bound_round_id,bound_observed_tick)
         except Exception as error:
             issue=_external_issue(error,state['execution_limits'].get('input_capture_utf8_bytes')
@@ -368,6 +373,7 @@ class L2MatchRunner:
                 raise ValueError('L2 round record exceeded its internal reservation')
             self._round_record_bytes+=size
         self.rounds.append(entry)
+        if self._input_quota is not None:self._input_quota.add_round(entry)
 
     def decision_step(self):
         if self.terminated or self.truncated or self.failure is not None:
@@ -587,6 +593,10 @@ class L2MatchRunner:
         runner._external_record_bytes=0
         if _external_record_reservation(limits) is not None:
             for entry in runner.external_inputs:runner._external_record_bytes+=_chunked_json_size(entry)
+        if runner._input_quota is not None:
+            for row in runner.rounds:runner._input_quota.add_round(row)
+            for entry in runner.external_inputs:
+                runner._input_quota.charge(entry['bound_player_id'],entry['bound_round_id'],entry['packet'])
         runner._end_errors=deepcopy(raw['end_errors']); runner._last_complete_snapshot=deepcopy(checkpoint['match'])
         return runner
 
