@@ -14,4 +14,6 @@
 
 tick 12500 检查点显示普通死亡 179 次、最终死亡 6 次，蓝／绿队各剩 1 人，红／黄队各剩 2 人，四队尚未决胜。六个最终死亡均记录为近战；其中 tick 12339 的 `red_1` 与 `blue_1` 互为最终击杀者，体现同 tick 双方均结算。玩家归属破床仍为零。该检查点 SHA-256 为 `e9862f4f5a624f06fd01869f0fb876235c3da5f94df1f6b13dc385fe94d52f31`，边界观察在 `artifacts/l2-standard-first-formal-resume-t9000-v1-t12500-observation.json`；仍须最终 trace 与完整重放核验。
 
+续接运行已在 tick 18000 写出 `world_finished`：`terminated=true`、`truncated=false`、`failure=null`，续接后世界推进用时 21774.982 秒。已导出 trace 的末尾摘要显示 Game End 平局，红／黄各剩 2 人、蓝／绿各剩 1 人，四队玩家归属破床均为零。此处仅检查了 trace 的末尾摘要和读取前后的文件稳定性，并非完整 JSON 审计或重放验收；重放进程仍在运行，必须等 `record_verified` 和最终审计后确认。该阶段观测保存在 `artifacts/l2-standard-first-formal-resume-t9000-v1-t18000-provisional-summary.json`：trace 大小 477705883 字节，重放结果产生前计算的 SHA-256 为 `c5da4e296efc1b7cd9b08af2911c42884d95083bfce09f90c8109dbf35c9c6ea`。旧驱动没有在其重放结果中绑定该哈希，最终审计仍须明确这一限制。
+
 计时应分开报告原尝试、前缀校验、续接后推进和终局后重放。原尝试最后一次记录的 elapsed 为 15615.882 秒，不能据此得知实际退出时刻；续接驱动的 elapsed 在前缀恢复之后才开始，不包含前缀校验和原尝试耗时。只有新的终局与重放均完成后，才可据实际记录报告完整结果及其限制。
