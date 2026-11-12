@@ -46,6 +46,11 @@ class L2StandardTrialTests(unittest.TestCase):
             self.assertFalse(report['monitor_stopped']);self.assertTrue(report['game']['truncated'])
             self.assertEqual(report['replay']['checked_ticks'],3);self.assertEqual(report['policy_faults'],0)
             self.assertEqual(report['trace_sha256'],sha256((root/'resumed'/'trace'/'trace.json').read_bytes()).hexdigest())
+            progress=[json.loads(line) for line in (root/'resumed'/'progress.jsonl').read_text().splitlines()]
+            replaying=[row for row in progress if row['status']=='replaying']
+            self.assertEqual([(row['replay_tick'],row['replay_checked_ticks']) for row in replaying],[(1,1),(2,2),(3,3)])
+            self.assertTrue(all(row['tick']==3 for row in replaying))
+            self.assertEqual(progress[-1]['status'],'record_verified')
 
     def test_temporary_limits_cannot_start_standard_length(self):
         with tempfile.TemporaryDirectory(prefix='l2-trial-') as directory:

@@ -110,7 +110,7 @@ def _replay_external(match,item,tick,quota=None):
     return None
 
 
-def _verify_trace(trace,definitions,*,from_tick=None,allow_active=False,observer=None):
+def _verify_trace(trace,definitions,*,from_tick=None,allow_active=False,observer=None,on_frame_verified=None):
     """Replay recorded requests, never policies; snapshots must be indexed boundaries.
 
     Engine failures during opening, observation, external input and advance are reproduced.
@@ -118,7 +118,11 @@ def _verify_trace(trace,definitions,*,from_tick=None,allow_active=False,observer
     Policy/collection failures can only verify the saved boundary, not the
     original callback failure.
     Starting from a later snapshot verifies only its suffix.
+    The optional progress callback runs after each frame's checks, before the
+    final boundary and summary checks. It receives the tick and checked count.
     """
+    if on_frame_verified is not None and not callable(on_frame_verified):
+        raise ValueError('L2 replay progress callback must be callable')
     fields={'kind','schema_version','runtime','definition_ref','definitions','policies','soft_timeout_ms',
             'initial_snapshot','final_snapshot','initial_events','rounds','frames','external_inputs',
             'snapshots','startup_errors','end_errors','summary'}
@@ -301,6 +305,7 @@ def _verify_trace(trace,definitions,*,from_tick=None,allow_active=False,observer
         _compare(frame['match_sha256'],_hash(match.snapshot()),tick,'$.match_sha256')
         if observer is not None: observer.frame(match.state,frame)
         checked+=1
+        if on_frame_verified is not None: on_frame_verified(tick,checked)
     external_failure=None;external_prior=None
     while external_cursor<len(trace['external_inputs']):
         item=trace['external_inputs'][external_cursor]
@@ -460,8 +465,8 @@ def _verify_trace(trace,definitions,*,from_tick=None,allow_active=False,observer
             'terminated':terminated,'truncated':truncated,'failure_reproduced':reproduced if failure else None}
 
 
-def verify_trace(trace,definitions=None,*,from_tick=None):
+def verify_trace(trace,definitions=None,*,from_tick=None,on_frame_verified=None):
     try:
-        return _verify_trace(trace,definitions,from_tick=from_tick)
+        return _verify_trace(trace,definitions,from_tick=from_tick,on_frame_verified=on_frame_verified)
     except (KeyError,TypeError,IndexError,json.JSONDecodeError) as error:
         raise ValueError(f'Invalid or incomplete L2 trace: {error}') from error

@@ -103,13 +103,15 @@ def main():
               'checkpoint_every':args.checkpoint_every,'snapshot_every':runner.snapshot_interval,
               'resume_from':str(Path(args.resume).resolve()) if args.resume else None}
     atomic_json(root/'metadata.json',metadata);started=time.perf_counter()
-    def progress(status):
+    def progress(status,*,replay_tick=None,replay_checked_ticks=None):
         state=runner.match._published_state();execution=state['execution']
         row={'status':status,'elapsed_seconds':round(time.perf_counter()-started,3),'tick':state['tick'],
              'terminated':runner.terminated,'truncated':runner.truncated,'failure':runner.failure,
              'entities':len(state['entities']),'tasks':len(execution['pending_tasks']),
              'messages':len(execution['seen_messages']),
              'requests':sum(len(records) for records in execution['request_records'].values())}
+        if replay_tick is not None:
+            row['replay_tick']=replay_tick;row['replay_checked_ticks']=replay_checked_ticks
         text=json.dumps(row,ensure_ascii=False,allow_nan=False)
         with (root/'progress.jsonl').open('a',encoding='utf-8') as output: output.write(text+'\n')
         print(text,flush=True)
@@ -141,7 +143,10 @@ def main():
     trace_dir=runner.write_trace(root/'trace');trace_path=trace_dir/'trace.json'
     try:
         trace_sha256=file_sha256(trace_path);trace=read_trace(trace_dir)
-        replay=verify_trace(trace,definitions)
+        def replay_progress(tick,checked):
+            if checked%args.progress_every==0 or tick==trace['summary']['tick']:
+                progress('replaying',replay_tick=tick,replay_checked_ticks=checked)
+        replay=verify_trace(trace,definitions,on_frame_verified=replay_progress)
         if file_sha256(trace_path)!=trace_sha256:
             raise ValueError('Trace changed during verification')
     except Exception as error:

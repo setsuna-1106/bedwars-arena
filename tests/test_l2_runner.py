@@ -49,6 +49,23 @@ class L2RunnerTests(unittest.TestCase):
 
     def policies(self): return {row['player_id']:Policy() for row in self.defs.scenario.data['players']}
 
+    def test_replay_progress_reports_only_verified_frames_and_suffix_count(self):
+        runner=L2MatchRunner(self.match(limit=3),self.policies(),soft_timeout_ms=2000,snapshot_interval_ticks=1)
+        runner.run();trace=runner.trace();progress=[]
+        report=verify_trace(trace,self.defs,on_frame_verified=lambda tick,count:progress.append((tick,count)))
+        self.assertEqual(progress,[(1,1),(2,2),(3,3)]);self.assertEqual(report['checked_ticks'],3)
+        progress.clear()
+        report=verify_trace(trace,self.defs,from_tick=2,on_frame_verified=lambda tick,count:progress.append((tick,count)))
+        self.assertEqual(progress,[(3,1)]);self.assertEqual(report['verified_from_tick'],2)
+        bad=deepcopy(trace);bad['frames'][1]['events'].append({'kind':'deliberate-mismatch'});progress.clear()
+        with self.assertRaises(ReplayMismatch):
+            verify_trace(bad,self.defs,on_frame_verified=lambda tick,count:progress.append((tick,count)))
+        self.assertEqual(progress,[(1,1)])
+        bad=deepcopy(trace);bad['summary']['tick']=4;progress.clear()
+        with self.assertRaises(ReplayMismatch):
+            verify_trace(bad,self.defs,on_frame_verified=lambda tick,count:progress.append((tick,count)))
+        self.assertEqual(progress,[(1,1),(2,2),(3,3)])
+
     def test_twelve_sessions_receive_only_projections_and_k_stops_at_limit(self):
         match=self.match(limit=3,interval=2); policies=self.policies()
         runner=L2MatchRunner(match,policies,soft_timeout_ms=2000,snapshot_interval_ticks=1)
