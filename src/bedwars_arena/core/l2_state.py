@@ -633,11 +633,37 @@ def _ground_supported(body, cells):
     return any(cell in cells for cell in counted(candidates,'validation_support_cells'))
 
 
+def _plain_json_values(value, depth=0):
+    """Recognize plain safe JSON values without allocating a serialized copy.
+
+    Unusual types, invalid numbers and very deep structures fall back to the
+    canonical encoder, preserving its existing validation and error behavior.
+    """
+    kind=type(value)
+    if value is None or kind is str or kind is bool: return True
+    if kind is int: return -MAX_SAFE_INTEGER<=value<=MAX_SAFE_INTEGER
+    if kind is float: return math.isfinite(value)
+    if depth>=128: return False
+    if kind is list:
+        for child in value:
+            if not _plain_json_values(child,depth+1): return False
+        return True
+    if kind is dict:
+        for key,child in value.items():
+            if type(key) is not str or not _plain_json_values(child,depth+1): return False
+        return True
+    return False
+
+
+def _validate_state_json(state):
+    if not _plain_json_values(state): _json(state)
+
+
 def validate_l2_state(state, definitions, *, boundary=False):
     """Validate L2 values and references before a boundary or transaction is published."""
     _fields(state,('match_id','definition_ref','tick','players','teams','terrain','generators',
                    'containers','entities','execution','execution_limits','result','preset_source'),'L2 world')
-    _json(state)
+    _validate_state_json(state)
     identifier(state['match_id'],'match_id'); integer(state['tick'],'tick')
     if state['definition_ref'] != l2_definition_ref(definitions): raise ValueError('L2 definition reference mismatch')
     limits = validate_limits(state['execution_limits'])
