@@ -63,6 +63,7 @@ class SourceDistributionTests(unittest.TestCase):
             required = {'Makefile', 'CONTRIBUTING.md', 'scripts/check.py',
                         'examples/l2-joint-controlled.py', 'examples/l2-standard-trial.py',
                         'examples/l2-standard-matrix.py', 'examples/l2-standard-matrix-report.py',
+                        'examples/l2-standard-matrix-recover.py',
                         'examples/l2-bed-approach-probe.py', 'tests/test_l2_bed_approach_probe.py',
                         'tests/l2_s3_fixture.py', 'tests/viewer-smoke.cjs', 'tests/README.md',
                         'docs/l2/team-generator-presets.md', 'docs/l2/bed-approach-analysis.md',

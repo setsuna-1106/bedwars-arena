@@ -18,6 +18,10 @@ SCRIPT = ROOT / 'examples' / 'l2-standard-matrix-report.py'
 SPEC = importlib.util.spec_from_file_location('l2_standard_matrix_report', SCRIPT)
 audit = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(audit)
+RECOVERY_SPEC = importlib.util.spec_from_file_location(
+    'l2_standard_matrix_recover', ROOT / 'examples' / 'l2-standard-matrix-recover.py')
+recovery = importlib.util.module_from_spec(RECOVERY_SPEC)
+RECOVERY_SPEC.loader.exec_module(recovery)
 FORMAL = ROOT / 'src' / 'bedwars_arena' / 'data' / 'l2' / 'execution-limits-standard-v1.json'
 
 
@@ -116,6 +120,66 @@ class L2StandardMatrixReportTests(unittest.TestCase):
             report = audit.audit_case(plan, self.case, output, full_replay=True)
             self.assertEqual((report['policy_decision_faults'], report['replacement_packets']), (3, 3))
             self.assertFalse(report['input_sequence_comparable'])
+
+    def test_interrupted_finalization_can_replay_without_overwriting_original(self):
+        with tempfile.TemporaryDirectory(prefix='l2-audit-recover-') as directory:
+            plan, output = self.short_record(Path(directory))
+            summary_path = output / 'summary.json'
+            original_summary = summary_path.read_bytes()
+            original = json.loads(original_summary)
+            trace_path = output / 'trace' / 'trace.json'
+            original_trace = audit.file_sha256(trace_path)
+            # The existing driver summary is left intact even if this operation
+            # is used to independently recover an interrupted replay.
+            with redirect_stdout(io.StringIO()):
+                result = recovery.recover(plan, self.case, output, progress_every=1)
+            recovered = json.loads((output / 'recovered-summary.json').read_text())
+            self.assertEqual(summary_path.read_bytes(), original_summary)
+            self.assertEqual(audit.file_sha256(trace_path), original_trace)
+            self.assertEqual(recovered['replay'], original['replay'])
+            self.assertEqual(recovered['game'], original['game'])
+            self.assertEqual(recovered['events'], original['events'])
+            self.assertEqual(result['outcome'], 'truncated')
+            self.assertEqual(result['verification'], 'recovered-replay-and-hash')
+            with self.assertRaises(FileExistsError):
+                recovery.recover(plan, self.case, output)
+            # A recovered record is opt-in and can be aggregated without a
+            # driver's completed summary being present.
+            summary_path.unlink()
+            with patch.object(audit.matrix, 'validated_plan', return_value=plan), redirect_stdout(io.StringIO()) as text:
+                self.assertEqual(audit.main(['unused-plan', '--recovered-record',
+                                             f'{self.case["name"]}={output}']), 0)
+            aggregate = json.loads(text.getvalue())
+            self.assertEqual(aggregate['audited_cases'], 1)
+            self.assertFalse(aggregate['matrix_target_met'])
+            self.assertEqual(aggregate['cases'][0]['verification'], 'recovered-replay-and-hash')
+
+    def test_recovery_rejects_wrong_case_changed_and_invalid_traces(self):
+        with tempfile.TemporaryDirectory(prefix='l2-audit-recover-guard-') as directory:
+            plan, output = self.short_record(Path(directory))
+            wrong = next(case for case in plan['cases'] if case['name'] == 's53-blue-r2')
+            with patch.object(recovery, 'verify_trace', side_effect=AssertionError('unexpected replay')):
+                with self.assertRaisesRegex(ValueError, 'metadata'):
+                    recovery.recover(plan, wrong, output)
+            trace_path = output / 'trace' / 'trace.json'
+            original = trace_path.read_bytes()
+            real_verify = recovery.verify_trace
+
+            def change_after_replay(*args, **kwargs):
+                result = real_verify(*args, **kwargs)
+                trace_path.write_bytes(original + b' ')
+                return result
+
+            with patch.object(recovery, 'verify_trace', side_effect=change_after_replay), \
+                    redirect_stdout(io.StringIO()), self.assertRaisesRegex(ValueError, 'changed during'):
+                recovery.recover(plan, self.case, output)
+            self.assertFalse((output / 'recovered-summary.json').exists())
+            bad = json.loads(original)
+            bad['frames'][0]['match_sha256'] = '0' * 64
+            trace_path.write_text(json.dumps(bad), encoding='utf-8')
+            with redirect_stdout(io.StringIO()), self.assertRaises(ValueError):
+                recovery.recover(plan, self.case, output)
+            self.assertFalse((output / 'recovered-summary.json').exists())
 
     def test_sequence_groups_remove_only_match_id(self):
         def trace(match_id):

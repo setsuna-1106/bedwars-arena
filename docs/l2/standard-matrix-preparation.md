@@ -52,3 +52,16 @@ OPENBLAS_NUM_THREADS=1 venv/bin/python examples/l2-standard-matrix-report.py \
 [首个标准局](first-standard-result.md)现已在旧冻结环境完成、从零重放并通过单局审计，但以 Game End 平局结束，既无玩家归属破床，也无淘汰胜局。它使用 `1.0` 脚本，不纳入当前 `1.1` 候选矩阵；候选脚本的完整标准局表现和矩阵覆盖仍须实际验证。
 
 候选 v7 的部分项目目录文件可能被 iCloud 标为按需下载；已在 `/private/tmp/bedwars-l2-matrix-local-v7/` 按相同 seed、正式容量、代码及驱动哈希重新生成 24 案配置，并对一个案例完成无运行预检，未启动任何标准局。临时目录可被系统清理，不能替代项目目录中的计划或 wheel；需要时可按本文命令重新生成。
+
+## 已导出记录的独立重放恢复
+
+若某次对局已把完整 `trace/trace.json` 原子发布，但在最终重放或写入摘要前中断，可使用[恢复工具](../../examples/l2-standard-matrix-recover.py)，不必从最近的对局检查点重新推进。它使用匹配的冻结环境从 tick 0 **重新完整重放**已有记录，核对前后哈希、案例元数据、标准初始状态、输入与结果；全部通过后才另写 `recovered-summary.json`，不会覆盖原 trace 或驱动的 `summary.json`。
+
+```sh
+OPENBLAS_NUM_THREADS=1 venv/bin/python examples/l2-standard-matrix-recover.py \
+  artifacts/l2-matrix-plan s53-blue-r1 artifacts/l2-matrix-blue-r1
+OPENBLAS_NUM_THREADS=1 venv/bin/python examples/l2-standard-matrix-report.py \
+  artifacts/l2-matrix-plan --recovered-record s53-blue-r1=artifacts/l2-matrix-blue-r1
+```
+
+恢复摘要的审计来源单独标记为 `recovered-replay-and-hash`，可与 `--record` 混合汇总，但同一案例不能重复登记。若记录不完整或尚未导出，不能使用此方法，应保留失败目录并检查最后一个可恢复的完整检查点；重放中断也不能从已报告的中间 tick 接着验收。恢复重放的耗时同样须计入用户选定的墙钟预算，这一工具不会自行决定或延长预算。

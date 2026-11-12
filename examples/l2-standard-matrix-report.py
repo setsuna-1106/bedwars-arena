@@ -64,10 +64,9 @@ def input_sequence_sha256(trace):
     return hasher.hexdigest()
 
 
-def audit_case(plan, case, directory, *, full_replay=False):
+def validate_case_metadata(plan, case, directory):
     directory = Path(directory).resolve()
     meta = json.loads((directory / 'metadata.json').read_text(encoding='utf-8'))
-    report = json.loads((directory / 'summary.json').read_text(encoding='utf-8'))
     expected_hashes = {key: value['sha256'] for key, value in plan['definition_ref'].items()}
     expected_meta = {'kind': ('standard-trial' if plan['episode_limit_ticks'] == 20000 else 'short-diagnostic'),
                      'runtime': plan['runtime'], 'definitions': expected_hashes,
@@ -78,6 +77,19 @@ def audit_case(plan, case, directory, *, full_replay=False):
                      'checkpoint_every': plan['checkpoint_every'], 'snapshot_every': plan['snapshot_every']}
     if any(meta.get(key) != value for key, value in expected_meta.items()):
         raise ValueError(f'Case metadata does not match the plan: {case["name"]}')
+    return meta
+
+
+def audit_case(plan, case, directory, *, full_replay=False, report=None):
+    directory = Path(directory).resolve()
+    validate_case_metadata(plan, case, directory)
+    if report is None:
+        report = json.loads((directory / 'summary.json').read_text(encoding='utf-8'))
+    if not isinstance(report, dict):
+        raise ValueError(f'Invalid case summary: {case["name"]}')
+    source = report.get('verification_source')
+    if source not in (None, 'independent-recovery-replay'):
+        raise ValueError(f'Unknown replay verification source: {case["name"]}')
     if report.get('monitor_stopped') is not False or not isinstance(report.get('replay'), dict):
         raise ValueError(f'Case is not a completed, replayed attempt: {case["name"]}')
     trace_path = directory / 'trace' / 'trace.json'
@@ -142,7 +154,8 @@ def audit_case(plan, case, directory, *, full_replay=False):
                               and not game['terminated'],
             'trace_sha256': digest_before, 'input_sequence_sha256': input_sequence_sha256(trace),
             'input_sequence_comparable': comparable,
-            'verification': 'independent-full-replay' if full_replay else 'driver-replay-and-hash',
+            'verification': ('independent-full-replay' if full_replay else
+                             'recovered-replay-and-hash' if source else 'driver-replay-and-hash'),
             'failure_reproduced': replay.get('failure_reproduced')}
 
 
@@ -184,6 +197,8 @@ def main(argv=None):
     parser.add_argument('plan', type=Path)
     parser.add_argument('--record', action='append', default=[], metavar='CASE=DIR',
                         help='completed case and output directory; repeat for each case')
+    parser.add_argument('--recovered-record', action='append', default=[], metavar='CASE=DIR',
+                        help='case using a separately verified recovered-summary.json')
     parser.add_argument('--full-replay', action='store_true', help='independently replay each complete trace')
     parser.add_argument('--output', type=Path, help='new audit JSON file; default is stdout')
     args = parser.parse_args(argv)
@@ -191,13 +206,19 @@ def main(argv=None):
         plan = matrix.validated_plan(args.plan)
         cases = {case['name']: case for case in plan['cases']}
         rows = []
-        for item in args.record:
+        for item, recovered in ([(item, False) for item in args.record] +
+                                [(item, True) for item in args.recovered_record]):
             name, separator, directory = item.partition('=')
             if not separator or not directory or name not in cases:
                 raise ValueError(f'Unknown or malformed case record: {item}')
             if any(row['case'] == name for row in rows):
                 raise ValueError(f'Duplicate case record: {name}')
-            rows.append(audit_case(plan, cases[name], directory, full_replay=args.full_replay))
+            report = None
+            if recovered:
+                report = json.loads((Path(directory) / 'recovered-summary.json').read_text(encoding='utf-8'))
+                if not isinstance(report, dict) or report.get('verification_source') != 'independent-recovery-replay':
+                    raise ValueError(f'Not an independently recovered case: {name}')
+            rows.append(audit_case(plan, cases[name], directory, full_replay=args.full_replay, report=report))
         result = summarize(plan, rows)
         encoded = json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False) + '\n'
         if args.output is None:
