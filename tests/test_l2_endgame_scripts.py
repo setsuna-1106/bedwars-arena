@@ -94,10 +94,11 @@ class L2EndgameScriptTests(unittest.TestCase):
     def test_prior_policy_version_cannot_restore_into_new_sessions(self):
         world=self.world({});match=L2MatchBoundary(world,episode_limit_ticks=2)
         policies=make_l2_script_policies(self.definitions)
-        self.assertEqual({policy.version for policy in policies.values()},{'1.1'})
+        self.assertEqual({policy.name:policy.version for policy in policies.values()},
+                         {'l2-economy-builder':'1.2','l2-bed-defender':'1.1','l2-tool-raider':'1.1'})
         runner=L2MatchRunner(match,policies,soft_timeout_ms=10000)
-        checkpoint=runner.checkpoint();checkpoint['runner']['identities']['red_1']['version']='1.0'
-        checkpoint['sessions']['red_1']['identity']['version']='1.0'
+        checkpoint=runner.checkpoint();checkpoint['runner']['identities']['red_1']['version']='1.1'
+        checkpoint['sessions']['red_1']['identity']['version']='1.1'
         with self.assertRaisesRegex(ValueError,'policy identity mismatch'):
             L2MatchRunner.restore_checkpoint(checkpoint,self.definitions,make_l2_script_policies(self.definitions))
 

@@ -57,6 +57,7 @@ def _sight(observation,start,end,*,ignore=None):
 
 class _Script:
     name='l2-script'; version='1.1'
+    retain_bridge_progress=False
 
     def __init__(self,*,builder_id=None):
         self.builder_id=builder_id; self.player_id=None; self.team_id=None
@@ -218,8 +219,9 @@ class _Script:
             raise ValueError('L2 script used for a different player')
         me=next(player for player in observation['teammates'] if player['player_id']==self.player_id)
         if self.life_index!=me['life_index']:
+            if self.life_index is None or not self.retain_bridge_progress:self.bridge_index=0
             self.life_index=me['life_index']; self.move=None; self.pending_move=None
-            self.interaction=None; self.pending_interaction=None; self.pending_buy=None; self.bridge_index=0
+            self.interaction=None; self.pending_interaction=None; self.pending_buy=None
         self._feedback(observation); requests=[]
         if not self._combat(observation,me,requests):
             if all(team['bed_status']=='destroyed' for team in observation['teams']):
@@ -230,11 +232,19 @@ class _Script:
 
 class EconomyBuilder(_Script):
     """Collect iron, buy wool and connect the team's base to the center."""
-    name='l2-economy-builder'
+    name='l2-economy-builder'; version='1.2'; retain_bridge_progress=True
 
     def _decide(self,observation,me,requests):
         own=self._own_definition(observation); wool=me['inventory'].get('wool',0); iron=me['inventory'].get('iron',0)
         turns=_DIRECTIONS.index(own['direction'])
+        # Progress is the player's own memory, not proof that old blocks still
+        # exist. A currently visible missing bridge cell rewinds that memory.
+        if self.bridge_index:
+            known=_cells(observation)
+            for index in range(self.bridge_index):
+                cell=known.get(_rotate_cell(3,35-index,turns))
+                if cell is not None and cell['ground'] is None:
+                    self.bridge_index=index; break
         if wool<27-self.bridge_index:
             self._cancel_interaction(observation,requests)
             needed=((27-self.bridge_index-wool+15)//16)*4

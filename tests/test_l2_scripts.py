@@ -9,6 +9,7 @@ from bedwars_arena.core.l2_definitions import load_l2_definitions
 from bedwars_arena.core.l2_match_engine import L2MatchEngine
 from bedwars_arena.core.transactions import ChangeSet
 from bedwars_arena.interfaces.l2_observations import L2MatchBoundary
+from bedwars_arena.replay.l2_verify import verify_trace
 from bedwars_arena.runner.l2_match import L2MatchRunner
 from test_l2_life import LIMITS
 from test_l2_runner import Policy
@@ -23,6 +24,15 @@ class L2ScriptTests(unittest.TestCase):
         return L2MatchBoundary(world,episode_limit_ticks=limit)
 
     def idle(self): return {row['player_id']:Policy() for row in self.defs.scenario.data['players']}
+
+    def red_bridge_match(self, *, preset, missing=None, limit=5):
+        world=L2MatchEngine.create(self.defs,seed=53,limits=LIMITS,match_id='scripts-bridge',preset=preset)
+        plan=ChangeSet.from_state(world.state)
+        for index in range(27):
+            if index != missing:
+                plan.terrain[f'3,-1,{35-index}']={'instance_id':plan.allocate(),'kind':'wool'}
+        world.commit(plan)
+        return L2MatchBoundary(world,episode_limit_ticks=limit)
 
     def test_factory_creates_independent_rotatable_roles(self):
         policies=make_l2_script_policies(self.defs,roles_by_team={'red':('raider','builder','defender')})
@@ -115,6 +125,90 @@ class L2ScriptTests(unittest.TestCase):
         self.assertEqual(match.state['terrain']['3,-1,34']['kind'],'wool')
         self.assertGreaterEqual(policies['red_1'].bridge_index,1)
         self.assertEqual(match.state['players']['red_1']['life']['kind'],'alive')
+
+    def test_builder_keeps_completed_bridge_progress_after_a_new_life(self):
+        bag={'wooden_sword':1,'shears':1,'iron':8}
+        preset={'players':{'red_1':{'x':5,'z':46,'inventory':bag}}}
+        match=self.red_bridge_match(preset=preset,limit=3); policies=self.idle()
+        builder=EconomyBuilder(builder_id='red_1'); builder.life_index=0; builder.bridge_index=27
+        policies['red_1']=builder
+        runner=L2MatchRunner(match,policies,soft_timeout_ms=5000); runner.run()
+        self.assertEqual(builder.bridge_index,27)
+        self.assertFalse(any(event['kind']=='item_purchased' and event['payload']['player_id']=='red_1'
+                             for frame in runner.frames for event in frame['events']))
+        self.assertEqual(match.state['players']['red_1']['life']['inventory'].get('wool',0),0)
+        self.assertFalse(any(row['faults'] for row in runner.rounds))
+
+    def test_real_death_and_respawn_keep_bridge_progress_and_replay(self):
+        bag={'wooden_sword':1,'shears':1,'iron':8}
+        preset={'players':{
+            'red_1':{'x':5,'z':46,'health':4,'inventory':bag,'protection_ticks':0},
+            'blue_1':{'x':5,'z':47,'facing_x':0,'facing_z':-1,'protection_ticks':0}}}
+        match=self.red_bridge_match(preset=preset,limit=64); policies=self.idle()
+        builder=EconomyBuilder(builder_id='red_1'); builder.life_index=1; builder.bridge_index=27
+        policies['red_1']=builder
+        policies['blue_1']=Policy(lambda obs,n:[{'request_id':'first-attack','kind':'attack','payload':{}}]
+                                  if n==1 else [])
+        runner=L2MatchRunner(match,policies,soft_timeout_ms=10000); runner.run()
+        events=[event for frame in runner.frames for event in frame['events']]
+        self.assertTrue(any(event['kind']=='player_died' and event['payload']['player_id']=='red_1'
+                            for event in events))
+        self.assertTrue(any(event['kind']=='player_respawned' and event['payload']['player_id']=='red_1'
+                            for event in events))
+        self.assertEqual(builder.life_index,2)
+        self.assertEqual(builder.bridge_index,27)
+        self.assertFalse(any(event['kind']=='item_purchased' and event['payload']['player_id']=='red_1'
+                             for event in events))
+        self.assertFalse(any(row['faults'] for row in runner.rounds))
+        self.assertEqual(verify_trace(runner.trace(),self.defs)['checked_ticks'],64)
+
+    def test_builder_repairs_a_missing_previously_completed_visible_cell(self):
+        bag={'wooden_sword':1,'shears':1,'wool':32}
+        cases=(('red',(3.5,36.5),lambda i:(3,35-i)),
+               ('blue',(36.5,-3.5),lambda i:(35-i,-4)),
+               ('green',(-3.5,-36.5),lambda i:(-4,-36+i)),
+               ('yellow',(-36.5,3.5),lambda i:(-36+i,3)))
+        for team,(x,z),cell in cases:
+            with self.subTest(team=team):
+                pid=f'{team}_1';preset={'players':{pid:{'x':x,'z':z,'held_item':'wool','inventory':bag}}}
+                world=L2MatchEngine.create(self.defs,seed=53,limits=LIMITS,match_id='repair',preset=preset)
+                plan=ChangeSet.from_state(world.state)
+                for index in range(1,27):
+                    bx,bz=cell(index);plan.terrain[f'{bx},-1,{bz}']={'instance_id':plan.allocate(),'kind':'wool'}
+                world.commit(plan);match=L2MatchBoundary(world,episode_limit_ticks=6);policies=self.idle()
+                builder=EconomyBuilder(builder_id=pid);builder.life_index=0;builder.bridge_index=27
+                policies[pid]=builder
+                runner=L2MatchRunner(match,policies,soft_timeout_ms=5000);runner.run()
+                bx,bz=cell(0)
+                self.assertEqual(match.state['terrain'][f'{bx},-1,{bz}']['kind'],'wool')
+                self.assertLess(builder.bridge_index,27)
+                self.assertTrue(any(event['kind']=='block_placed' and event['payload']['player_id']==pid
+                                    for frame in runner.frames for event in frame['events']))
+                self.assertFalse(any(row['faults'] for row in runner.rounds))
+
+    def test_builder_does_not_infer_a_hidden_missing_bridge_cell(self):
+        preset={'players':{'red_1':{'x':5,'z':46,'inventory':{'wooden_sword':1,'shears':1,'iron':8}}}}
+        intact=self.red_bridge_match(preset=preset); missing=self.red_bridge_match(preset=preset,missing=26)
+        intact.open_round('r0'); missing.open_round('r0')
+        left=intact.observe('red_1'); right=missing.observe('red_1')
+        self.assertEqual(left,right)
+        a=EconomyBuilder(builder_id='red_1'); b=EconomyBuilder(builder_id='red_1')
+        a.life_index=b.life_index=0; a.bridge_index=b.bridge_index=27
+        self.assertEqual(a.act(left),b.act(right))
+        self.assertEqual(a.save_session(),b.save_session())
+
+    def test_builder_rewinds_to_a_visible_gap_near_the_bridge_end(self):
+        bag={'wooden_sword':1,'shears':1,'wool':32}
+        preset={'players':{'red_1':{'x':3.5,'z':8.5,'held_item':'wool','inventory':bag}}}
+        match=self.red_bridge_match(preset=preset,missing=26,limit=6);policies=self.idle()
+        plan=ChangeSet.from_state(match.state);player=deepcopy(match.state['players']['red_1'])
+        player['life']['spatial']['z']=10.5;plan.players['red_1']=player;match._world.commit(plan)
+        builder=EconomyBuilder(builder_id='red_1');builder.life_index=0;builder.bridge_index=27
+        policies['red_1']=builder
+        runner=L2MatchRunner(match,policies,soft_timeout_ms=5000);runner.run()
+        self.assertEqual(match.state['terrain']['3,-1,9']['kind'],'wool')
+        self.assertGreaterEqual(builder.bridge_index,26)
+        self.assertFalse(any(row['faults'] for row in runner.rounds))
 
     def test_defender_attacks_visible_enemy_and_raider_buys_tool(self):
         preset={'players':{'red_2':{'x':0,'z':0,'facing_x':1,'facing_z':0,'protection_ticks':0},

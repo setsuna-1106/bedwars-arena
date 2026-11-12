@@ -66,6 +66,8 @@ class SourceDistributionTests(unittest.TestCase):
                         'examples/l2-standard-matrix-recover.py',
                         'examples/l2-matrix-budget.py', 'tests/test_l2_matrix_budget.py',
                         'tests/test_l2_state_json_validation.py',
+                        'examples/l2-builder-purchase-probe.py', 'tests/test_l2_builder_purchase_probe.py',
+                        'examples/l2-builder-life-demo.py',
                         'examples/l2-bed-approach-probe.py', 'tests/test_l2_bed_approach_probe.py',
                         'tests/l2_s3_fixture.py', 'tests/viewer-smoke.cjs', 'tests/README.md',
                         'docs/l2/team-generator-presets.md', 'docs/l2/bed-approach-analysis.md',
