@@ -13,6 +13,8 @@
 
 独立[单局审计](first-standard-audit.md)报告 `standard_trial_passed=true`，结果在 `artifacts/l2-standard-first-formal-resume-t9000-v1-audit.json`。这表示该单局按标准初始状态完成、未截断或故障并通过记录重放；它没有覆盖矩阵要求的玩家归属破床和淘汰胜局，也没有作为当前新版脚本的矩阵案例。对该局记录的流式扫描没有发现任何 `break_bed` 请求；这不足以单凭一局确定原因。
 
+对毁床前 24 个边界的[授权观察抽查](bed-approach-analysis.md)已核对 288 份观察哈希；按 500 tick 间隔看到的攻床路径和敌人信息只能支持抽样结论。
+
 | 耗时段 | 记录值 | 口径 |
 | --- | ---: | --- |
 | 原尝试至 tick 9000 | 14764.995 秒，约 4 小时 6 分 | 后续还推进到 tick 9300，但没有更晚的完整检查点 |

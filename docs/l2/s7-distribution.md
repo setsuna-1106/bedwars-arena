@@ -8,4 +8,6 @@
 
 `artifacts/l2-distribution-v4/` 保存实际完整检查和训练测试日志；`artifacts/l2-distribution-v5/` 的源码包只在该版本上增加 Makefile，随源码重建的两个 wheel 内部 112 项内容逐项一致，且源码包的文件与 Markdown 链接检查通过。v5 源码包 SHA-256 为 `bafb71cdc510cc61745d7b6f2a2354534f85efc11f87d427dcfcaaa8ffd2c3e8`，其 wheel SHA-256 为 `b4eee1c59a66923bb3fb2e9601664e9b7b148b4387be25d2a8d0209ce5ab576c`。源码包内容测试还核对了关键脚本及测试辅助文件存在，并排除了 `artifacts/` 和 Python 缓存。
 
-这些本机包按当前工作区构建，包含工作区原有尚未提交的 README／规划文档，不能当作纯 Git 提交构建或公开发行物。标准局首跑仍在原版本运行；完整标准局、24 局矩阵及最终 L2 入口状态尚未由本分发检查证明。
+这些本机包按当时工作区构建，包含工作区原有尚未提交的 README／规划文档，不能当作纯 Git 提交构建或公开发行物。标准局首跑当时仍在原版本运行，随后已完成并单独[审计](first-standard-result.md)；24 局矩阵及最终 L2 入口状态尚未由本分发检查证明。
+
+后续加入[攻床抽查探针](bed-approach-analysis.md)后，源码包测试也检查探针、对应测试和说明均进入 sdist。测试依赖可选的 `build` 命令：仅有生成的 `build/` 目录并不代表 `python -m build` 可用，现检查其实际模块入口。未安装该工具的环境正确跳过源码包构建项；安装后实际构建并验证内容通过。此检查不替代标准矩阵验收。

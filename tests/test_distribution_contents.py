@@ -10,7 +10,18 @@ from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
-HAS_BUILD = importlib.util.find_spec('build') is not None
+
+
+def has_build_cli():
+    # A generated build/ directory is also an importable namespace package,
+    # but it does not provide the `python -m build` entry point.
+    try:
+        return importlib.util.find_spec('build.__main__') is not None
+    except ModuleNotFoundError:
+        return False
+
+
+HAS_BUILD = has_build_cli()
 
 
 class FileChecksTests(unittest.TestCase):
@@ -52,8 +63,10 @@ class SourceDistributionTests(unittest.TestCase):
             required = {'Makefile', 'CONTRIBUTING.md', 'scripts/check.py',
                         'examples/l2-joint-controlled.py', 'examples/l2-standard-trial.py',
                         'examples/l2-standard-matrix.py', 'examples/l2-standard-matrix-report.py',
+                        'examples/l2-bed-approach-probe.py', 'tests/test_l2_bed_approach_probe.py',
                         'tests/l2_s3_fixture.py', 'tests/viewer-smoke.cjs', 'tests/README.md',
-                        'docs/l2/team-generator-presets.md', 'schemas/team-state-v1.schema.json',
+                        'docs/l2/team-generator-presets.md', 'docs/l2/bed-approach-analysis.md',
+                        'schemas/team-state-v1.schema.json',
                         'reports/2026-10-25-hypixel-bedwars-rules.md'}
             self.assertFalse(required - names, sorted(required - names))
             self.assertFalse(any(name.startswith('artifacts/') or '__pycache__/' in name or
