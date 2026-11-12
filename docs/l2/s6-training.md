@@ -26,3 +26,9 @@ OPENBLAS_NUM_THREADS=1 venv/bin/bedwars-arena train-l2 \
 使用当前候选代码 SHA-256 `43fe6bc161fe0bbaed7381fe3d3e02a4e5d7334d96a401c188f9c289a06694c2`、Python 3.12.14／NumPy 2.3.5 和 `1.1` 版固定脚本，在明确的临时容量下重新执行上述 2 tick 最小闭环。首次采集 6 条、0 次策略备用动作，参数从 `1c581b3d5a51…` 更新为 `c73c35f315a8…`；从该检查点恢复后再次采集 6 条并更新到 `aa7a9b7bc7ea…`。两次冻结评估均为 2 tick 截断，且未改变训练参数；两条训练对局记录分别从 tick 0 重放，均核对了全部 2 tick。
 
 结果与检查点分别保存在 `artifacts/l2-current-ppo-smoke-v1/` 和 `artifacts/l2-current-ppo-resume-v1/`。独立安装的候选 wheel 环境中，训练、编码与终局脚本相关 17 项测试通过。这些短局使用临时容量、不是 24 局标准矩阵，也不证明模型胜率或强度；更大训练量与墙钟预算仍须另行确定。
+
+## 状态校验优化后的复核
+
+在代码 SHA-256 `36e435a628167b18ad9492bb023fa29bf61afbb9636b8ae9ada2559bd3395ef3` 的独立 wheel 环境重新运行同一临时容量、2 tick 截断的最小训练及检查点恢复。首次和恢复后分别采集 6 条样本，均无策略备用动作；参数依次由 `1c581b3d5a51…` 更新为 `c73c35f315a8…` 和 `aa7a9b7bc7ea…`。两次冻结评估均在 tick 2 截断、未产生备用动作，评估使用的模型哈希与对应更新后的模型一致；两条训练记录都从 tick 0 完整重放。
+
+记录保存在 `artifacts/l2-json-ppo-smoke-v1/` 和 `artifacts/l2-json-ppo-resume-v1/`。这些测试复核训练工程闭环，不计入标准矩阵，也不证明策略强度。
