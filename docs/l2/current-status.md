@@ -8,12 +8,12 @@
 | S2–S3 | 普通经济、拾取、拆建、容器、生命／伤害和团队升级已接入完整阶段引擎；队伍及生成器训练预置见[预置说明](team-generator-presets.md)，四队综合联调见[S7 受控场景](s7-joint-controlled.md)。受控场景不替代标准局验收。 |
 | S4–S5 | 弓箭、TNT、统一伤害、陷阱和授权观察有独立规则及信息隔离测试；实际参数是采用的 L2 实验规则，不宣称是 Hypixel 现服实测。 |
 | S6 / F8 | 十二席 Runner、输入重放、12 个玩家视角和共享 PPO 最小闭环已实现；真实浏览器及短预置训练证据见[回放](s6-viewer.md)、[训练](s6-training.md)和[分发检查](s7-distribution.md)。短训练不证明胜率或模型变强。 |
-| S7 | [正式容量 v1](formal-capacity-v1.md)、[候选矩阵与审计](standard-matrix-preparation.md)、[源码包与独立安装检查](s7-distribution.md)已准备；完整标准局及 24 局矩阵仍须实际完成和分别审计。 |
+| S7 | [正式容量 v1](formal-capacity-v1.md)、[候选矩阵与审计](standard-matrix-preparation.md)、[源码包与独立安装检查](s7-distribution.md)已准备；[首个标准局](first-standard-result.md)已完成并从零重放审计，24 局矩阵仍须确定预算、实际完成并审计。 |
 
 最新一次待执行任务校验优化因完整校验变慢而撤回，测量与限制见[性能试验](task-validation-experiment.md)。
 
 首个标准新局原进程在 tick 9300 后退出，未形成终局摘要；已从 tick 9000 检查点按原环境[通过前缀校验并续接](first-standard-resume.md)。原记录及续接结果分目录保存，是否结束以续接目录的实际进度、最终摘要和完整重放结果为准。该局固定在代码 SHA-256 `dcf3713d24f40edf71259328018458eee6790d1e84ded05c4cbe73f5f5f86bfb` 的独立环境；随后[脚本终局追击](endgame-script-policy.md)版本的代码 SHA-256 为 `307be390e97632de258b35468629c69a968931085ea95a169983431814206bb2`，再增加重放进度后的当前候选为 `43fe6bc161fe0bbaed7381fe3d3e02a4e5d7334d96a401c188f9c289a06694c2`。脚本追击版与旧版标准开局前 100 tick 的状态、公开引用、观察、输入和事件逐帧一致，脚本身份版本有意不同；旧快照和记录仍只能用原运行时恢复，不能以短程对照冒充完整局验证。
 
-首局已在 tick 18000 正常到达赛程终局；导出 trace 的末尾摘要显示 Game End 平局，但完整重放仍在运行，尚未完成最终审计，详见[续接记录](first-standard-resume.md)。驱动重放完成后，可使用[单局审计工具](first-standard-audit.md)汇总结果；旧驱动的重放没有绑定 trace 哈希，审计会明确标注。
+首局已在 tick 18000 以 Game End 平局正常结束，从 tick 0 的完整重放和[单局审计](first-standard-result.md)均已通过；旧驱动的重放没有绑定 trace 哈希，审计明确标注这一限制。该局没有玩家归属破床或淘汰胜局，且使用旧代码／脚本，不能替代当前候选版本的矩阵验证。
 
 24 局候选计划目前不自动运行；总墙钟预算和分批方式须在首局证据后由用户选择。矩阵要求玩家归属破床和淘汰胜负各至少一次；Game End、截断、故障及相同输入序列分别报告。正式 `run-l2` 入口与完整交付状态保持关闭，直到剩余验收完成。

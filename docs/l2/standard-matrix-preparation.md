@@ -45,4 +45,6 @@ OPENBLAS_NUM_THREADS=1 venv/bin/python examples/l2-standard-matrix-report.py \
 
 后续试验驱动可在完整重放时报告已通过逐帧比较的 tick，具体字段和最终验收边界见[单局审计说明](first-standard-audit.md)。校验器只向进度回调传递时刻与计数，不向其暴露正在重放的世界；驱动另从已结束的原对局读取边界统计。完整重放仍检查所有事实、观察、边界、最终摘要及 trace 哈希。全项目 576 项测试通过；47 项相关测试在源码环境单独通过，另有 19 项在独立安装的 wheel 环境通过，包含帧不匹配时不提前报告、从快照开始重放的计数、最终摘要不符时不冒充成功及试验驱动日志。源码包镜像中的静态文件、链接和安装后命令检查也通过。
 
-包含该功能的候选 wheel 位于 `artifacts/l2-replay-progress-candidate-v1/`，SHA-256 为 `bc428914f432f2f15e3520a862023a7a2464fb6f435a788a2b523c0bded1d580`；代码 SHA-256 为 `43fe6bc161fe0bbaed7381fe3d3e02a4e5d7334d96a401c188f9c289a06694c2`。已用 Python 3.12.14、NumPy 2.3.5 的独立环境创建 `artifacts/l2-standard-matrix-candidate-v7/`，并对一个配置做无运行预检；24 个案例仍均未开始。首局继续使用原冻结版本，不会获得新增进度字段。
+包含该功能的候选 wheel 位于 `artifacts/l2-replay-progress-candidate-v1/`，SHA-256 为 `bc428914f432f2f15e3520a862023a7a2464fb6f435a788a2b523c0bded1d580`；代码 SHA-256 为 `43fe6bc161fe0bbaed7381fe3d3e02a4e5d7334d96a401c188f9c289a06694c2`。已用 Python 3.12.14、NumPy 2.3.5 的独立环境创建 `artifacts/l2-standard-matrix-candidate-v7/`，并对一个配置做无运行预检；24 个案例仍均未开始。首局使用原冻结版本，没有新增进度字段。
+
+[首个标准局](first-standard-result.md)现已在旧冻结环境完成、从零重放并通过单局审计，但以 Game End 平局结束，既无玩家归属破床，也无淘汰胜局。它使用 `1.0` 脚本，不纳入当前 `1.1` 候选矩阵；候选脚本的完整标准局表现和矩阵覆盖仍须实际验证。
