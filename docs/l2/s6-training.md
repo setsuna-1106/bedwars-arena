@@ -32,3 +32,9 @@ OPENBLAS_NUM_THREADS=1 venv/bin/bedwars-arena train-l2 \
 在代码 SHA-256 `36e435a628167b18ad9492bb023fa29bf61afbb9636b8ae9ada2559bd3395ef3` 的独立 wheel 环境重新运行同一临时容量、2 tick 截断的最小训练及检查点恢复。首次和恢复后分别采集 6 条样本，均无策略备用动作；参数依次由 `1c581b3d5a51…` 更新为 `c73c35f315a8…` 和 `aa7a9b7bc7ea…`。两次冻结评估均在 tick 2 截断、未产生备用动作，评估使用的模型哈希与对应更新后的模型一致；两条训练记录都从 tick 0 完整重放。
 
 记录保存在 `artifacts/l2-json-ppo-smoke-v1/` 和 `artifacts/l2-json-ppo-resume-v1/`。这些测试复核训练工程闭环，不计入标准矩阵，也不证明策略强度。
+
+## 建设脚本更新后的复核
+
+建设者升级到 `1.2` 后，以代码 SHA-256 `b18864be74abc6babf82c104cead84ef9ed449440c11178eece2ffa00f9120f1` 的独立 wheel 再次执行临时容量下的两次 2 tick 训练／恢复。首次和恢复后各取得 6 条样本、0 次备用动作，模型从 `1c581b3d5a51…` 依次更新为 `c73c35f315a8…`、`aa7a9b7bc7ea…`；两次冻结评估均截断，评估模型与对应更新结果一致且无备用动作。两条训练记录均从 tick 0 完整重放。
+
+结果保存在 `artifacts/l2-builder-ppo-smoke-v1/` 和 `artifacts/l2-builder-ppo-resume-v1/`。短局不计入标准矩阵，不代表新版对手的完整标准局表现或 PPO 强度。

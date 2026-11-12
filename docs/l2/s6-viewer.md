@@ -34,3 +34,5 @@ schema 2 的全项目检查通过 321 项测试；独立 wheel 在仓库外通�
 应用内浏览器通过本机临时服务显示该样例，检查了全局地图、`red_2` 局部视野、跟随放大、播放后在 tick 2 暂停并保持 600 ms，以及前进到 tick 3、回退到 tick 2；控制台未报告警告或错误。另从该记录还原的 tick 0 `red_2` 观察中，隐身的 `blue_1` 不在可见敌人列表，箭、TNT 和地面物品位于可见对象中。该验证覆盖当前候选版的短记录界面，不代表已验证长局 HTML 的资源消耗或渲染性能。
 
 状态 JSON 校验优化后，使用代码 SHA-256 `36e435a628167b18ad9492bb023fa29bf61afbb9636b8ae9ada2559bd3395ef3` 的独立环境重新生成 12 tick 受控样例和 2 tick PPO 回放，均从 tick 0 重放通过。新文件分别位于 `artifacts/l2-json-viewer-showcase-v1/viewer.html` 和 `artifacts/l2-json-ppo-smoke-v1/replay.html`；逐字节比较确认它们分别与上文已在浏览器检查的对应 HTML 相同，SHA-256 仍为 `04c4ba41216ea6e523b517750d54ad0388df7644200b261aaf9fd31568c2186b` 和 `92b4f023960d877001ee68900cd7ffd47d94c134a3bfee752e5ee888ca4caadb`。此次对新文件没有另做浏览器点击；浏览器证据来自内容完全相同的先前导出。
+
+建设脚本更新后，代码 SHA-256 `b18864be74abc6babf82c104cead84ef9ed449440c11178eece2ffa00f9120f1` 的独立环境再次完整重放并导出同两种短样例，分别位于 `artifacts/l2-builder-viewer-showcase-v1/viewer.html` 与 `artifacts/l2-builder-ppo-smoke-v1/replay.html`。两份文件分别与上文已检查的对应 HTML 逐字节一致；这次没有重复浏览器点击，也不证明长局渲染性能。

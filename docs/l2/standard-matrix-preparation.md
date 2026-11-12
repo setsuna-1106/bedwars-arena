@@ -55,6 +55,8 @@ OPENBLAS_NUM_THREADS=1 venv/bin/python examples/l2-standard-matrix-report.py \
 
 状态 JSON 校验优化后，以代码 SHA-256 `36e435a628167b18ad9492bb023fa29bf61afbb9636b8ae9ada2559bd3395ef3`、`1.1` 脚本和相同正式容量重新生成 `artifacts/l2-standard-matrix-candidate-v8/`。计划 SHA-256 为 `3edfc5c283cd57732c3634fc36be17cceb4221a9341014bb0cc11ef2856122b8`，固定试跑驱动 SHA-256 为 `3dec95aa2c8d2c38ebf868c15ee56a6090f88bd25af0d7d0f904e052783b5d8c`；本机 `/private/tmp/bedwars-l2-matrix-local-v8/` 副本的计划逐字节一致。两个位置的预检均未运行对局，空审计为 0／24、目标未通过。临时目录可能被清理，正式预算和分批方式仍待用户选择。
 
+建设脚本复活进度修正后，当前候选为 `artifacts/l2-standard-matrix-candidate-v9/`，代码 SHA-256 `b18864be74abc6babf82c104cead84ef9ed449440c11178eece2ffa00f9120f1`，建设者版本 `1.2`、护卫和攻床者版本 `1.1`。计划 SHA-256 为 `3ad5ae5ebc4b2f0aad42405f09388f906cb7dcdb4763f9919d1fdadd32acf429`；本机 `/private/tmp/bedwars-l2-matrix-local-v9/` 计划与之逐字节一致。已对一局做无运行预检，空审计仍为 0／24；标准局上限、容量及场景没有因这次修正改变，预算和批次仍待选择。
+
 ## 已导出记录的独立重放恢复
 
 若某次对局已把完整 `trace/trace.json` 原子发布，但在最终重放或写入摘要前中断，可使用[恢复工具](../../examples/l2-standard-matrix-recover.py)，不必从最近的对局检查点重新推进。它使用匹配的冻结环境从 tick 0 **重新完整重放**已有记录，核对前后哈希、案例元数据、标准初始状态、输入与结果；全部通过后才另写 `recovered-summary.json`，不会覆盖原 trace 或驱动的 `summary.json`。

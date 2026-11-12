@@ -7,10 +7,10 @@
 | S0–S1 | 规则／地图／初始场景、十二席状态、协议和队伍授权观察已实现；旧边界与快照仍使用各自的版本恢复。 |
 | S2–S3 | 普通经济、拾取、拆建、容器、生命／伤害和团队升级已接入完整阶段引擎；队伍及生成器训练预置见[预置说明](team-generator-presets.md)，四队综合联调见[S7 受控场景](s7-joint-controlled.md)。受控场景不替代标准局验收。 |
 | S4–S5 | 弓箭、TNT、统一伤害、陷阱和授权观察有独立规则及信息隔离测试；实际参数是采用的 L2 实验规则，不宣称是 Hypixel 现服实测。 |
-| S6 / F8 | 十二席 Runner、输入重放、12 个玩家视角和共享 PPO 最小闭环已实现；浏览器及短训练证据见[回放](s6-viewer.md)、[训练](s6-training.md)和[分发检查](s7-distribution.md)。状态校验优化版已复核短训练、恢复与重放；建设脚本更新后的复核进行中。长局回放性能未验证，短训练不证明胜率或模型变强。 |
+| S6 / F8 | 十二席 Runner、输入重放、12 个玩家视角和共享 PPO 最小闭环已实现；浏览器及短训练证据见[回放](s6-viewer.md)、[训练](s6-training.md)和[分发检查](s7-distribution.md)。建设脚本更新后的运行时已复核短训练、恢复与重放；短回放 HTML 与已做浏览器交互检查的文件逐字节一致。长局回放性能未验证，短训练不证明胜率或模型变强。 |
 | S7 | [正式容量 v1](formal-capacity-v1.md)、[候选矩阵与审计](standard-matrix-preparation.md)、[源码包与独立安装检查](s7-distribution.md)已准备；[首个标准局](first-standard-result.md)已完成并从零重放审计，24 局矩阵仍须确定预算、实际完成并审计。 |
 
-此前待执行任务校验优化因完整校验变慢而撤回，测量与限制见[性能试验](task-validation-experiment.md)。后续对世界状态 JSON 校验的[优化](state-json-validation-performance.md)已完成测试与独立安装。针对首局建设者重复买羊毛的[脚本修正](builder-respawn-progress.md)已有真实复活和断桥受控测试，仍须按新代码指纹复核短训练、回放及矩阵计划。
+此前待执行任务校验优化因完整校验变慢而撤回，测量与限制见[性能试验](task-validation-experiment.md)。后续对世界状态 JSON 校验的[优化](state-json-validation-performance.md)已完成测试与独立安装。针对首局建设者重复买羊毛的[脚本修正](builder-respawn-progress.md)已有真实复活和断桥受控测试，并已按新代码指纹复核短训练、回放及候选矩阵计划。
 
 首个标准新局原进程在 tick 9300 后退出，未形成终局摘要；已从 tick 9000 检查点按原环境[通过前缀校验并续接](first-standard-resume.md)。原记录及续接结果分目录保存，是否结束以续接目录的实际进度、最终摘要和完整重放结果为准。该局固定在代码 SHA-256 `dcf3713d24f40edf71259328018458eee6790d1e84ded05c4cbe73f5f5f86bfb` 的独立环境；随后[脚本终局追击](endgame-script-policy.md)版本的代码 SHA-256 为 `307be390e97632de258b35468629c69a968931085ea95a169983431814206bb2`，增加重放进度后的候选为 `43fe6bc161fe0bbaed7381fe3d3e02a4e5d7334d96a401c188f9c289a06694c2`，状态 JSON 校验优化后为 `36e435a628167b18ad9492bb023fa29bf61afbb9636b8ae9ada2559bd3395ef3`，建设脚本更新后为 `b18864be74abc6babf82c104cead84ef9ed449440c11178eece2ffa00f9120f1`。脚本追击版与旧版标准开局前 100 tick 的状态、公开引用、观察、输入和事件逐帧一致，脚本身份版本有意不同；旧快照和记录仍只能用原运行时恢复，不能以短程对照冒充完整局验证。
 
