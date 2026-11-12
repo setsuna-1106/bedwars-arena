@@ -65,3 +65,22 @@ OPENBLAS_NUM_THREADS=1 venv/bin/python examples/l2-standard-matrix-report.py \
 ```
 
 恢复摘要的审计来源单独标记为 `recovered-replay-and-hash`，可与 `--record` 混合汇总，但同一案例不能重复登记。若记录不完整或尚未导出，不能使用此方法，应保留失败目录并检查最后一个可恢复的完整检查点；重放中断也不能从已报告的中间 tick 接着验收。恢复重放的耗时同样须计入用户选定的墙钟预算，这一工具不会自行决定或延长预算。
+
+## 显式墙钟预算
+
+[预算工具](../../examples/l2-matrix-budget.py)要求先由用户指定秒数，创建账本不会启动对局；后续每条命令最多监督一个明确指定的案例或一次记录恢复，不自动开启下一局。账本绑定完整计划内容和运行时，跨调用累计受监督进程的启动、对局、记录导出及重放时间；计划预检和不同批次之间的空闲时间不计入。可用 `status` 检查已提交账目；运行中的进程时间在结束前尚未写入最终累计。
+
+```sh
+# 将 <用户选定的秒数> 替换为用户实际批准的正数。
+OPENBLAS_NUM_THREADS=1 venv/bin/python examples/l2-matrix-budget.py create \
+  artifacts/l2-matrix-plan --ledger artifacts/l2-matrix-budget.json --seconds <用户选定的秒数>
+OPENBLAS_NUM_THREADS=1 venv/bin/python examples/l2-matrix-budget.py case \
+  artifacts/l2-matrix-budget.json s53-blue-r1 --output artifacts/l2-matrix-blue-r1
+OPENBLAS_NUM_THREADS=1 venv/bin/python examples/l2-matrix-budget.py status artifacts/l2-matrix-budget.json
+```
+
+需要恢复某一已导出记录时，以同一账本执行 `recover <账本> <案例> <记录目录>`；需要从检查点续接对局时，在 `case` 后指定新的输出目录和 `--resume <检查点>`。预算工具在所剩时间耗尽时终止当前进程组，累计实际用时并拒绝继续启动；这不会生成新的检查点，未保存的对局进度可能丢失。完整 trace 已原子导出时可以按上一节恢复重放，否则只能检查先前的有效检查点。操作系统调度及停止进程可能带来少量超时；时间按单调时钟与系统墙钟的较大增量计费，并定期复查，系统时间向前跳变可能提前耗尽预算。
+
+该工具不是操作系统级资源配额。如果监督器本身被强制杀死或系统异常，它不能保证子进程已停止；账本保留未完成标记并拒绝再次运行。必须先核实进程与账目，不能直接清除标记、另建账本绕过剩余预算。账本是本机运行记录而非防篡改凭证；新预算或调整预算仍须由用户决定。
+
+独立 wheel 环境的测试覆盖多次调用累计、耗尽时停止真实子进程、`SIGTERM` 监督器时清理子进程、未知进程状态阻止继续、计划篡改拒绝，以及受临时容量限制的 3 tick 对局和完整重放。该短对局不属于标准矩阵。
