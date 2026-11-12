@@ -112,6 +112,7 @@ def audit_case(plan, case, directory, *, full_replay=False):
     decision_faults = sum(len(row['faults']) for row in trace['rounds'])
     if decision_faults != report.get('policy_faults'):
         raise ValueError(f'Policy fault count mismatch: {case["name"]}')
+    replacement_packets = sum(len(row['replacements']) for row in trace['rounds'])
     startup_errors, end_errors = len(trace['startup_errors']), len(trace['end_errors'])
     faults = decision_faults + startup_errors + end_errors
     facts = [event for frame in trace['frames'] for event in frame['events']]
@@ -136,7 +137,7 @@ def audit_case(plan, case, directory, *, full_replay=False):
             'focus_team': case['focus_team'], 'seat_rotation': case['seat_rotation'],
             'outcome': outcome, 'game': game, 'attributed_beds': beds, 'policy_faults': faults,
             'policy_decision_faults': decision_faults, 'policy_startup_errors': startup_errors,
-            'policy_end_errors': end_errors,
+            'policy_end_errors': end_errors, 'replacement_packets': replacement_packets,
             'schedule_fault': game['tick'] >= definitions.profile.data['schedule']['game_end_tick']
                               and not game['terminated'],
             'trace_sha256': digest_before, 'input_sequence_sha256': input_sequence_sha256(trace),
@@ -160,8 +161,9 @@ def summarize(plan, rows):
                            row['game']['result']['kind'] == 'win' for row in rows)
     complete = len(rows) == len(expected)
     no_faults_or_truncation = all(row['game']['failure'] is None and not row['game']['truncated'] and
-                                  not row['schedule_fault'] and row['policy_faults'] == 0 for row in rows)
-    return {'kind': 'bedwars-l2-standard-matrix-audit', 'schema_version': 1,
+                                  not row['schedule_fault'] and row['policy_faults'] == 0 and
+                                  row['replacement_packets'] == 0 for row in rows)
+    return {'kind': 'bedwars-l2-standard-matrix-audit', 'schema_version': 2,
             'expected_cases': len(expected), 'audited_cases': len(rows), 'complete': complete,
             'missing_cases': [name for name in expected if name not in names],
             'outcomes': dict(counts), 'attributed_bed_destructions': attributed,
@@ -169,6 +171,8 @@ def summarize(plan, rows):
             'behavior_targets_observed': attributed > 0 and elimination_wins > 0,
             'matrix_target_met': complete and no_faults_or_truncation and attributed > 0 and elimination_wins > 0,
             'policy_faults': sum(row['policy_faults'] for row in rows),
+            'replacement_packets': sum(row['replacement_packets'] for row in rows),
+            'replacement_cases': [row['case'] for row in rows if row['replacement_packets']],
             'schedule_fault_cases': [row['case'] for row in rows if row['schedule_fault']],
             'input_sequence_groups': [{'sha256': key, 'cases': value} for key, value in groups.items()],
             'uncomparable_input_cases': [row['case'] for row in rows if not row['input_sequence_comparable']],

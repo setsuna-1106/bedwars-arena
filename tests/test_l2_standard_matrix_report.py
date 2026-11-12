@@ -1,6 +1,8 @@
 """Audit actual short records, outcome categories and repeated input sequences."""
 from copy import deepcopy
+from contextlib import redirect_stdout
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -8,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -87,6 +90,33 @@ class L2StandardMatrixReportTests(unittest.TestCase):
                 audit.audit_case(plan, self.case, output)
             self.assertEqual(audit.audit_case(plan, self.case, output, full_replay=True)['game']['tick'], 3)
 
+    def test_actual_replacement_packets_are_counted_separately(self):
+        spec = importlib.util.spec_from_file_location('l2_matrix_trial_fallback', audit.matrix.DRIVER)
+        driver = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(driver)
+        factory = driver.make_l2_script_policies
+
+        def broken_policies(*args, **kwargs):
+            policies = factory(*args, **kwargs)
+            policies['red_1'].act = lambda obs: [{'request_id': 'bad', 'kind': 'turn',
+                                                   'payload': {'x': object(), 'z': 0}}]
+            return policies
+
+        with tempfile.TemporaryDirectory(prefix='l2-audit-fallback-') as directory:
+            root = Path(directory)
+            plan = deepcopy(self.plan)
+            plan.update(episode_limit_ticks=3, snapshot_every=2, checkpoint_every=1, progress_every=1)
+            output = root / 'record'
+            argv = [str(audit.matrix.DRIVER), '--limits', str(FORMAL), '--output', str(output),
+                    '--seed', '53', '--focus-team', 'blue', '--seat-rotation', '1', '--episode-limit', '3',
+                    '--snapshot-every', '2', '--checkpoint-every', '1', '--progress-every', '1']
+            with patch.object(driver, 'make_l2_script_policies', side_effect=broken_policies), \
+                    patch.object(sys, 'argv', argv), redirect_stdout(io.StringIO()):
+                self.assertEqual(driver.main(), 0)
+            report = audit.audit_case(plan, self.case, output, full_replay=True)
+            self.assertEqual((report['policy_decision_faults'], report['replacement_packets']), (3, 3))
+            self.assertFalse(report['input_sequence_comparable'])
+
     def test_sequence_groups_remove_only_match_id(self):
         def trace(match_id):
             packet = {'match_id': match_id, 'player_id': 'red_1', 'requests': [
@@ -105,7 +135,7 @@ class L2StandardMatrixReportTests(unittest.TestCase):
         for case in self.plan['cases']:
             rows.append({'case': case['name'], 'outcome': 'game_end',
                          'game': {'result': {'kind': 'draw'}, 'failure': None, 'truncated': False},
-                         'attributed_beds': [], 'policy_faults': 0, 'schedule_fault': False,
+                         'attributed_beds': [], 'policy_faults': 0, 'replacement_packets': 0, 'schedule_fault': False,
                          'input_sequence_sha256': 'same', 'input_sequence_comparable': True})
         rows[0]['attributed_beds'] = [{'player_id': 'red_1'}]
         rows[1]['outcome'] = 'elimination'
@@ -114,8 +144,16 @@ class L2StandardMatrixReportTests(unittest.TestCase):
         self.assertTrue(partial['behavior_targets_observed'])
         self.assertFalse(partial['matrix_target_met'])
         complete = audit.summarize(self.plan, rows)
+        self.assertEqual(complete['schema_version'], 2)
         self.assertTrue(complete['matrix_target_met'])
         self.assertEqual(len(complete['input_sequence_groups'][0]['cases']), 24)
+        rows[4]['replacement_packets'] = 1
+        replacement_only = audit.summarize(self.plan, rows)
+        self.assertEqual(replacement_only['replacement_packets'], 1)
+        self.assertEqual(replacement_only['replacement_cases'], [rows[4]['case']])
+        self.assertEqual(replacement_only['policy_faults'], 0)
+        self.assertFalse(replacement_only['matrix_target_met'])
+        rows[4]['replacement_packets'] = 0
         rows[2]['game']['failure'] = {'type': 'fault'}
         rows[2]['outcome'] = 'fault'
         rows[3]['input_sequence_comparable'] = False
