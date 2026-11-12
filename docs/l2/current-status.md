@@ -7,7 +7,7 @@
 | S0–S1 | 规则／地图／初始场景、十二席状态、协议和队伍授权观察已实现；旧边界与快照仍使用各自的版本恢复。 |
 | S2–S3 | 普通经济、拾取、拆建、容器、生命／伤害和团队升级已接入完整阶段引擎；队伍及生成器训练预置见[预置说明](team-generator-presets.md)，四队综合联调见[S7 受控场景](s7-joint-controlled.md)。受控场景不替代标准局验收。 |
 | S4–S5 | 弓箭、TNT、统一伤害、陷阱和授权观察有独立规则及信息隔离测试；实际参数是采用的 L2 实验规则，不宣称是 Hypixel 现服实测。 |
-| S6 / F8 | 十二席 Runner、输入重放、12 个玩家视角和共享 PPO 最小闭环已实现；真实浏览器及短预置训练证据见[回放](s6-viewer.md)、[训练](s6-training.md)和[分发检查](s7-distribution.md)。短训练不证明胜率或模型变强。 |
+| S6 / F8 | 十二席 Runner、输入重放、12 个玩家视角和共享 PPO 最小闭环已实现；真实浏览器及短训练证据见[回放](s6-viewer.md)、[训练](s6-training.md)和[分发检查](s7-distribution.md)。当前候选运行时已重新验证短训练、恢复及重放；短训练不证明胜率或模型变强。 |
 | S7 | [正式容量 v1](formal-capacity-v1.md)、[候选矩阵与审计](standard-matrix-preparation.md)、[源码包与独立安装检查](s7-distribution.md)已准备；[首个标准局](first-standard-result.md)已完成并从零重放审计，24 局矩阵仍须确定预算、实际完成并审计。 |
 
 最新一次待执行任务校验优化因完整校验变慢而撤回，测量与限制见[性能试验](task-validation-experiment.md)。
