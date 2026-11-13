@@ -4,10 +4,12 @@
 
 首批为 `s53-red-r0`、`s53-green-r2`、`s71-yellow-r1`，均已通过无运行预检。预算账本 `artifacts/l2-pc-matrix-execution-20261113-v1/budget.json` 绑定原候选计划，额度 1080000 秒；它按串行受监督的案例运行、记录导出及完整重放累计时间，批间空闲和单独审计不计入。正在运行的本次尝试在结束前尚未计入 `consumed_seconds`，不可把显示的已提交余额当作实时剩余额。预算耗尽会停止当前受监督进程，未保存进度可能丢失。
 
-首局 `s53-red-r0` 于 2026-11-13 21:14:49（北京时间）由预算监督器启动，已推进至至少 tick 500，未终局、截断或故障。输出位于执行目录的 `cases/s53-red-r0/`；`runs/s53-red-r0/launch.json` 固定了监督器身份，`status.json`、`resource-samples.jsonl`、`case.log` 记录监测及输出。监督器和驱动运行时检查点每 500 tick 写入，最终由驱动完成从零重放与 trace 哈希绑定。
+首局 `s53-red-r0` 于 2026-11-13 21:14:49（北京时间）由预算监督器启动。原进程最后记录 tick 2400、未终局、截断或故障；WSL 于 21:36:59 关闭，同一 session 的监督器、驱动和监测器均收到终止信号。原目录 `cases/s53-red-r0/` 的最后可用检查点为 tick 2000，保存了 2000 轮和帧，运行时、定义及末边界哈希经只读检查一致；检查点 SHA-256 `88dfd66d9f93d0ee7faa3792887953de3aa713fc0bd52d7729220ce8bc4c8e97`。静态检查不能替代从零验证此前所有帧。
 
-该局正常退出并完成重放后，独立监测器核对已选计划及脚本哈希，然后将它与已完成的 `s53-blue-r1` 一同做矩阵审计，输出 `audits/after-s53-red-r0.json`。监测器不会启动下一局或自动重试；只有核对退出状态、账本、完整回放和审计后，才按用户已批准的清单继续下一局。若故障、截断、备用动作、预算耗尽、审计失败、未知存活状态或账本留有 `in_flight`，保留现场并先检查，不绕过账本或另起重复案例。WSL 停止或重启会终止这些进程，旧 PID 或状态文件不证明仍在运行。
+新 boot 下核对原进程已消失、保存了原账本和关机日志证据；原监督器和驱动所属 session 在 21:36:59.281935 已停止，故以 21:37:00 为终止上界、向上取整，将中断尝试保守计入 **1331 秒**。`runs/s53-red-r0/shutdown-reconciliation.json` 保存证据，`budget-before-shutdown-reconciliation.json` 保留原账本；这不是将断电期间都计为运行。账本在同一文件锁内结算后，2026-11-13 22:57:20 从上述检查点启动同一案例的续接，输出到 `cases/s53-red-r0-resume2000/`。驱动先从 tick 0 核验保存前缀，再开始续接；核验通过之前输出目录尚不存在，进程存活不代表核验已通过。原 tick 2000 之后至最后观测 tick 2400 的进度需重新计算。
 
-首局启动脚本 `artifacts/l2-pc-first-batch-launch-20261113-v1.py` SHA-256 `d9a862ff82f704f985a0b864ea41e5b33073125fa1c163fea047dc6fcf0d5a8a`，监测脚本 `artifacts/l2-pc-first-case-monitor-20261113-v1.py` SHA-256 `181222e586d52ac71312e3641c4b5c24d1cf3b0c082af5be736ddfe07f5ac662`。监测状态分类已用 6 组只读条件检查，涵盖正常运行、已验证退出、未解决在途状态、未完成重放、错误案例及预算耗尽；这些检查不替代实际对局审计。
+协调器于 23:01:35 启动并观察续接监督器；在首局正常结束、从零完整重放并核对 trace 哈希后，自动用已审计的 `s53-blue-r1` 及续接结果生成 `audits/after-s53-red-r0.json`。随后严格按用户批准的 3＋5＋5＋5＋5 清单串行运行，每局先核对账本、完整重放和累计审计，再启动下一局，并保存每批审计摘要。`coordinator/launch.json` 与 `coordinator/status.json` 保存进程身份及最近状态；账本的 `consumed_seconds` 不包括当前仍在运行的尝试。协调器遇到故障、截断、备用动作、预算耗尽、审计失败、变化的计划或脚本、未知存活状态、重复输出及未解决的 `in_flight` 时停止，不自行重试。WSL 停止或重启会终止这些进程，旧 PID 或状态文件不证明仍在运行。
 
-为遵守串行执行，独立的[长局界面导出](pc-long-viewer-validation.md)已在本批开始前暂停；其进程仍占用已分配内存，但不消耗 CPU。它不属于本矩阵预算，后续恢复时须单独记录暂停区间并重查进程身份。
+原首局启动脚本 `artifacts/l2-pc-first-batch-launch-20261113-v1.py` SHA-256 `d9a862ff82f704f985a0b864ea41e5b33073125fa1c163fea047dc6fcf0d5a8a`，原监测脚本 `artifacts/l2-pc-first-case-monitor-20261113-v1.py` SHA-256 `181222e586d52ac71312e3641c4b5c24d1cf3b0c082af5be736ddfe07f5ac662`。关机结算脚本 `artifacts/l2-pc-reconcile-first-shutdown-20261113-v1.py` SHA-256 `3bd53cf0cb5f313b0aa3fc2af777b0f8fc9154a8e2ad8c331feff997d65cdfc2`；续接启动脚本 `artifacts/l2-pc-resume-first-after-shutdown-20261113-v1.py` SHA-256 `49b45c34712b9589765fa1f68b8bcc958d11a08a875de937999a3ddbe3620f05`。协调器 `artifacts/l2-pc-serial-coordinator-20261113-v1.py` SHA-256 `be23f6386f77ebe15065e1aa50e5806861676d1586f7fe0034bfdcfadcbd213a`，其 5 项离线检查覆盖选定顺序、中断预算、审计拒绝条件、完整五批模拟和审计失败停止；测试不启动对局，也不替代实际案例审计。
+
+独立的[长局界面导出](pc-long-viewer-validation.md)曾为串行矩阵暂停，并在同次 WSL 关闭时终止；尚无完整长局 HTML。它不属于矩阵预算，后续须重新安排验证。
