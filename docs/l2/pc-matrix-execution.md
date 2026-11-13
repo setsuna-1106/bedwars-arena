@@ -12,4 +12,6 @@
 
 原首局启动脚本 `artifacts/l2-pc-first-batch-launch-20261113-v1.py` SHA-256 `d9a862ff82f704f985a0b864ea41e5b33073125fa1c163fea047dc6fcf0d5a8a`，原监测脚本 `artifacts/l2-pc-first-case-monitor-20261113-v1.py` SHA-256 `181222e586d52ac71312e3641c4b5c24d1cf3b0c082af5be736ddfe07f5ac662`。关机结算脚本 `artifacts/l2-pc-reconcile-first-shutdown-20261113-v1.py` SHA-256 `3bd53cf0cb5f313b0aa3fc2af777b0f8fc9154a8e2ad8c331feff997d65cdfc2`；续接启动脚本 `artifacts/l2-pc-resume-first-after-shutdown-20261113-v1.py` SHA-256 `49b45c34712b9589765fa1f68b8bcc958d11a08a875de937999a3ddbe3620f05`。协调器 `artifacts/l2-pc-serial-coordinator-20261113-v1.py` SHA-256 `be23f6386f77ebe15065e1aa50e5806861676d1586f7fe0034bfdcfadcbd213a`，其 5 项离线检查覆盖选定顺序、中断预算、审计拒绝条件、完整五批模拟和审计失败停止；测试不启动对局，也不替代实际案例审计。
 
+2026-11-13 23:08（北京时间）起另启动只读资源采样，按 30 秒记录协调器、当前监督器与其驱动的进程身份、CPU 时间、驻留内存和系统可用内存，位置为执行目录的 `resource-monitor/status.json` 与 `samples.jsonl`。采样器核对 boot ID、进程启动时刻和父子关系，不启动或恢复对局；协调器退出或 WSL 关闭后不能凭旧文件认定仍在监测。采样可能错过进程或峰值，进程的 `VmHWM` 为该进程已报告的高水位，并非整批或并发上限。采样脚本 `artifacts/l2-pc-matrix-resource-monitor-20261113-v1.py` SHA-256 `b9684d9fee9b47b3616685abb66593808d9b72958610392dc2a4f0622bc92bdb`；两项离线检查覆盖 PID 复用及父进程不匹配。
+
 独立的[长局界面导出](pc-long-viewer-validation.md)曾为串行矩阵暂停，并在同次 WSL 关闭时终止；尚无完整长局 HTML。它不属于矩阵预算，后续须重新安排验证。
