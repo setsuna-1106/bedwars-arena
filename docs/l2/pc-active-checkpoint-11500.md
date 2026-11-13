@@ -9,6 +9,8 @@
 
 攻床者 `blue_2` 在观测 tick 9423 请求拆绿床，该请求在 tick 9424 应用；记录中的动作结局为 tick 9462 以 `REPLACED` 中断。该玩家在观测 tick 9461 提交的近战攻击亦于 tick 9462 应用，同 tick 双方近战命中，`blue_2` 在 tick 9484 被 `green_2` 击杀。到 tick 11500 为止四张床仍在，保存的事实没有毁床事件。这解释了该次已保存尝试的结局，但不能推广为其他尝试或整局结论，也不把请求计作破床成功。
 
+最终重放随后已报告从 tick 0 核对至 tick 9500。对同一导出 trace 的 tick 9500 索引快照只读检查，快照的对局哈希与记录帧一致，仍记录上述拆床请求已应用、tick 9462 被 `REPLACED` 中断，以及该 tick 近战请求已应用；对局哈希为 `6e1d1efe5c667771c1d1ac9436dc91abe1a13d77b4fc7ee37e5d7732c35e2c81`。脚本 `artifacts/l2-pc-bed-attempt-boundary-20261113-v1.py` 和结果 `artifacts/l2-pc-bed-attempt-boundary-20261113-v1.json` 的 SHA-256 分别为 `ef569f3015398bc86a27d5695f74b5cc18cf33fbc0ab9b04f68c41f899cfe13b`、`5960435af70958d59631a11d74c5a426883f2c6721591df3c6e4874722f923ff`。回放到达 tick 9500 前的负向检查已拒绝且未创建结果；正式检查以低优先级与重放并发约 1.85 秒。该中间边界不代替完整重放、最终 trace 哈希绑定及案例审计。
+
 统计脚本与结果分别为 `artifacts/l2-pc-checkpoint11500-actions-20261113-v1.py`（SHA-256 `46444db2886fdc83071b2b80dfb4a3c40d1a60d3df6fbc6f66ccc62bb161d846`）及同名 `.json`（`958c3c5cb0476e3c3f84b3981f6d71de38a5769583293f08c3db5750278ed33a`）；单次尝试提取脚本与结果分别为 `artifacts/l2-pc-checkpoint11500-bed-attempt-20261113-v2.py`（`b33669f5581d4ac665353de8dc1d06acea19481c3927d52ab4c4b3870fe6e2f5`）及同名 `.json`（`78bf92bce97fc5eab26055fc6e69126ab8c76c7e3a6248199883476d9ba5aaac`）。
 
 统计及两版尝试提取分别以低优先级并发运行约 1.44、1.11、1.04 秒；另有三次各约 1 秒的探索性只读解析及文件哈希复核，均在单局计时期间发生。该计时因此并非隔离负载；游戏仍在运行，结果、完整耗时及单局审计尚待产生。
