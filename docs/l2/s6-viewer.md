@@ -38,3 +38,5 @@ schema 2 的全项目检查通过 321 项测试；独立 wheel 在仓库外通�
 建设脚本更新后，代码 SHA-256 `b18864be74abc6babf82c104cead84ef9ed449440c11178eece2ffa00f9120f1` 的独立环境再次完整重放并导出同两种短样例，分别位于 `artifacts/l2-builder-viewer-showcase-v1/viewer.html` 与 `artifacts/l2-builder-ppo-smoke-v1/replay.html`。两份文件分别与上文已检查的对应 HTML 逐字节一致；这次没有重复浏览器点击，也不证明长局渲染性能。
 
 迁移到 PC/WSL 后，以相同代码指纹的独立环境重新从 tick 0 验证上述 12 tick 受控样例并导出 `artifacts/l2-pc-viewer-showcase-reexport-20261113-v1.html`，输出与上文已在浏览器检查的 HTML 逐字节一致，SHA-256 为 `04c4ba41216ea6e523b517750d54ad0388df7644200b261aaf9fd31568c2186b`。该样例仍按外部上限截断且含故意触发的备用动作；此次没有在 PC 浏览器中重复点击，也不验证长局导出或渲染性能。低优先级命令耗时 1.79 秒、进程最大驻留内存 40340 KiB，与候选标准局的最终重放并发，须计入计时负载说明。
+
+PC 候选标准局完成审计后，已开始[长局导出验证](pc-long-viewer-validation.md)；截至启动时尚无长局 HTML 或浏览器性能结论。
