@@ -10,7 +10,7 @@
 | S2–S3 | 普通经济、拾取、拆建、容器、生命／伤害和团队升级已接入完整阶段引擎；队伍及生成器训练预置见[预置说明](team-generator-presets.md)，四队综合联调见[S7 受控场景](s7-joint-controlled.md)。受控场景不替代标准局验收。 |
 | S4–S5 | 弓箭、TNT、统一伤害、陷阱和授权观察有独立规则及信息隔离测试；实际参数是采用的 L2 实验规则，不宣称是 Hypixel 现服实测。 |
 | S6 / F8 | 十二席 Runner、输入重放、12 个玩家视角和共享 PPO 最小闭环已实现；浏览器及短训练证据见[回放](s6-viewer.md)、[训练](s6-training.md)和[分发检查](s7-distribution.md)。建设脚本更新后的运行时已复核短训练、恢复与重放；PC 重新导出的短回放 HTML 与已做浏览器交互检查的文件逐字节一致。[长局导出验证](pc-long-viewer-validation.md)在 WSL 关闭时中断，长局界面性能尚未验证；短训练不证明胜率或模型变强。 |
-| S7 | [正式容量 v1](formal-capacity-v1.md)、[候选矩阵与审计](standard-matrix-preparation.md)、[源码包与独立安装检查](s7-distribution.md)已准备；[PC 候选首局](pc-single-case-timing-result.md)已完成完整重放和审计，矩阵为 1/24。用户已选择剩余 23 局 300 小时串行分 5 批，[首批首局](pc-matrix-execution.md)在 WSL 关闭后从 tick 2000 检查点核验前缀并续接，至少推进到 tick 4500；协调器已启动并按审计结果继续。 |
+| S7 | [正式容量 v1](formal-capacity-v1.md)、[候选矩阵与审计](standard-matrix-preparation.md)、[源码包与独立安装检查](s7-distribution.md)已准备；[PC 候选首局](pc-single-case-timing-result.md)已完成完整重放和审计，矩阵为 1/24。用户已选择剩余 23 局 300 小时串行分 5 批，[首批首局](pc-matrix-execution.md)在 WSL 关闭后从 tick 2000 检查点核验前缀并续接，至少推进到 tick 6500；协调器已启动并按审计结果继续。 |
 
 此前待执行任务校验优化因完整校验变慢而撤回，测量与限制见[性能试验](task-validation-experiment.md)。后续对世界状态 JSON 校验的[优化](state-json-validation-performance.md)已完成测试与独立安装。针对首局建设者重复买羊毛的[脚本修正](builder-respawn-progress.md)已有真实复活和断桥受控测试，并已按新代码指纹复核短训练、回放及候选矩阵计划。
 
