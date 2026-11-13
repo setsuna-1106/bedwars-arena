@@ -10,7 +10,7 @@
 | S2–S3 | 普通经济、拾取、拆建、容器、生命／伤害和团队升级已接入完整阶段引擎；队伍及生成器训练预置见[预置说明](team-generator-presets.md)，四队综合联调见[S7 受控场景](s7-joint-controlled.md)。受控场景不替代标准局验收。 |
 | S4–S5 | 弓箭、TNT、统一伤害、陷阱和授权观察有独立规则及信息隔离测试；实际参数是采用的 L2 实验规则，不宣称是 Hypixel 现服实测。 |
 | S6 / F8 | 十二席 Runner、输入重放、12 个玩家视角和共享 PPO 最小闭环已实现；浏览器及短训练证据见[回放](s6-viewer.md)、[训练](s6-training.md)和[分发检查](s7-distribution.md)。建设脚本更新后的运行时已复核短训练、恢复与重放；PC 重新导出的短回放 HTML 与已做浏览器交互检查的文件逐字节一致。长局回放性能未验证，短训练不证明胜率或模型变强。 |
-| S7 | [正式容量 v1](formal-capacity-v1.md)、[候选矩阵与审计](standard-matrix-preparation.md)、[源码包与独立安装检查](s7-distribution.md)已准备；[首个标准局](first-standard-result.md)已完成并从零重放审计，24 局矩阵仍须确定预算、实际完成并审计。 |
+| S7 | [正式容量 v1](formal-capacity-v1.md)、[候选矩阵与审计](standard-matrix-preparation.md)、[源码包与独立安装检查](s7-distribution.md)已准备；[PC 候选首局](pc-single-case-timing-result.md)已完成完整回放和审计，矩阵为 1/24，其余预算及分批仍须选择。 |
 
 此前待执行任务校验优化因完整校验变慢而撤回，测量与限制见[性能试验](task-validation-experiment.md)。后续对世界状态 JSON 校验的[优化](state-json-validation-performance.md)已完成测试与独立安装。针对首局建设者重复买羊毛的[脚本修正](builder-respawn-progress.md)已有真实复活和断桥受控测试，并已按新代码指纹复核短训练、回放及候选矩阵计划。
 
@@ -20,11 +20,11 @@
 
 首局的[攻床路径抽查](bed-approach-analysis.md)从 24 个已索引边界重建并核对玩家授权观察；500 tick 抽样不能证明全程最近距离或确定未尝试攻床的原因。迁移后另在 PC 上实际重放并核对 tick 4500–4537 的连续窗口；这是旧脚本的局部证据，不能代表当前候选局。
 
-PC 迁移已完成，迁移文件清点与校验见 `artifacts/pc-migration-20261113/README-PC.md`。PC 的候选 wheel、矩阵预检及 2 tick PPO 采样、更新、保存／恢复与完整短记录重放已复核。用户选择先实测单局耗时，再确定正式矩阵预算；`s53-blue-r1` 已启动，首段进度保存在 `artifacts/l2-pc-timing-s53-blue-r1-v1/progress.jsonl`，在完整重放及审计通过前不计为完成案例。运行期间已进行[中局记录重放性能抽查](pc-replay-profile-2026-11-13.md)，该抽查及少量其他工作与对局并发，计时负载没有隔离。
+PC 迁移已完成，迁移文件清点与校验见 `artifacts/pc-migration-20261113/README-PC.md`。PC 的候选 wheel、矩阵预检及 2 tick PPO 采样、更新、保存／恢复与完整短记录重放已复核。用户选择先实测单局耗时，再确定正式矩阵预算；`s53-blue-r1` 已完整重放并通过单局审计，耗时和建议见[单局结果](pc-single-case-timing-result.md)。运行期间已进行[中局记录重放性能抽查](pc-replay-profile-2026-11-13.md)，该抽查及少量其他工作与对局并发，计时负载没有隔离。
 
-上述首次尝试在 tick 8000 检查点后失去监控会话，原进程已不在主机进程表中，且没有终局摘要；同一案例已从检查点[续接](pc-timing-continuation.md)，从起点的保存前缀核验已完成。续接记录显示 tick 12000 四张床均由赛程自动销毁，tick 12343 以互相淘汰平局自然结束，无玩家归属毁床；这些是尚未通过最终完整重放和审计的初步结果。续接输出写在新目录，该局在重放及审计通过前不计为完成局。
+上述首次尝试在 tick 8000 检查点后失去监控会话，原进程已不在主机进程表中，且没有终局摘要；同一案例从检查点[续接](pc-timing-continuation.md)后，在 tick 12343 以互相淘汰平局自然结束。续接输出位于新目录，已从 tick 0 完整重放并通过单局矩阵审计；四张床均由 tick 12000 赛程自动销毁，没有玩家归属毁床。
 
-[tick 5000 暂存记录抽查](pc-active-checkpoint-5000.md)显示此前没有攻床或拆块请求；[tick 8000 暂存检查](pc-active-checkpoint-8000.md)将这一观察扩展到观测 tick 7999，并记录建设与死亡事实。[tick 11500 检查](pc-active-checkpoint-11500.md)发现此后一次拆床尝试在与防守者交战时被替换中断，四张床仍在。这些中途统计尚未经过最终完整重放，不预测本局后续结果。
+[tick 5000 暂存记录抽查](pc-active-checkpoint-5000.md)显示此前没有攻床或拆块请求；[tick 8000 暂存检查](pc-active-checkpoint-8000.md)将这一观察扩展到观测 tick 7999，并记录建设与死亡事实。[tick 11500 检查](pc-active-checkpoint-11500.md)发现此后一次拆床尝试在与防守者交战时被替换中断。该局最终完整重放已通过；这些局部观察不预测其他案例的结果。
 
 24 局候选计划目前不自动运行；总墙钟预算和分批方式须在首局证据后由用户选择。矩阵要求玩家归属破床和淘汰胜负各至少一次；Game End、截断、故障及相同输入序列分别报告。正式 `run-l2` 入口与完整交付状态保持关闭，直到剩余验收完成。
 
