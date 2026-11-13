@@ -30,3 +30,19 @@ OPENBLAS_NUM_THREADS=1 artifacts/l2-formal-capacity-v2/isolated/bin/python \
 ```
 
 原环境和当前候选 wheel 环境分别通过 3 项测试，覆盖真实短记录的边界／观察恢复、缺失索引、错误审计及分块 UTF-8 读取；另用首局实际数据检查了错误 trace 哈希、运行时、终局、脚本身份、seed、索引与观察哈希均被拒绝，记录在 `artifacts/l2-bed-approach-probe-v1/guard-check.log`。抽查不启动新标准局，也不计入 24 局矩阵。
+
+## 首局 tick 4500–4537 连续窗口
+
+跨设备迁移后，在 PC 的 Linux x86_64、CPython 3.12.14 独立环境安装首局冻结 wheel，代码 SHA-256 与审计记录均为 `dcf3713d24f40edf71259328018458eee6790d1e84ded05c4cbe73f5f5f86bfb`。从 tick 4500 索引快照重放首局已记录输入至 tick 4537，逐帧校验 37 tick 的状态及事件，并核对 37 × 12 份玩家观察；同时核对读取前后的 trace 哈希。窗口探针的 3 项短记录／篡改测试在该独立环境通过。跨平台通过的是这个窗口的实际重放，并非对所有旧记录的兼容性保证。
+
+在这 37 个决策边界，`red_3` 均能看到敌人，有 5 个边界有敌人处于其可攻击范围；距目标蓝床最近为 tick 4505 的约 8.849 格。该窗口的请求包含 3 次攻击，没有破床请求；观察中普通生命从 tick 4500 的 11 降至 tick 4536 的 3。内部事实显示 tick 4537 `red_3` 被 `blue_1` 击杀。此窗口比 500 tick 抽样更细，但仍只覆盖旧脚本的局部过程，不能证明整局没有攻床的唯一原因，也不能代表当前候选脚本的表现。
+
+结果文件 `artifacts/l2-pc-bed-approach-window-20261113-v1/result.json` 的 SHA-256 为 `c7cddf7ab316bc23ff9258035b75f416ace4c00ed4cc9948ad480dc3c93f462b`；其中分别保存所选玩家的授权观察摘要与内部战斗事实，不应整体作为策略输入。重现命令：
+
+```sh
+OPENBLAS_NUM_THREADS=1 artifacts/l2-pc-legacy-runtime-20261113-v1/bin/python \
+  examples/l2-bed-approach-window.py artifacts/l2-standard-first-formal-resume-t9000-v1/trace/trace.json \
+  --audit artifacts/l2-standard-first-formal-resume-t9000-v1-audit.json \
+  --metadata artifacts/l2-standard-first-formal-resume-t9000-v1/metadata.json \
+  --start 4500 --end 4537 --player red_3 --output artifacts/l2-pc-bed-approach-window-20261113-v1/repeat.json
+```
