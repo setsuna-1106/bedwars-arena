@@ -13,3 +13,5 @@
 启动脚本 `artifacts/l2-pc-long-viewer-launch-20261113-v1.py`、导出脚本 `artifacts/l2-pc-viewer-verify-export-20261113-v1.py`、监测脚本 `artifacts/l2-pc-long-viewer-monitor-20261113-v1.py` 的 SHA-256 分别为 `be4e441471af78c216bed4292429ac2fcae4ab52a6cbb8d678b8522108625a17`、`bc5cd0aa62b518299f615cda0cfa1f1ae403731c8acf104d1a858ecf23cc0f65`、`82fd99539a046865c4755a2c48d190add47f5a2d90a5d97143c2e5f123476f0e`。导出尚未完成；长局文件大小、内存、界面交互与真实浏览器渲染尚未验证。此工作与剩余矩阵预算分开，若日后与对局并发，须在计时解释中列明负载。
 
 当前 WSL 环境未发现 Linux 浏览器或 Playwright；Windows Edge 文件存在，但从该环境调用 `--version` 时 WSL 互操作返回超时，尚不能在此环境完成 PC 浏览器交互检查。这不说明 Windows 上的浏览器本身不可用，也不影响此前的短样例浏览器证据。
+
+2026-11-14 WSL 重启后再次检查，Linux 侧仍未发现上述浏览器；宿主进程命名空间中执行只读 `cmd.exe /c ver` 达到 8 秒时限仍无输出，Linux 侧未发现该检查的残留进程。沙箱内同一检查则因 WSL 互操作 socket 权限失败。此结果仅说明本次执行环境中的互操作检查未成功，不能据此断定 Windows 或浏览器本身故障；该短检查与矩阵对局并发，应计入运行期负载说明。
