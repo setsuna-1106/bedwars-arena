@@ -4,6 +4,10 @@ L2 状态更新（2026-10-29）：S1 已实现基础请求接收、封口、公�
 
 当前进度：P1 的内部世界事务/边界快照与 P2 的二维运动已实现，见 [P1](l1/p1-world-foundation.md) 和 [P2](l1/p2-physics.md)；本文件旧段落的对应历史状态以此更新为准。P3 的动作接收与独立观测、P4/P5 的经济和战斗结算、[P6 Runner](l1/p6-runner.md)、[P7 重放](l1/p7-replay.md) 以及 [P8 训练](l1/p8-training.md) 已实现；[P9](l1/p9-delivery.md) 已完成约定时限的集成验收，标准 40 局均截断。
 
+L2 协议/恢复实现入口见[详细实现规划 S1/S5/S6](l2-implementation-plan.md)：公开引用归观测/Runner、需同边界恢复；合法观察/反馈/目标引用与掩码统一检查，不向策略透传 L1 全局观察。具体编码尚未实现。
+
+L2 更新：用户已按 [0026](decisions/0026-l2-experiment-parameters.md) 采用[实验参数与可见信息规则](rules/l2-experiment-parameters-v0.1.md)，含方向攻击、队伍作用域公开引用和隐藏信息反馈边界；标准局外部时限及 F8 选择见 [0027](decisions/0027-l2-execution-evaluation-and-f8.md)。L2 的具体载荷、Schema、原因码与实现仍待落实，不能将设计选择当作现有 API。
+
 L1 的动作/反馈 Schema、类型化载荷、原因码和观测字段已在 [协议 v1](l1/protocol-v1.md) 具体化；接收器与观测生产器已按 [P3](l1/p3-actions.md) 实现，玩法结算分阶段接入。
 
 L1 范围补充（2026-10-27）：[0016](decisions/0016-four-level-platform-and-l1.md)已采用二维 2v2、全局隔离观测、每玩家独立决策、基础操作及持续攻击；原双通道/轮次/生命周期原则沿用。资源丢弃的瞬时组、具体可见字段和参数见[已采用 L1 表](rules/l1-experiment-parameters-v0.1.md)，不能当作已实现 API。以下通用未知项中已由 0016 确定的 L1 范围不重复重选。

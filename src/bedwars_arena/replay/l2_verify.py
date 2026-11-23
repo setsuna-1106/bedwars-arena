@@ -7,6 +7,7 @@ from bedwars_arena.core.l2_match_engine import L2MatchEngine
 from bedwars_arena.core.l2_definitions import validate_l2_definitions
 from bedwars_arena.core.l2_capacity import _bytes, _json_exceeds_limit
 from bedwars_arena.core.l2_state import l2_definition_ref
+from bedwars_arena.core.world import WorldFault
 from bedwars_arena.core.time import identifier
 from bedwars_arena.core.world_state import runtime_info
 from bedwars_arena.interfaces.l2_observations import L2MatchBoundary
@@ -80,6 +81,73 @@ def _replay_round(match,record,roster,observed_tick,observer=None):
     match.seal_round()
 
 
+def _replay_failed_round(match,record,roster,tick,failure,observer=None):
+    """Re-execute an already-captured input attempt without publishing a tick."""
+    fields={'observed_tick','round_id','observation_sha256','batch','receipts',
+            'replacements','faults','failed_at'}
+    if (not isinstance(record,dict) or set(record)!=fields or record['observed_tick']!=tick or
+            record['round_id']!=f'round-{tick}' or record['failed_at'] not in ('batch','replacement','seal') or
+            not isinstance(record['batch'],list) or not isinstance(record['replacements'],list) or
+            not isinstance(record['faults'],dict) or not set(record['faults']).issubset(roster)):
+        raise ValueError('Invalid L2 failed round attempt')
+    state=match._published_state();active=[pid for pid in roster if state['players'][pid]['life']['kind']=='alive']
+    if len(record['batch'])!=len(active):raise ValueError('Invalid failed L2 batch')
+    limit=state['execution_limits'].get('input_capture_utf8_bytes')
+    if limit is not None and any(_json_exceeds_limit(item,limit) for item in record['batch']):
+        raise ValueError('Recorded L2 input exceeds its capture bound')
+    packets=[decode_packet(item) for item in record['batch']]
+    for pid,encoded,packet in zip(active,record['batch'],packets):
+        if encoded!={'invalid_envelope':True} and (not isinstance(packet,dict) or packet.get('player_id')!=pid):
+            raise ValueError('L2 batch player order mismatch')
+    match.open_round(record['round_id'])
+    observations={pid:match.observe(pid) for pid in roster}
+    _compare(record['observation_sha256'],{pid:_hash(value) for pid,value in observations.items()},
+             tick,'$.observations')
+    if observer is not None:observer.observations(tick,observations)
+
+    def reproduce(call):
+        try:call()
+        except WorldFault as error:
+            actual={'type':type(error).__name__,'message':str(error),
+                    'tick':match._published_state()['tick'],'stage':'round_collection'}
+            _compare(failure,actual,tick,'$.failure')
+        else:
+            raise ReplayMismatch(tick,'$.failure','recorded input failure','input succeeded')
+
+    if record['failed_at']=='batch':
+        if record['receipts'] is not None or record['replacements']:
+            raise ValueError('Invalid failed L2 batch receipts')
+        reproduce(lambda:match.receive_actions_batch(packets));return
+    if not isinstance(record['receipts'],list) or len(record['receipts'])!=len(active):
+        raise ValueError('Invalid L2 receipts before a failed replacement')
+    receipts=match.receive_actions_batch(packets)
+    _compare(record['receipts'],receipts,tick,'$.receipts')
+    submitted=set(match._published_state()['execution']['round']['submitted']);index=0
+    for pid,receipt in zip(active,receipts):
+        if pid in submitted:continue
+        if not receipt['packet_errors'] or index>=len(record['replacements']):
+            raise ValueError('Missing L2 fallback before collection failure')
+        replacement=record['replacements'][index];index+=1
+        if (not isinstance(replacement,dict) or set(replacement)!={'player_id','packet','receipt'} or
+                replacement['player_id']!=pid or
+                limit is not None and _json_exceeds_limit(replacement['packet'],limit)):
+            raise ValueError('Invalid failed L2 replacement')
+        packet=decode_packet(replacement['packet'])
+        expected={'protocol_version':1,'match_id':state['match_id'],'player_id':pid,
+                  'decision_round_id':record['round_id'],'observed_tick':tick,
+                  'life_index':state['players'][pid]['life_index'],
+                  'requests':L2MatchRunner._fallback(pid,record['round_id'])}
+        _compare(expected,packet,tick,'$.replacement.packet')
+        if replacement['receipt'] is None:
+            if record['failed_at']!='replacement' or index!=len(record['replacements']):
+                raise ValueError('Invalid failed L2 replacement position')
+            reproduce(lambda:match.receive_actions(packet));return
+        _compare(replacement['receipt'],match.receive_actions(packet),tick,'$.replacement.receipt')
+    if index!=len(record['replacements']) or record['failed_at']!='seal':
+        raise ValueError('Invalid failed L2 replacement sequence')
+    reproduce(match.seal_round)
+
+
 def _replay_external(match,item,tick,quota=None):
     fields={'boundary_tick','packet','receipt','error'}
     bound=match._published_state()['execution_limits'].get('external_input_binding') is not None
@@ -115,8 +183,8 @@ def _verify_trace(trace,definitions,*,from_tick=None,allow_active=False,observer
 
     Engine failures during opening, observation, external input and advance are reproduced.
     Deterministic snapshot, frame, snapshot-index and input-record count limits are also reproduced.
-    Policy/collection failures can only verify the saved boundary, not the
-    original callback failure.
+    Policy callback failures can only verify the saved boundary, not the
+    original callback failure. A captured collection engine failure is replayed.
     Starting from a later snapshot verifies only its suffix.
     The optional progress callback runs after each frame's checks, before the
     final boundary and summary checks. It receives the tick and checked count.
@@ -129,8 +197,9 @@ def _verify_trace(trace,definitions,*,from_tick=None,allow_active=False,observer
     if not isinstance(trace,dict) or type(trace.get('schema_version')) is not int:
         raise ValueError('Unsupported L2 trace')
     version=trace['schema_version']
-    if version==2:fields=fields | {'snapshot_interval_ticks'}
-    if (set(trace)!=fields or trace['kind']!='bedwars-l2-run-trace' or version not in (1,2)):
+    if version>=2:fields=fields | {'snapshot_interval_ticks'}
+    if version==3:fields=fields | {'failed_round'}
+    if (set(trace)!=fields or trace['kind']!='bedwars-l2-run-trace' or version not in (1,2,3)):
         raise ValueError('Unsupported L2 trace')
     data=trace['definitions']
     if not isinstance(data,dict) or set(data)!={'profile','map','scenario'}:
@@ -156,7 +225,9 @@ def _verify_trace(trace,definitions,*,from_tick=None,allow_active=False,observer
                                      'external_recording','checkpoint_session',
                                      'advance','recording','frame_recording','snapshot_index')):
         raise ValueError('Invalid L2 failure record')
-    if failure is not None and failure['stage']=='snapshot_index' and version!=2:
+    if version==3 and (failure is None or failure['stage']!='round_collection'):
+        raise ValueError('L2 failed round requires a collection engine failure')
+    if failure is not None and failure['stage']=='snapshot_index' and version<2:
         raise ValueError('L2 snapshot index failure requires a versioned trace')
     if failure is not None and failure['stage']=='recording' and (
             failure['type']!='WorldFault' or failure['message']!=
@@ -168,7 +239,7 @@ def _verify_trace(trace,definitions,*,from_tick=None,allow_active=False,observer
         raise ValueError('L2 external recording failure cannot yet be replay-verified')
     initial=trace['initial_snapshot']; start=initial['world']['state']['tick'] if from_tick is None else from_tick
     limits=initial['world']['state']['execution_limits']
-    if (version==2)!=(limits['schema_version']>=9):
+    if version in (1,2) and (version==2)!=(limits['schema_version']>=9):
         raise ValueError('L2 trace version does not match its execution limits')
     if failure is not None and failure['stage']=='frame_recording' and limits['schema_version']<10:
         raise ValueError('L2 frame recording failure requires frame limits')
@@ -190,6 +261,11 @@ def _verify_trace(trace,definitions,*,from_tick=None,allow_active=False,observer
             _reserve_round_record(round_bytes,limits,roster_size)
             if _json_exceeds_limit(row,reserve):raise ValueError('L2 round record exceeded its internal reservation')
             round_bytes+=_bytes(row)
+    if version==3:
+        _reserve_input_record('rounds',len(trace['rounds']),record_counts)
+        _reserve_round_record(round_bytes,limits,roster_size)
+        if reserve is not None and _json_exceeds_limit(trace['failed_round'],reserve):
+            raise ValueError('L2 failed round exceeded its internal reservation')
     external_bytes=0;reserve=_external_record_reservation(limits)
     if reserve is not None:
         for row in trace['external_inputs']:
@@ -197,7 +273,7 @@ def _verify_trace(trace,definitions,*,from_tick=None,allow_active=False,observer
             if _json_exceeds_limit(row,reserve):raise ValueError('L2 external record exceeded its internal reservation')
             external_bytes+=_bytes(row)
     interval=trace.get('snapshot_interval_ticks')
-    if version==2 and interval is not None and (type(interval) is not int or interval<1):
+    if version>=2 and interval is not None and (type(interval) is not int or interval<1):
         raise ValueError('Invalid L2 snapshot interval')
     initial_events=sorted((event for value in initial['world']['state']['execution']['seen_messages'].values()
                            if (event:=json.loads(value))['category']=='fact'),key=lambda event:event['id'])
@@ -229,7 +305,7 @@ def _verify_trace(trace,definitions,*,from_tick=None,allow_active=False,observer
         previous_tick=tick; previous_frame=frame_index
     if not trace['snapshots'] or trace['snapshots'][0]['frame_cursor']!=0:
         raise ValueError('Missing initial L2 snapshot index')
-    if version==2:
+    if version>=2:
         expected_ticks=[initial['world']['state']['tick']]
         for frame in trace['frames']:
             if not isinstance(frame,dict) or type(frame.get('tick')) is not int:
@@ -321,6 +397,13 @@ def _verify_trace(trace,definitions,*,from_tick=None,allow_active=False,observer
             match.snapshot()
         external_cursor+=1
     reproduced=False;final_checked=False
+    if version==3:
+        if round_cursor!=len(trace['rounds']) or failure['tick']!=match._published_state()['tick']:
+            raise ValueError('Invalid L2 collection failure boundary')
+        prior=match.snapshot()
+        _replay_failed_round(match,trace['failed_round'],roster,failure['tick'],failure,observer)
+        _compare(trace['final_snapshot'],prior,failure['tick'],'$.final_snapshot')
+        reproduced=True;final_checked=True
     if external_failure is not None:
         actual={**external_failure,'tick':match._published_state()['tick'],'stage':'external_input'}
         _compare(failure,actual,match._published_state()['tick'],'$.failure'); reproduced=True

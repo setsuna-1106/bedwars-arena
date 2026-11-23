@@ -15,6 +15,7 @@ import time
 from bedwars_arena.core.time import identifier, integer
 from bedwars_arena.core.l2_capacity import _chunked_json_size, _json_exceeds_limit
 from bedwars_arena.core.l2_match_engine import L2MatchEngine
+from bedwars_arena.core.world import WorldFault
 from bedwars_arena.core.world_state import runtime_info
 from bedwars_arena.interfaces.l2_observations import L2MatchBoundary
 from bedwars_arena.interfaces.actions import _definitely_oversized_json, validate_envelope
@@ -211,6 +212,7 @@ class L2MatchRunner:
         self.initial_events=sorted((event for value in state['execution']['seen_messages'].values()
                                     if (event:=json.loads(value))['category']=='fact'),key=lambda event:event['id'])
         self.frames=[]; self.rounds=[]; self.external_inputs=[]; self.snapshots=[]; self.failure=None
+        self._failed_round=None
         self._snapshot_index_bytes=0;self._frame_record_bytes=0;self._round_record_bytes=0;self._external_record_bytes=0
         self._input_quota=(L2InputQuota(state['execution_limits'],self.roster)
                            if 'input_aggregate_limits' in state['execution_limits'] else None)
@@ -336,6 +338,18 @@ class L2MatchRunner:
         self._last_complete_snapshot=snapshot
         return deepcopy(receipt)
 
+    def _retain_failed_round(self,entry,failed_at,limits):
+        """Retain only a bounded already-captured attempt, never a partial round."""
+        attempt={**entry,'failed_at':failed_at}
+        try:
+            reserve=_round_record_reservation(limits,len(self.roster))
+            size=_chunked_json_size(attempt,reserve)
+            if reserve is None or size<=reserve:
+                self._failed_round=attempt
+        except Exception:
+            # Keep the original engine failure if diagnostics cannot be encoded.
+            self._failed_round=None
+
     def _collect_round(self,state,observations):
         tick=state['tick']; round_id=f'round-{tick}'
         capture_limit=state['execution_limits'].get('input_capture_utf8_bytes')
@@ -379,8 +393,16 @@ class L2MatchRunner:
                 pid=packet['player_id'];replacement={**packet,'requests':self._fallback(pid,round_id)}
                 prepared[pid]=(_capture_packet(replacement,capture_limit),
                                _capture_fault_original(packet['requests'],capture_limit))
-        receipts=self.match.receive_actions_batch(packets)
-        submitted=set(self.match._published_state()['execution']['round']['submitted']); replacements=[]
+        entry={'observed_tick':tick,'round_id':round_id,
+               'observation_sha256':{pid:_hash(observations[pid]) for pid in self.roster},
+               'batch':encoded,'receipts':None,'replacements':[],'faults':faults}
+        try:
+            receipts=self.match.receive_actions_batch(packets)
+        except WorldFault:
+            self._retain_failed_round(entry,'batch',state['execution_limits'])
+            raise
+        entry['receipts']=deepcopy(receipts)
+        submitted=set(self.match._published_state()['execution']['round']['submitted'])
         for packet,receipt in zip(packets,receipts):
             pid=packet['player_id']
             if receipt['packet_errors'] and pid not in submitted:
@@ -390,14 +412,20 @@ class L2MatchRunner:
                              'original':(_capture_fault_original(packet['requests'],None) if capture_limit is None
                                          else prepared[pid][1])}
                 replacement={**packet,'requests':self._fallback(pid,round_id)}
-                replacement_receipt=self.match.receive_actions(replacement)
-                replacements.append({'player_id':pid,'packet':(_capture_packet(replacement,None) if capture_limit is None
-                                                              else prepared[pid][0]),
-                                     'receipt':deepcopy(replacement_receipt)})
-        self.match.seal_round()
-        entry={'observed_tick':tick,'round_id':round_id,
-               'observation_sha256':{pid:_hash(observations[pid]) for pid in self.roster},
-               'batch':encoded,'receipts':deepcopy(receipts),'replacements':replacements,'faults':faults}
+                attempt={'player_id':pid,'packet':(_capture_packet(replacement,None) if capture_limit is None
+                                                   else prepared[pid][0]),'receipt':None}
+                entry['replacements'].append(attempt)
+                try:
+                    replacement_receipt=self.match.receive_actions(replacement)
+                except WorldFault:
+                    self._retain_failed_round(entry,'replacement',state['execution_limits'])
+                    raise
+                attempt['receipt']=deepcopy(replacement_receipt)
+        try:
+            self.match.seal_round()
+        except WorldFault:
+            self._retain_failed_round(entry,'seal',state['execution_limits'])
+            raise
         reserve=_round_record_reservation(state['execution_limits'],len(self.roster))
         if reserve is not None:
             size=_chunked_json_size(entry,reserve)
@@ -488,7 +516,8 @@ class L2MatchRunner:
             raise ValueError('Only a finished or faulted episode has a complete trace')
         copy_value=deepcopy if detached else lambda value:value
         final=copy_value(self._failure_snapshot) if self.failure is not None else self.match.snapshot()
-        version=2 if self.initial_snapshot['world']['state']['execution_limits']['schema_version']>=9 else 1
+        version=(3 if self._failed_round is not None else
+                 2 if self.initial_snapshot['world']['state']['execution_limits']['schema_version']>=9 else 1)
         record={'kind':'bedwars-l2-run-trace','schema_version':version,'runtime':runtime_info(),
                 'definition_ref':copy_value(self.initial_snapshot['world']['definition_ref']),
                 'definitions':{name:getattr(self.world.definitions,name).data for name in ('profile','map','scenario')},
@@ -499,7 +528,8 @@ class L2MatchRunner:
                 'external_inputs':copy_value(self.external_inputs),'snapshots':copy_value(self.snapshots),
                 'startup_errors':copy_value(self._startup_errors),'end_errors':copy_value(self._end_errors),
                 'summary':self.summary()}
-        if version==2:record['snapshot_interval_ticks']=self.snapshot_interval
+        if version>=2:record['snapshot_interval_ticks']=self.snapshot_interval
+        if version==3:record['failed_round']=copy_value(self._failed_round)
         return record
 
     def trace(self):
@@ -546,8 +576,12 @@ class L2MatchRunner:
                     'startup_errors':deepcopy(self._startup_errors),'end_errors':deepcopy(self._end_errors)}}
 
     @classmethod
-    def restore_checkpoint(cls,checkpoint,definitions,policies):
-        """Restore policy sessions and the saved input/observation log together."""
+    def restore_checkpoint(cls,checkpoint,definitions,policies,*,_prefix_verifier=None):
+        """Restore policy sessions and the saved input/observation log together.
+
+        An internal observer may additionally inspect observations while the
+        saved prefix is replayed, before any session is restored.
+        """
         fields={'kind','schema_version','runtime','match','sessions','runner'}
         if (not isinstance(checkpoint,dict) or set(checkpoint)!=fields or
                 checkpoint['kind']!='bedwars-l2-runner-checkpoint' or
@@ -604,7 +638,11 @@ class L2MatchRunner:
                            'terminated':False,'truncated':False,'result':None,
                            'rewards':{pid:0 for pid in roster},'failure':None}}
         if version==2:prefix['snapshot_interval_ticks']=raw['snapshot_interval_ticks']
-        _verify_trace(prefix,definitions,allow_active=True)
+        if _prefix_verifier is None:
+            _verify_trace(prefix,definitions,allow_active=True)
+        else:
+            _verify_trace(prefix,definitions,allow_active=True,observer=_prefix_verifier)
+            _prefix_verifier.verify_sessions()
         # Restore into detached sessions; a failed callback cannot leave the
         # caller's live policy objects partially restored.
         try: isolated_policies=deepcopy(policies)

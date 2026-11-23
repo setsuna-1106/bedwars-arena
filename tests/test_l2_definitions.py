@@ -81,9 +81,13 @@ class L2DefinitionTests(unittest.TestCase):
                 with self.assertRaises(L2DefinitionError):
                     self.validate()
 
-    def test_fail_closed_until_handlers_exist(self):
-        with self.assertRaisesRegex(L2DefinitionError, 'not yet implemented'):
-            require_l2_handlers(self.bundle)
+    def test_formal_handlers_require_registered_definitions(self):
+        require_l2_handlers(self.bundle)
+        self.profile['shop']['products']['wool']['price'] = 5
+        with self.assertRaisesRegex(L2DefinitionError, 'not registered'):
+            require_l2_handlers(self.validate())
+        with self.assertRaisesRegex(L2DefinitionError, 'Expected L2'):
+            require_l2_handlers(None)
         with self.assertRaisesRegex(ValueError, 'Expected L1Definitions'):
             WorldEngine.create(self.bundle, seed=1)
 
@@ -91,11 +95,20 @@ class L2DefinitionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             result = subprocess.run([sys.executable, '-m', 'bedwars_arena', 'validate-l2', '--json'],
                                     cwd=directory, capture_output=True, text=True, check=True)
-            self.assertFalse(json.loads(result.stdout)['simulation_available'])
+            self.assertTrue(json.loads(result.stdout)['simulation_available'])
             info = subprocess.run([sys.executable, '-m', 'bedwars_arena', 'info', '--json'],
                                   cwd=directory, capture_output=True, text=True, check=True)
             self.assertTrue(json.loads(info.stdout)['l2_local_observation_available'])
-            self.assertFalse(json.loads(info.stdout)['l2_simulation_available'])
+            self.assertTrue(json.loads(info.stdout)['l2_simulation_available'])
+            self.assertEqual(json.loads(info.stdout)['stage'], 'l2_s7')
+            custom = Path(directory) / 'custom.json'
+            self.profile['shop']['products']['wool']['price'] = 5
+            custom.write_text(json.dumps(self.profile), encoding='utf-8')
+            result = subprocess.run([sys.executable, '-m', 'bedwars_arena', 'validate-l2',
+                                     '--profile', str(custom), '--json'],
+                                    cwd=directory, capture_output=True, text=True, check=True)
+            self.assertTrue(json.loads(result.stdout)['valid'])
+            self.assertFalse(json.loads(result.stdout)['simulation_available'])
             path = Path(directory) / 'bad.json'
             path.write_text('{"schema_version":1,"schema_version":1}', encoding='utf-8')
             result = subprocess.run([sys.executable, '-m', 'bedwars_arena', 'validate-l2', '--profile', str(path)],

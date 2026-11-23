@@ -132,6 +132,70 @@ class L2BuildingTests(unittest.TestCase):
             self.assertEqual(match.state['execution']['request_records']['red_1'][f'bad{index}']['result']['reason'],
                              'INVALID_TARGET')
 
+    def test_active_break_does_not_damage_replacement_in_same_cell_after_restore(self):
+        world=self.world({'players':{'red_1':self.player()}}); old=self.add_wall(world)
+        match=L2MatchBoundary(world,episode_limit_ticks=6); match.open_round('r0')
+        old_ref=self.reference(match.observe('red_1')); state=match.state
+        packets=[{'protocol_version':1,'match_id':'building','player_id':pid,'decision_round_id':'r0',
+                  'observed_tick':0,'life_index':player['life_index'],
+                  'requests':[req('break','break_block',{'reference':old_ref})] if pid=='red_1' else []}
+                 for pid,player in state['players'].items()]
+        match.receive_actions_batch(packets); match.seal_round(); match.advance(); match.advance()
+        action=match.state['players']['red_1']['life']['interaction']
+        self.assertEqual((action['target']['instance_id'],action['progress']),(old,20))
+
+        plan=ChangeSet.from_state(world.state); replacement=plan.allocate()
+        plan.terrain['5,0,0']={'instance_id':replacement,'kind':'wool'}; world.commit(plan)
+        restored=L2MatchBoundary.restore(match.snapshot(),self.defs,world_type=L2S2BuildingEngine)
+        match.advance(); restored.advance(); state=match.state
+        self.assertEqual(state,restored.state)
+        self.assertEqual(state['terrain']['5,0,0'],{'instance_id':replacement,'kind':'wool'})
+        self.assertIsNone(state['players']['red_1']['life']['interaction'])
+        self.assertNotIn('wool',state['players']['red_1']['life']['inventory'])
+        outcome=state['execution']['action_outcomes']['red_1'][-1]
+        self.assertEqual((outcome['request_id'],outcome['status'],outcome['reason']),
+                         ('break','interrupted','TARGET_INVALIDATED'))
+        self.assertFalse(any(fact['kind']=='block_broken' for fact in world.last_facts))
+
+        match.open_round('r1'); restored.open_round('r1')
+        new_ref=self.reference(match.observe('red_1'))
+        self.assertNotEqual(new_ref,old_ref)
+        self.assertEqual(restored.observe('red_1'),match.observe('red_1'))
+
+    def test_interrupted_break_does_not_resume_after_player_rebuilds_same_cell(self):
+        players={'red_1':self.player(held='wooden_sword'),
+                 'red_2':self.player(),
+                 'red_3':self.player(held='wool',extra={'wool':1})}
+        world=self.world({'players':players}); old=self.add_wall(world)
+        match=L2MatchBoundary(world,episode_limit_ticks=30); match.open_round('r0')
+        old_ref=self.reference(match.observe('red_1')); state=match.state
+        packets=[{'protocol_version':1,'match_id':'building','player_id':pid,'decision_round_id':'r0',
+                  'observed_tick':0,'life_index':player['life_index'],
+                  'requests':[req('break','break_block',{'reference':old_ref})] if pid in ('red_1','red_2') else []}
+                 for pid,player in state['players'].items()]
+        match.receive_actions_batch(packets); match.seal_round()
+        for _ in range(21): match.advance()
+        self.assertNotIn('5,0,0',match.state['terrain'])
+        self.assertEqual(match.state['players']['red_1']['life']['interaction']['target']['instance_id'],old)
+        self.assertEqual(match.state['players']['red_2']['life']['inventory']['wool'],1)
+
+        self.open_and_send(match,'r1',{'red_3':[req('rebuild','place_block',{'x':5,'z':0,'layer':'wall'})]})
+        match.advance(); state=match.state
+        self.assertEqual(state['execution']['action_outcomes']['red_1'][-1]['reason'],'TARGET_INVALIDATED')
+        self.assertIsNone(state['players']['red_1']['life']['interaction'])
+        restored=L2MatchBoundary.restore(match.snapshot(),self.defs,world_type=L2S2BuildingEngine)
+        for _ in range(4): match.advance(); restored.advance()
+        state=match.state; self.assertEqual(state,restored.state)
+        new=state['terrain']['5,0,0']; self.assertEqual(new['kind'],'wool')
+        self.assertNotEqual(new['instance_id'],old)
+        self.assertIsNone(state['players']['red_1']['life']['interaction'])
+        self.assertNotIn('wool',state['players']['red_1']['life']['inventory'])
+        self.assertNotIn('wool',state['players']['red_3']['life']['inventory'])
+        self.assertEqual(state['players']['red_2']['life']['inventory']['wool'],1)
+        match.open_round('r2'); restored.open_round('r2')
+        self.assertNotEqual(self.reference(match.observe('red_1')),old_ref)
+        self.assertEqual(match.observe('red_1'),restored.observe('red_1'))
+
     def test_reference_that_becomes_hidden_is_rejected_at_execution(self):
         world=self.world({'players':{'red_1':self.player()}}); self.add_wall(world)
         match=L2MatchBoundary(world,episode_limit_ticks=2); match.open_round('r0')

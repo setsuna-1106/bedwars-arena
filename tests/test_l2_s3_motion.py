@@ -46,6 +46,31 @@ class L2S3MotionTests(unittest.TestCase):
         self.assertEqual(state['players']['red_1']['life']['kind'],'alive')
         self.assertAlmostEqual(state['players']['red_1']['life']['spatial']['x'],59.7)
 
+    def test_map_blocks_body_at_all_four_boundaries(self):
+        cases=(('positive_x','59,-1,0',59.65,0,1,0,'x',59.7),
+               ('negative_x','-60,-1,0',-59.65,0,-1,0,'x',-59.7),
+               ('positive_z','0,-1,59',0,59.65,0,1,'z',59.7),
+               ('negative_z','0,-1,-60',0,-59.65,0,-1,'z',-59.7))
+        for name,ground,x,z,dx,dz,axis,expected in cases:
+            with self.subTest(boundary=name):
+                world=self.create(); plan=ChangeSet.from_state(world.state)
+                plan.terrain[ground]={'instance_id':plan.allocate(),'kind':'wool'}
+                player=deepcopy(world.state['players']['red_1'])
+                player['life']['spatial'].update(x=x,z=z,facing_x=dx,facing_z=dz)
+                plan.players['red_1']=player; world.commit(plan)
+                action={'request_id':'move','kind':'move','payload':{'x':dx,'z':dz}}
+                state=submit(world.state,self.defs,'r0',{'red_1':[action]})
+                state,facts=step(state,self.defs)
+                self.assertEqual(state['players']['red_1']['life']['kind'],'alive')
+                spatial=state['players']['red_1']['life']['spatial']
+                self.assertAlmostEqual(spatial[axis],expected)
+                self.assertLessEqual(abs(spatial[axis])+0.3,60)
+                self.assertAlmostEqual(spatial['z' if axis=='x' else 'x'],0)
+                self.assertIn('movement_collision',[fact['kind'] for fact in facts])
+                state,_=step(state,self.defs)
+                self.assertEqual(state['players']['red_1']['life']['kind'],'alive')
+                self.assertAlmostEqual(state['players']['red_1']['life']['spatial'][axis],expected)
+
     def test_support_loss_becomes_same_tick_void_death(self):
         preset={'players':{'red_1':{'x':9.15,'z':0,'facing_x':1,'facing_z':0,'protection_ticks':40,
                                     'inventory':{'wooden_sword':1,'shears':1,'iron':2}}}}

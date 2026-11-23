@@ -1,6 +1,10 @@
 # L2 F8：共享参数 PPO 最小闭环
 
+2026-11-23 07:38：包含整轮采集故障修复和候选攻床策略的 wheel 已在独立临时环境完成两轮各 6 样本的更新、恢复、继续更新和冻结评估，两条 2 tick 截断训练记录从零重放通过；[训练报告](../../artifacts/l2-fixed-candidate-training-20261123-v1/report.json) SHA-256 `45b7c7dc3908a4af99f183b4d30fd184cbf78f05305dcee89695769d9f1a2f4c`，[环境记录](../../artifacts/l2-fixed-candidate-training-setup-20261123-v1/report.json) SHA-256 `e552679c1bb68811be07aaa89540f88a51acc925b82e9d5e74b61b179ead552d`。NumPy 从本机离线复制，使用相同系统 Python；短训练不证明强度或标准矩阵结果。
+
 > 阶段历史记录；后续实现与当前验收状态见[进度汇总](current-status.md)。
+
+2026-11-22 12:11 在当前源码构建的候选 wheel 独立环境中，使用临时容量和 2 tick 截断重新完成两轮各 **6 样本**的训练、保存／恢复、更新及冻结评估，两条训练记录均从零重放，未发生策略备用动作；[报告](../../artifacts/l2-standard-resume-candidate-20261122-v1/report.json)记录模型衔接和哈希。NumPy 从本机缓存离线复制安装，候选不是最终发行包；短测不计入标准矩阵或证明策略强度。详见[入口与运行时准备](pc-final-entry-readiness.md)。
 
 L2 训练使用一队三个独立席位会话共享同一版本的 PPO 参数，对抗另外三队固定的建设／防守／攻床脚本。策略和值函数均是单帧线性前馈模型，只读各席位的授权观察；局内冻结模型，更新只发生在完整 episode 之后。等待复活不是终局，已淘汰席位仍接收最后的队伍奖励。自然终局使用 `+1/−1/0`，截断以授权终局观察估计 bootstrap；同 tick 自然终局和截断以自然终局处理。没有增加过程奖励。
 
@@ -38,3 +42,9 @@ OPENBLAS_NUM_THREADS=1 venv/bin/bedwars-arena train-l2 \
 建设者升级到 `1.2` 后，以代码 SHA-256 `b18864be74abc6babf82c104cead84ef9ed449440c11178eece2ffa00f9120f1` 的独立 wheel 再次执行临时容量下的两次 2 tick 训练／恢复。首次和恢复后各取得 6 条样本、0 次备用动作，模型从 `1c581b3d5a51…` 依次更新为 `c73c35f315a8…`、`aa7a9b7bc7ea…`；两次冻结评估均截断，评估模型与对应更新结果一致且无备用动作。两条训练记录均从 tick 0 完整重放。
 
 结果保存在 `artifacts/l2-builder-ppo-smoke-v1/` 和 `artifacts/l2-builder-ppo-resume-v1/`。短局不计入标准矩阵，不代表新版对手的完整标准局表现或 PPO 强度。
+
+## 源码诊断入口集成后的复核
+
+2026-11-20 将短诊断入口合入源码后，包代码指纹变为 `bd699cc3f94ae2d36ebb3969a543a3de2eda3dc2b28fd84d453f216962d4c4f3`；在途矩阵仍用旧的独立安装。从当前源码包在仓库外重建并安装 wheel，使用临时容量和 2 tick 截断，再次完成采样、更新、保存、恢复、继续更新和冻结评估。两轮各取得 6 条样本，无备用动作；模型在两次更新中均变化，冻结评估不修改模型，两条训练记录均从 tick 0 完整重放。NumPy 2.3.5 通过符号链接复用现有环境中的依赖，包本身安装在独立虚拟环境；这不是干净安装所有依赖的验证，也不证明策略强度。
+
+记录、模型和[检查报告](../../artifacts/l2-pc-integrated-entry-20261120-v1/report.json)保留在 `artifacts/l2-pc-integrated-entry-20261120-v1/`，报告 SHA-256 `b0ce81fd7ba5790a9fe288846c95f0f1c4057c6e22fb2005750f750bbbeca982`。最终发行和标准矩阵仍须各自验收。

@@ -60,6 +60,47 @@ class L2EconomyTests(unittest.TestCase):
         self.assertEqual(life['inventory']['gold'],1)
         self.assertEqual(world.state['execution']['action_outcomes']['red_1'][-1]['reason'],'HELD_ITEM_CHANGED')
 
+    def test_same_tick_personal_tool_purchases_are_independent_and_not_charged_twice(self):
+        bag={'wooden_sword':1,'shears':1,'iron':20}
+        short={'wooden_sword':1,'shears':1,'iron':9}
+        world=self.world({'red_1':self.player(inventory=bag),
+                          'red_2':self.player(inventory=bag),
+                          'red_3':self.player(inventory=short)})
+        purchase={'product':'pickaxe_1'}
+        send(world,'r0',{'red_1':[req('one','buy',purchase)],
+                         'red_2':[req('two','buy',purchase)],
+                         'red_3':[req('short','buy',purchase)]})
+        world.step(); state=world.state
+        records=state['execution']['request_records']
+        self.assertEqual(records['red_1']['one']['result']['reason'],'OK')
+        self.assertEqual(records['red_2']['two']['result']['reason'],'OK')
+        self.assertEqual(records['red_3']['short']['result']['reason'],'INSUFFICIENT_RESOURCES')
+        for pid in ('red_1','red_2'):
+            player=state['players'][pid]
+            self.assertEqual(player['progression']['pickaxe_tier'],1)
+            self.assertEqual(player['life']['inventory']['pickaxe_1'],1)
+            self.assertEqual(player['life']['inventory']['iron'],10)
+        third=state['players']['red_3']
+        self.assertIsNone(third['progression']['pickaxe_tier'])
+        self.assertEqual(third['life']['inventory']['iron'],9)
+        self.assertNotIn('pickaxe_1',third['life']['inventory'])
+        purchases=[fact['payload'] for fact in world.last_facts if fact['kind']=='item_purchased']
+        self.assertEqual([(item['player_id'],item['cost']) for item in purchases],
+                         [('red_1',10),('red_2',10)])
+        send(world,'r1',{'red_1':[req('again-one','buy',purchase),req('again-two','buy',purchase)],
+                         'red_2':[req('already-owned','buy',purchase)]})
+        world.step(); state=world.state; records=state['execution']['request_records']
+        self.assertEqual(records['red_1']['again-one']['result']['reason'],'GROUP_LIMIT')
+        self.assertEqual(records['red_1']['again-two']['result']['reason'],'GROUP_LIMIT')
+        self.assertEqual(records['red_2']['already-owned']['result']['reason'],'TARGET_LEVEL_CHANGED')
+        for pid in ('red_1','red_2'):
+            self.assertEqual(state['players'][pid]['life']['inventory']['iron'],10)
+            self.assertEqual(state['players'][pid]['life']['inventory']['pickaxe_1'],1)
+        self.assertNotIn('item_purchased',[fact['kind'] for fact in world.last_facts])
+        restored=L2S2EconomyEngine.restore(world.snapshot(),self.defs)
+        world.step(); restored.step()
+        self.assertEqual(world.state,restored.state)
+
     def test_new_purchase_cannot_be_selected_earlier_in_same_tick(self):
         bag={'wooden_sword':1,'shears':1,'iron':4}; world=self.world({'red_1':self.player(inventory=bag)})
         send(world,'r0',{'red_1':[req('select','select_item',{'item':'wool'}),req('buy','buy',{'product':'wool'})]})
@@ -114,6 +155,47 @@ class L2EconomyTests(unittest.TestCase):
         self.assertEqual(state['execution']['action_outcomes']['red_1'][-1]['reason'],'TARGET_INVALIDATED')
         self.assertEqual(state['containers']['red']['inventory'],{'iron':8})
         self.assertNotIn('iron',state['players']['red_1']['life']['inventory'])
+
+    def test_chest_observation_stops_outside_range_and_updates_on_return(self):
+        bag={'wooden_sword':1,'shears':1,'iron':3}
+        world=self.world({'red_1':self.player(-3.1,46),
+                          'red_2':self.player(-5,46,bag)}, {'red':{'iron':7}})
+        match=L2MatchBoundary(world,episode_limit_ticks=4)
+
+        def advance(boundary,round_id,requests):
+            state=boundary.state
+            packets=[{'protocol_version':1,'match_id':state['match_id'],'player_id':pid,
+                      'decision_round_id':round_id,'observed_tick':state['tick'],
+                      'life_index':player['life_index'],'requests':requests.get(pid,[])}
+                     for pid,player in state['players'].items() if player['life']['kind']=='alive']
+            boundary.receive_actions_batch(packets); boundary.seal_round(); boundary.advance()
+
+        match.open_round('r0'); initial=match.observe('red_1')
+        self.assertEqual(initial['accessible_chests'],[{'team_id':'red','inventory':{'iron':7}}])
+        self.assertTrue(initial['action_mask']['actions']['chest_transfer'])
+        deposit={'team_id':'red','direction':'deposit','item':'iron','quantity':3}
+        advance(match,'r0',{'red_1':[req('away','move',{'x':1,'z':0})],
+                            'red_2':[req('deposit','chest_transfer',deposit)]})
+        self.assertEqual(match.state['containers']['red']['inventory'],{'iron':10})
+        snapshot=match.snapshot()
+        restored=L2MatchBoundary.restore(snapshot,self.defs,world_type=L2S2EconomyEngine)
+        match.open_round('r1'); restored.open_round('r1')
+        away=match.observe('red_1'); nearby=match.observe('red_2')
+        self.assertEqual(away,restored.observe('red_1'))
+        self.assertEqual(nearby,restored.observe('red_2'))
+        self.assertEqual(away['accessible_chests'],[])
+        self.assertFalse(away['action_mask']['actions']['chest_transfer'])
+        self.assertEqual(nearby['accessible_chests'],[{'team_id':'red','inventory':{'iron':10}}])
+        self.assertEqual(initial['accessible_chests'],[{'team_id':'red','inventory':{'iron':7}}])
+        returning={'red_1':[req('back','move',{'x':-1,'z':0})]}
+        advance(match,'r1',returning); advance(restored,'r1',returning)
+        self.assertEqual(match.snapshot(),restored.snapshot())
+        match.open_round('r2'); restored.open_round('r2')
+        returned=match.observe('red_1')
+        self.assertEqual(returned,restored.observe('red_1'))
+        self.assertEqual(returned['accessible_chests'],[{'team_id':'red','inventory':{'iron':10}}])
+        self.assertTrue(returned['action_mask']['actions']['chest_transfer'])
+        self.assertEqual(away['accessible_chests'],[])
 
     def test_drop_resource_delay_and_held_item_change(self):
         bag={'wooden_sword':1,'shears':1,'diamond':70}

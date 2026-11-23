@@ -81,6 +81,8 @@ Reveal 的警报与揭隐意图有历史资料，但不能因此猜一个持续�
 | 自然回血周期参考 | 80 tick / 4 秒 | Cuberite，原实现存在饥饿等条件；不是 Hypixel Heal Pool 参数 |
 | 自然回血食物阈值参考 | 18 | 原实现条件参考；不自动引入饥饿状态或默认开启回血 |
 
+项目更新（2026-10-29）：用户已按 [0026](../decisions/0026-l2-experiment-parameters.md) 整表采用 [L2 实验参数](l2-experiment-parameters-v0.1.md)：自然回血在实际损失普通或吸收生命后等待 80 tick，此后每 80 tick 最多恢复 1 普通 HP；不引入饥饿。这个值是已选择的平台实验，不因此证明与 Cuberite 的全部条件或 Hypixel 现服相同；L1 自然回血仍关闭。
+
 再生取值见 [Cuberite 对应实现](https://github.com/cuberite/cuberite/blob/7fd3fa5c9345a3f1b949c0988c4849db00a68486/src/Entities/EntityEffect.cpp)，本次只采用 I/II 的参考值，不把该实现的高等级周期公式推广为完整 Minecraft 规则。吸收量候选见[玩家资料](https://hypixel.net/threads/guide-every-item-in-bedwars.3349356/)；其中“总共回复若干心”的说法存在问题，未采用。
 
 **D01：已经确认的时序会产生明确模拟差异。** 若在 t=0 施加 100 tick 的再生 II，采用首次等待完整 25 tick、有效区间 [0,100)、到期阶段先执行，则触发时刻仅为 25、50、75，共 3 HP（还受上限等限制）。不能同时宣称这套时序一定复现原游戏常见的 4 HP 恢复叙述，也不能悄悄把时长改为 125 tick 补足次数。当前保留用户已确认设计，正式校准时需单独处理这项差异。

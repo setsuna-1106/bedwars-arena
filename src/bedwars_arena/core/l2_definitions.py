@@ -337,7 +337,16 @@ def load_l2_definitions(*, profile_path: str | Path | None = None, map_path: str
 
 
 def require_l2_handlers(definitions):
-    """Fail closed until all enabled L2 handlers and execution limits exist."""
+    """Require the registered definitions supported by the formal L2 entry.
+
+    Other valid bundles can still be used with explicit temporary limits, but
+    have not been registered for the standard match configuration.
+    """
     if not isinstance(definitions, L2Definitions):
         raise L2DefinitionError('Expected L2 definitions')
-    raise L2DefinitionError('L2 handlers and formal execution limits are not yet implemented')
+    # Import lazily: l2_state also imports this module to validate definitions.
+    from .l2_state import l2_definition_ref, load_formal_l2_limits, validate_limits
+
+    limits = validate_limits(load_formal_l2_limits())
+    if l2_definition_ref(definitions) != limits['formal_definition_ref']:
+        raise L2DefinitionError('Definitions are not registered for formal L2 matches')

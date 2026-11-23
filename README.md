@@ -2,13 +2,15 @@
 
 分四个复杂层级建设的 BedWars 多智能体仿真平台，用于外部策略接入、训练与可重复实验：L1 二维核心版、L2 二维扩展版、L3 三维简化版、L4 Hypixel 仿真版。
 
-**当前范围：L1 二维 2v2。** 已实现单资源、三个商品类别、基地与中央资源点、桥面/墙体、基础近战、全局观测、二维回放和最小训练闭环；对应工具拆除材料会返还。完整决定见 [0016](docs/decisions/0016-four-level-platform-and-l1.md)，[实验参数表 v0.1](docs/rules/l1-experiment-parameters-v0.1.md)已采用；[L1 实现规划](docs/l1-implementation-plan.md)的 P0–P9 已完成并记录验收限制。
+**最新 L2 状态（2026-11-23）：** 用户已跳过本次交付的玩家毁床验收，L2 正式入口、回放和最小训练闭环已交付。原标准矩阵审计 **24/24**，20 局平局、4 局淘汰胜利、0 次玩家归属毁床；原始严格验收结果不变。矩阵运行时与当前源码不同，新版尚未运行完整标准局；验证结果与限制见 [L2 交付说明](docs/l2/delivery.md)及[当前状态](docs/l2/current-status.md)。
+
+**L1 已交付范围：二维 2v2。** 已实现单资源、三个商品类别、基地与中央资源点、桥面/墙体、基础近战、全局观测、二维回放和最小训练闭环；对应工具拆除材料会返还。完整决定见 [0016](docs/decisions/0016-four-level-platform-and-l1.md)，[实验参数表 v0.1](docs/rules/l1-experiment-parameters-v0.1.md)已采用；[L1 实现规划](docs/l1-implementation-plan.md)的 P0–P9 已完成并记录验收限制。
 
 现实规则参照已确定为 **Hypixel 的 Minecraft Bed Wars**。后续设计与实现查阅[Hypixel 规则参考](docs/rules/hypixel-bedwars.md)，证据与检索过程见[规则调研](reports/2026-10-25-hypixel-bedwars-rules.md)。L1 已选择自制二维 2v2 实验范围；L4 的目标模式、地图与规则版本仍待确定；第三方 BedWars 项目用于工程参考，其玩法不能直接作为本项目规则标准。
 
-**当前阶段：L1 P9 集成验收已完成（0.1.0.dev0）。** 已可运行、重放二维 2v2 对局，并使用共享参数 PPO 完成跨局采样、更新、冻结评估及检查点恢复。[标准 40 局矩阵](docs/l1/p9-delivery.md)全部在 1100 tick 截断，没有自然胜负；真实浏览器视觉检查仍待完成，训练效果也尚未得到证明。L2–L4 不属于本次交付。
+**L1 P9 集成验收已完成（0.1.0.dev0）。** 已可运行、重放二维 2v2 对局，并使用共享参数 PPO 完成跨局采样、更新、冻结评估及检查点恢复。[标准 40 局矩阵](docs/l1/p9-delivery.md)全部在 1100 tick 截断，没有自然胜负；真实浏览器视觉检查仍待完成，训练效果也尚未得到证明。L2–L4 不属于 L1 交付范围。
 
-**L2 S4–S5 受限机制已实现并验证：** 基线及协议见 [S0](docs/l2/s0-baseline.md)、[S1](docs/l2/s1-protocol.md)，弓箭与 TNT 见 [S4](docs/l2/s4-tnt.md)，陷阱与授权观察见 [S5](docs/l2/s5-traps-visibility.md)。[S3](docs/l2/s3-status.md) 完整联调、S2 普通玩法、自然终局、S6 Runner/训练及正式容量仍未完成；完整 L2 对局入口保持关闭。
+**L2 早期阶段记录：** 基线及协议见 [S0](docs/l2/s0-baseline.md)、[S1](docs/l2/s1-protocol.md)，弓箭与 TNT 见 [S4](docs/l2/s4-tnt.md)，陷阱与授权观察见 [S5](docs/l2/s5-traps-visibility.md)。这些阶段文件保留当时的受限实现状态，最新实现与验收进度以上文和 [L2 当前状态](docs/l2/current-status.md)为准。
 
 ## 快速开始
 
@@ -21,14 +23,20 @@ python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install -e '.[dev]'
 bedwars-arena info
-python scripts/check.py
+python scripts/check.py --without-local-evidence
 ```
+
+干净检出不包含本机 `artifacts/` 证据，因此检查会报告未验证的证据链接；拥有完整本地证据时可省略该选项并严格检查所有链接。
 
 `bedwars-arena --help` 查看入口，`bedwars-arena info --json` 输出实现状态；`bedwars-arena validate-l1 --json` 校验三份定义。`bedwars-arena run-l1 --seed 101 --output artifacts/run-101 --json` 启动标准对局并保存记录；受控预置、批量运行与结果说明见 [P6 Runner](docs/l1/p6-runner.md)。使用 `bedwars-arena replay-l1 artifacts/run-101 --html artifacts/run-101/replay.html` 可校验新版记录并导出离线回放；更多示例见 [P7 重放说明](docs/l1/p7-replay.md)。
 
-可选训练依赖通过 `python -m pip install -e '.[training]'` 安装；训练、恢复与实验边界见 [P8 说明](docs/l1/p8-training.md)，40 局、审计与性能结果见 [P9 交付说明](docs/l1/p9-delivery.md)。`info --json` 中的 `stage: l1_p8` 表示最新已实现的功能工作包；端到端验收结果以 P9 文档为准。
+安装当前源码后，`bedwars-arena run-l2 --output artifacts/l2-game --json` 运行并完整重放一局标准 L2 对局，可能耗时很长。可先用 `bedwars-arena run-l2 --stop-after 3 --output artifacts/l2-prefix --json` 保存有界开局检查点，或用 `--diagnostic --episode-limit 2` 运行并重放短截断诊断；输出目录必须不存在。旧运行时的记录可通过 `replay-l2 --runtime-python` 指定匹配的旧 Python 环境重放，详见 [L2 交付说明](docs/l2/delivery.md)。
 
-本机现有开发环境使用 `source venv/bin/activate`；旧 `.venv` 的安装问题和修复经过见 [P0 定义说明](docs/l1/p0-definitions.md)。
+可选训练依赖通过 `python -m pip install -e '.[training]'` 安装；L1 训练见 [P8 说明](docs/l1/p8-training.md)，L2 训练见 [PPO 最小闭环](docs/l2/s6-training.md)。`info --json` 中的 `stage: l2_s7` 表示 L2 入口已实现；验收范围与限制见交付说明。
+
+本次 PC 迁移准备的独立验收环境及其源码指纹见[交接记录](docs/l2/handoff-2026-11-20.md)。它安装的是固定 wheel，源码变化后须重建；原矩阵记录使用冻结运行时，备选单局使用独立运行时，两者不能混用。历史 Mac 环境的安装问题和修复经过见 [P0 定义说明](docs/l1/p0-definitions.md)。
+
+L2 已确认四队九岛、F1–F7 和 [实验参数 v0.1](docs/rules/l2-experiment-parameters-v0.1.md)；按 [0027](docs/decisions/0027-l2-execution-evaluation-and-f8.md) 采用标准局 20000 tick 外部上限、24 局目标和回放/PPO 联合交付，本次玩家毁床验收豁免见 [0028](docs/decisions/0028-l2-bed-acceptance-waiver.md)。[详细实现规划](docs/l2-implementation-plan.md)及历史[待确认事项](docs/l2-open-decisions.md)保留设计过程。
 
 ## 项目结构与开发
 

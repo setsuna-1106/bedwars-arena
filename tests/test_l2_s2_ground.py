@@ -137,11 +137,11 @@ class L2GroundTests(unittest.TestCase):
     def test_gold_lifetime_limits_base_and_forge_accumulation(self):
         # Phase-level timeline deliberately excludes pickup and other streams;
         # it does not claim that an actual 2500-tick match was simulated.
-        for level,period,expected in ((0,100,24),(1,80,30)):
+        for level,period,expected in ((0,100,24),(1,80,30),(2,60,32)):
             with self.subTest(forge=level):
                 state=self.world().state
                 if level: state['teams']['red']['upgrades']['forge']=level
-                peak=0
+                peak=0; checked_boundaries=set()
                 for tick in range(100,2501,period):
                     state=enter_phase(state,tick,0)
                     due=[ScheduledTask.from_dict(t) for t in state['execution']['pending_tasks']
@@ -153,11 +153,22 @@ class L2GroundTests(unittest.TestCase):
                     task=next(ScheduledTask.from_dict(t) for t in state['execution']['pending_tasks']
                               if t['kind']=='generator_spawn' and t['payload']['generator_id']=='north_gold')
                     self.assertEqual(task.execute_at,tick)
-                    state,_=apply_plan(state,generator_attempt(state,self.defs,task),budget=LIMITS,
-                                       validate=lambda value:validate_l2_state(value,self.defs))
-                    peak=max(peak,sum(e['quantity'] for e in state['entities'].values()
-                                      if e['kind']=='ground_item' and e['source']['source_id']=='north_gold'))
+                    before_spawn=sum(e['quantity'] for e in state['entities'].values()
+                                     if e['kind']=='ground_item' and e['source']['source_id']=='north_gold')
+                    state,facts=apply_plan(state,generator_attempt(state,self.defs,task),budget=LIMITS,
+                                           validate=lambda value:validate_l2_state(value,self.defs))
+                    after_spawn=sum(e['quantity'] for e in state['entities'].values()
+                                    if e['kind']=='ground_item' and e['source']['source_id']=='north_gold')
+                    peak=max(peak,after_spawn)
+                    if level==2 and tick in (1960,2020,2500):
+                        # Reach the cap, skip a full attempt, then expire the
+                        # first item before refilling on the same due tick.
+                        boundary={1960:(31,32,1,2020),2020:(32,32,0,2080),2500:(31,32,1,2560)}[tick]
+                        self.assertEqual((before_spawn,after_spawn,len(facts),
+                                          state['generators']['north_gold']['next_spawn_at']),boundary)
+                        checked_boundaries.add(tick)
                 self.assertEqual(peak,expected)
+                if level==2: self.assertEqual(checked_boundaries,{1960,2020,2500})
 
 
 if __name__=='__main__': unittest.main()

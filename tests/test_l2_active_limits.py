@@ -2,6 +2,7 @@
 from copy import deepcopy
 import json
 import unittest
+from unittest.mock import patch
 
 from bedwars_arena.core.l2_capacity import (ACTIVE_FIELDS, _bytes, execution_active_usage,
                                             pending_feedback_utf8_sizes)
@@ -123,6 +124,54 @@ class L2ActiveLimitTests(unittest.TestCase):
         self.assertFalse(runner.terminated);self.assertFalse(runner.truncated)
         replay=verify_trace(runner.trace(),self.definitions)
         self.assertTrue(replay['failure_reproduced']);self.assertEqual(replay['checked_ticks'],19)
+
+    def test_projectile_and_tnt_creation_limits_are_atomic_and_replayable(self):
+        for kind,capacity,completion_tick in (('arrow','arrows',21),('tnt','tnt',5)):
+            for maximum in (0,1):
+                with self.subTest(entity=kind,maximum=maximum):
+                    inventory={'wooden_sword':1,'shears':1}
+                    inventory.update({'bow':1,'arrow':1} if kind=='arrow' else {'tnt':2})
+                    preset={'players':{'red_1':{
+                        'x':0 if kind=='arrow' else 4.5,'z':0 if kind=='arrow' else .5,
+                        'facing_x':1,'facing_z':0,'inventory':inventory,
+                        'held_item':'bow' if kind=='arrow' else 'tnt'}}}
+                    limits=active_limits();limits['active_limits'][capacity]['count']=maximum
+                    world=self.world(limits,preset)
+                    match=L2MatchBoundary(world,episode_limit_ticks=completion_tick+1,
+                                          decision_interval=completion_tick)
+                    request={'request_id':'fire','kind':'shoot' if kind=='arrow' else 'place_tnt',
+                             'payload':{} if kind=='arrow' else {'x':4,'z':0}}
+                    policies=self.policies()
+                    policies['red_1']=Policy(lambda _obs,n:[request] if n==1 else [])
+                    runner=L2MatchRunner(match,policies,soft_timeout_ms=10000)
+                    previous=[];advance=match.advance
+                    def capture_before_advance():
+                        previous[:]=[match.snapshot()]
+                        return advance()
+                    with patch.object(match,'advance',side_effect=capture_before_advance):
+                        if maximum==0:
+                            with self.assertRaisesRegex(WorldFault,capacity+' active count'):
+                                runner.decision_step()
+                            self.assertEqual(match.snapshot(),previous[0])
+                            self.assertEqual(world.state['tick'],completion_tick-1)
+                            self.assertEqual(runner.failure['stage'],'advance')
+                            self.assertEqual(world.state['players']['red_1']['life']['inventory'][kind],
+                                             1 if kind=='arrow' else 2)
+                            self.assertFalse(any(entity['kind']==kind for entity in world.state['entities'].values()))
+                            with self.assertRaisesRegex(WorldFault,'Faulted'):world.step()
+                            replay=verify_trace(runner.trace(),self.definitions)
+                            self.assertTrue(replay['failure_reproduced'])
+                            self.assertEqual(replay['checked_ticks'],completion_tick-1)
+                        else:
+                            runner.decision_step()
+                            self.assertEqual(world.state['tick'],completion_tick)
+                            self.assertEqual(sum(entity['kind']==kind for entity in world.state['entities'].values()),1)
+                            self.assertEqual(world.state['players']['red_1']['life']['inventory'].get(kind,0),
+                                             0 if kind=='arrow' else 1)
+                            runner.run()
+                            replay=verify_trace(runner.trace(),self.definitions)
+                            self.assertTrue(replay['truncated'])
+                            self.assertEqual(replay['checked_ticks'],completion_tick+1)
 
     def test_pending_feedback_bytes_match_observation_and_fault_before_tick_publish(self):
         world=self.world();match=L2MatchBoundary(world,episode_limit_ticks=3);policies=self.policies()

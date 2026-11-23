@@ -4,6 +4,10 @@ L2 状态更新（2026-10-29）：S1 已实现固定定义、可恢复初始状�
 
 当前进度：P1–P8 的世界、事务、二维运动、动作观测、经济、战斗、Runner、逐 tick 重放、离线回放和最小 PPO 训练已实现，见 [P1](l1/p1-world-foundation.md)、[P2](l1/p2-physics.md)、[P3](l1/p3-actions.md)、[P4](l1/p4-economy.md)、[P5](l1/p5-combat.md)、[P6](l1/p6-runner.md)、[P7](l1/p7-replay.md) 和 [P8](l1/p8-training.md)；[P9](l1/p9-delivery.md) 已完成约定预算的集成验收，40 局标准开局均截断，真实浏览器视觉检查仍待补。下方较早设计条目的“未实现”状态以此更新为准。
 
+L2 工程规划：[详细实现规划](l2-implementation-plan.md)明确共享引擎/档案分派、L2 局部投影与队伍公开引用、世界＋Runner 的完整边界恢复及阶段子工作包；这些是实现安排，尚未落地。
+
+L2 更新：用户已按 [0026](decisions/0026-l2-experiment-parameters.md) 整表采用[实验参数 v0.1](rules/l2-experiment-parameters-v0.1.md)，并按 [0027](decisions/0027-l2-execution-evaluation-and-f8.md) 采用标准外部时限、容量测量、验收目标和 F8 基线。L2 定义、处理器及协议仍未实现；正式容量、模型细节/训练预算、长跑预算与实现批次仍待确定，下文历史讨论以此为准。
+
 L1 P0 已将 profile/map/scenario 的唯一数据源与格式 Schema 放入 Python 包，提供独立版本、哈希及加载校验；此入口不构造世界。动作接收与观测后续已按 P3 接入。见 [P0 定义](l1/p0-definitions.md)。
 
 范围更新（2026-10-27）：按 [0016](decisions/0016-four-level-platform-and-l1.md)建设四个层级，当前先做 L1 二维 2v2。已有通用引擎/物理规则继续适用；L1 显式关闭分享、陷阱、团队升级、容器等机制。L2–L4 细分与共享架构仍需落实；[L1 数值表](rules/l1-experiment-parameters-v0.1.md)已采用；[实现规划](l1-implementation-plan.md)已编制，不改变已实现状态。

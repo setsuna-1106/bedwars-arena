@@ -8,7 +8,7 @@ cd bedwars-arena
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install -e '.[dev]'
-python scripts/check.py
+python scripts/check.py --without-local-evidence
 ```
 
 ## 常用命令
@@ -22,11 +22,11 @@ python -m bedwars_arena info
 python -m build
 ```
 
-也可用 `make install`、`make check`、`make build`；先激活虚拟环境。
+也可用 `make install`、`make check`、`make build`；先激活虚拟环境。`make check` 使用严格模式，需要本地证据完整。
 
-本机此前 `.venv` 的可编辑安装被 macOS 隐藏标记影响，已另建 `venv/` 并完成开发安装；可用 `source venv/bin/activate`。诊断与验证见 [P0 定义说明](docs/l1/p0-definitions.md)。
+本次 PC 迁移的独立验收环境与冻结矩阵环境分别记录在 [L2 交接说明](docs/l2/handoff-2026-11-20.md)。验收环境安装的是固定 wheel，修改源码后须重新构建；不要向运行中的矩阵环境安装新源码。此前 Mac 上 `.venv` 的可编辑安装问题和诊断见 [P0 定义说明](docs/l1/p0-definitions.md)。
 
-`scripts/check.py` 检查 Python 语法、TOML/JSON 格式、Markdown 本地链接，从仓库外运行模块/命令行入口、加载 L1 定义，并执行标准库 unittest。也可单独运行 `python -m unittest discover -s tests -v`。行为测试范围见 [tests/README.md](tests/README.md)。
+`scripts/check.py` 检查 Python 语法、TOML/JSON 格式、Markdown 本地链接，从仓库外运行模块/命令行入口、加载 L1/L2 定义，并执行标准库 unittest。干净检出不包含被忽略的 `artifacts/` 证据，使用上述 `--without-local-evidence` 可跳过缺失的本机证据链接并报告数量，其他链接仍严格检查；有完整本地证据时可省略该选项检查全部链接。也可单独运行 `python -m unittest discover -s tests -v`。行为测试范围见 [tests/README.md](tests/README.md)。
 
 PPO 测试需要可选训练依赖：运行 `python -m pip install -e '.[dev,training]'` 后再执行完整检查。只安装 `.[dev]` 时，L1/L2 的 NumPy 训练测试会明确跳过，其余测试仍运行。
 
