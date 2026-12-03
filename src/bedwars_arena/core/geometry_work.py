@@ -48,6 +48,15 @@ def geometry_work(limit,*,revision=1,shareable=False,join_current=False,extra_li
     finally:_current.reset(token)
 
 
+@contextmanager
+def unmetered_geometry():
+    token = _current.set(None)
+    try:
+        yield
+    finally:
+        _current.reset(token)
+
+
 def charge(kind,count=1,*,since=1):
     meter=_current.get()
     if meter is not None and meter.revision>=since:

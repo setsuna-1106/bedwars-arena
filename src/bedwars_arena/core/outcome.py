@@ -18,9 +18,13 @@ def global_beds(state,task):
 
 
 def team_eliminations(state,definitions,tick):
+    players = state['players'].values()
+    if not any(life['kind']=='eliminated' and life['eliminated_at']==tick
+               for life in (player['life'] for player in players)):
+        return None
     plan=ChangeSet.from_state(state)
-    for team in definitions.map.data['teams']:
-        tid=team['team_id'];members=[p for p in state['players'].values() if p['team_id']==tid]
+    for team in definitions.map._data_view()['teams']:
+        tid=team['team_id'];members=[p for p in players if p['team_id']==tid]
         if (members and all(p['life']['kind']=='eliminated' for p in members) and
                 max(p['life']['eliminated_at'] for p in members)==tick):
             plan.emit(kind='team_eliminated',tick=tick,phase=70,payload={'team_id':tid})

@@ -1044,3 +1044,155 @@ pub unsafe extern "C" fn bedwars_l2_json_object_changes(
     }
     1
 }
+
+
+#[repr(C)]
+pub struct VisibleObjectKeys {
+    kind: Object,
+    item: Object,
+    position: Object,
+    quantity: Object,
+    reference: Object,
+    velocity: Object,
+    x: Object,
+    z: Object,
+}
+
+fn write_safe_ascii(api: &PythonApi, value: Object, out: &mut Vec<u8>) -> Option<()> {
+    if !matches!(api.kind(value), Some(Kind::Str)) {
+        return None;
+    }
+    let bytes = unsafe { api.utf8(value) }?;
+    if !bytes.iter().all(|byte| matches!(byte, 32..=126) && *byte != b'"' && *byte != b'\\') {
+        return None;
+    }
+    out.push(b'"');
+    out.extend_from_slice(bytes);
+    out.push(b'"');
+    Some(())
+}
+
+fn write_visible_number(api: &PythonApi, value: Object, out: &mut Vec<u8>) -> Option<()> {
+    match api.kind(value)? {
+        Kind::Int => {
+            let mut overflow = 0;
+            let number = unsafe { (api.long_value)(value, &mut overflow) };
+            if overflow != 0 {
+                return None;
+            }
+            write!(out, "{number}").ok()
+        }
+        Kind::Float => {
+            let number = unsafe { (api.float_value)(value) };
+            if !number.is_finite() {
+                return None;
+            }
+            let twice = number * 2.0;
+            if twice.abs() <= 2_000.0 && twice == twice.trunc() {
+                if number.is_sign_negative() {
+                    out.push(b'-');
+                }
+                let half_units = twice.abs() as u32;
+                let whole = half_units / 2;
+                let fraction = (half_units % 2) * 5;
+                write!(out, "{whole}.{fraction}").ok()
+            } else {
+                let text = Owned::new(api, unsafe { (api.object_repr)(value) })?;
+                out.extend_from_slice(unsafe { api.utf8(text.as_ptr()) }?);
+                Some(())
+            }
+        }
+        _ => None,
+    }
+}
+
+fn write_visible_point(
+    api: &PythonApi,
+    keys: &VisibleObjectKeys,
+    point: Object,
+    out: &mut Vec<u8>,
+) -> Option<()> {
+    if !matches!(api.kind(point), Some(Kind::Dict)) || unsafe { (api.dict_size)(point) } != 2 {
+        return None;
+    }
+    let (x, z) = unsafe { ((api.dict_get)(point, keys.x), (api.dict_get)(point, keys.z)) };
+    out.extend_from_slice(br#"{"x":"#);
+    write_visible_number(api, x, out)?;
+    out.extend_from_slice(br#","z":"#);
+    write_visible_number(api, z, out)?;
+    out.push(b'}');
+    Some(())
+}
+
+fn encode_visible_objects(api: &PythonApi, keys: &VisibleObjectKeys, rows: Object) -> Option<Vec<u8>> {
+    if !matches!(api.kind(rows), Some(Kind::List)) {
+        return None;
+    }
+    let len = unsafe { (api.list_size)(rows) };
+    let mut out = Vec::with_capacity(96 * len as usize + 2);
+    out.push(b'[');
+    for index in 0..len {
+        let row = unsafe { (api.list_get)(rows, index) };
+        if !matches!(api.kind(row), Some(Kind::Dict)) {
+            return None;
+        }
+        let get = |key| unsafe { (api.dict_get)(row, key) };
+        let kind = get(keys.kind);
+        if !matches!(api.kind(kind), Some(Kind::Str)) {
+            return None;
+        }
+        let name = unsafe { api.utf8(kind) }?;
+        let fields = unsafe { (api.dict_size)(row) };
+        if index != 0 {
+            out.push(b',');
+        }
+        match (name, fields) {
+            (b"ground_item", 5) => {
+                out.extend_from_slice(br#"{"item":"#);
+                write_safe_ascii(api, get(keys.item), &mut out)?;
+                out.extend_from_slice(br#","kind":"ground_item""#);
+            }
+            (b"arrow", 4) => out.extend_from_slice(br#"{"kind":"arrow""#),
+            (b"tnt", 3) => out.extend_from_slice(br#"{"kind":"tnt""#),
+            _ => return None,
+        }
+        out.extend_from_slice(br#","position":"#);
+        write_visible_point(api, keys, get(keys.position), &mut out)?;
+        if name == b"ground_item" {
+            out.extend_from_slice(br#","quantity":"#);
+            write_visible_number(api, get(keys.quantity), &mut out)?;
+        }
+        out.extend_from_slice(br#","reference":"#);
+        write_safe_ascii(api, get(keys.reference), &mut out)?;
+        if name == b"arrow" {
+            out.extend_from_slice(br#","velocity":"#);
+            write_visible_point(api, keys, get(keys.velocity), &mut out)?;
+        }
+        out.push(b'}');
+    }
+    out.push(b']');
+    Some(out)
+}
+
+/// Encode exact private projection objects in canonical JSON field order.
+///
+/// # Safety
+/// The GIL is held, all pointers are valid, and output is a one-element list.
+#[no_mangle]
+pub unsafe extern "C" fn bedwars_l2_encode_visible_objects(
+    api: *const PythonApi,
+    keys: *const VisibleObjectKeys,
+    rows: Object,
+    output: Object,
+) -> i32 {
+    let (api, keys) = unsafe { (&*api, &*keys) };
+    let Some(bytes) = encode_visible_objects(api, keys, rows) else {
+        return 0;
+    };
+    let Some(value) = Owned::new(api, unsafe {
+        (api.bytes_new)(bytes.as_ptr(), bytes.len() as isize)
+    }) else {
+        return 0;
+    };
+    i32::from(unsafe { (api.list_set)(output, 0, value.into_ptr()) } == 0)
+}

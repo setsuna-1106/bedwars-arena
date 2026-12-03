@@ -323,3 +323,36 @@ def owned_json_object_changes():
     """Return a sparse comparison for validated, engine-owned plain objects."""
     path = os.environ.get(_LIBRARY_ENV)
     return _load_object_changes(path) if path else None
+
+
+class _VisibleObjectKeys(ctypes.Structure):
+    _fields_ = [(name, ctypes.py_object) for name in
+                ('kind','item','position','quantity','reference','velocity','x','z')]
+
+
+_VISIBLE_OBJECT_KEYS = ctypes.byref(_VisibleObjectKeys(
+    'kind','item','position','quantity','reference','velocity','x','z'))
+
+
+@lru_cache(maxsize=1)
+def _load_visible_object_encoder(path):
+    loaded = _load_python_library(path)
+    if loaded is None:
+        return None
+    library, api = loaded
+    encode = library.bedwars_l2_encode_visible_objects
+    encode.argtypes = [ctypes.POINTER(_PythonAPI), ctypes.POINTER(_VisibleObjectKeys),
+                       ctypes.py_object, ctypes.py_object]
+    encode.restype = ctypes.c_int32
+
+    def encode_objects(objects):
+        output = [None]
+        return output[0] if encode(api, _VISIBLE_OBJECT_KEYS, objects, output) else None
+
+    return encode_objects
+
+
+def owned_visible_object_encoder():
+    """Bind canonical encoding for the engine's private visible object list."""
+    path = os.environ.get(_LIBRARY_ENV)
+    return _load_visible_object_encoder(path) if path else None

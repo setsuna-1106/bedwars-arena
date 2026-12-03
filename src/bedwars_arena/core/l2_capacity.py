@@ -294,6 +294,15 @@ def _object_size(count,contents):
     return contents+2+max(0,count-1)
 
 
+def _appended_message_items(rows, old_count):
+    """Visit a proven append-only suffix in its original insertion order."""
+    if old_count >= 256 and type(rows) is dict:
+        added_count = len(rows) - old_count
+        if 0 < added_count <= old_count:
+            return reversed(list(islice(reversed(rows.items()), added_count)))
+    return islice(rows.items(), old_count, None)
+
+
 class _HistorySizes:
     """Keep exact JSON lengths for the owned, copy-on-write ledgers."""
 
@@ -307,7 +316,7 @@ class _HistorySizes:
         if previous is not None and parent is previous[0]:
             size,old_count=previous[1],len(parent)
             added=sum(_bytes(key)+1+_bytes(text)
-                      for key,text in islice(rows.items(),old_count,None))
+                      for key,text in _appended_message_items(rows,old_count))
             size+=added+max(0,len(rows)-1)-max(0,old_count-1)
         else:size=_bytes(rows)
         self._messages=(rows,size)

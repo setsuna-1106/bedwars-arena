@@ -42,17 +42,56 @@ fn enters_interior(start: [f64; 2], delta: [f64; 2], block: [i32; 3]) -> bool {
     open_axis(start[1], delta[1], z, z + 1.0).is_some_and(|z| enter.max(z.0) < exit.min(z.1))
 }
 
+struct Observer {
+    position: [f64; 2],
+    near_obstacles: Vec<usize>,
+}
+
+fn prepare_observers(
+    observers: &[[f64; 2]],
+    obstacles: &[[i32; 3]],
+    radius_squared: f64,
+) -> Vec<Observer> {
+    // Every tested sight line ends within the visibility radius. Leave a
+    // whole cell of margin for the distance and endpoint rounding checks.
+    let reach = radius_squared.sqrt() + 1.0;
+    observers
+        .iter()
+        .map(|&position| {
+            let [x, z] = position;
+            let near_obstacles = obstacles
+                .iter()
+                .enumerate()
+                .filter_map(|(i, &[a, b, _])| {
+                    let a = f64::from(a);
+                    let b = f64::from(b);
+                    (a <= x + reach
+                        && x - reach <= a + 1.0
+                        && b <= z + reach
+                        && z - reach <= b + 1.0)
+                        .then_some(i)
+                })
+                .collect();
+            Observer {
+                position,
+                near_obstacles,
+            }
+        })
+        .collect()
+}
+
 fn point_visible(
     target: [f64; 2],
-    observers: &[[f64; 2]],
+    observers: &[Observer],
     obstacles: &[[i32; 3]],
     ignore: Option<usize>,
     radius_squared: f64,
     radius_margin: f64,
     work: &mut Work,
 ) -> Option<bool> {
-    for &start in observers {
+    for observer in observers {
         work.observer_checks += 1;
+        let start = observer.position;
         let delta = [target[0] - start[0], target[1] - start[1]];
         let distance_squared = delta[0] * delta[0] + delta[1] * delta[1];
         if (distance_squared - radius_squared).abs() <= radius_margin {
@@ -62,11 +101,13 @@ fn point_visible(
             continue;
         }
         work.rays += 1;
-        let occluded = obstacles.iter().enumerate().any(|(index, &block)| {
-            work.obstacle_checks += 1;
-            Some(index) != ignore && enters_interior(start, delta, block)
+        // The logical visit count includes earlier obstacles rejected by the
+        // radius bound. Indices still refer to their original scan order.
+        let blocker = observer.near_obstacles.iter().copied().find(|&index| {
+            Some(index) != ignore && enters_interior(start, delta, obstacles[index])
         });
-        if !occluded {
+        work.obstacle_checks += blocker.map_or(obstacles.len(), |index| index + 1);
+        if blocker.is_none() {
             return Some(true);
         }
     }
@@ -98,13 +139,14 @@ fn scan_cells(
     // CPython's float power can round differently from multiplication.
     // Let Python handle pairs close enough to the radius for that to matter.
     let radius_margin = 32.0 * f64::EPSILON * radius_squared.max(1.0);
+    let observers = prepare_observers(observers, obstacles, radius_squared);
     for (&cell, flag) in cells.iter().zip(visible.iter_mut()) {
         let (ignore, bed_checks) = ignored.get(&cell).copied().unwrap_or((None, bed_count));
         work.bed_checks += bed_checks;
         let target = [f64::from(cell[0]) + 0.5, f64::from(cell[1]) + 0.5];
         *flag = u8::from(point_visible(
             target,
-            observers,
+            &observers,
             obstacles,
             ignore,
             radius_squared,
@@ -140,10 +182,11 @@ pub unsafe extern "C" fn bedwars_l2_visible_points(
         queries: count,
         ..Work::default()
     };
+    let observers = prepare_observers(observers, obstacles, radius_squared);
     for (&target, flag) in points.iter().zip(visible) {
         let Some(value) = point_visible(
             target,
-            observers,
+            &observers,
             obstacles,
             None,
             radius_squared,
@@ -292,8 +335,10 @@ pub unsafe extern "C" fn bedwars_l2_visible_cells(
 /// Scan the sorted union of clipped observer rectangles and write visible cells.
 /// # Safety
 /// All pointers refer to disjoint, aligned arrays of their stated sizes. The
-/// rectangle input is nonempty, in map bounds, and the output has `capacity`
-/// cells. There are at most three observers.
+/// rectangle input is nonempty and restricted to the bounded map coordinates
+/// accepted by the caller. The output has room for the complete union. The
+/// obstacles are sorted by coordinate, then by bed order, with a wall last.
+/// There are at most three rectangles and three observers.
 #[no_mangle]
 pub unsafe extern "C" fn bedwars_l2_visible_rectangles(
     rectangles: *const [i32; 4],
@@ -308,41 +353,67 @@ pub unsafe extern "C" fn bedwars_l2_visible_rectangles(
     capacity: usize,
     work: *mut Work,
 ) -> i32 {
-    let rectangles = unsafe { slice::from_raw_parts(rectangles, rectangle_count) };
-    let Some(left) = rectangles.iter().map(|r| r[0]).min() else {
+    let mut ordered = [[0; 4]; 3];
+    let ordered = &mut ordered[..rectangle_count];
+    ordered.copy_from_slice(unsafe { slice::from_raw_parts(rectangles, rectangle_count) });
+    ordered.sort_unstable_by_key(|r| r[2]);
+    let Some(left) = ordered.iter().map(|r| r[0]).min() else {
         return 0;
     };
-    let right = rectangles.iter().map(|r| r[1]).max().unwrap();
-    let bottom = rectangles.iter().map(|r| r[2]).min().unwrap();
-    let top = rectangles.iter().map(|r| r[3]).max().unwrap();
-    let mut cells = Vec::with_capacity(capacity);
-    for x in left..=right {
-        for z in bottom..=top {
-            if rectangles
-                .iter()
-                .any(|r| r[0] <= x && x <= r[1] && r[2] <= z && z <= r[3])
-            {
-                cells.push([x, z]);
-            }
-        }
-    }
-    let mut flags = vec![0; cells.len()];
-    let Some(result) = scan_cells(
-        &cells,
+    let right = ordered.iter().map(|r| r[1]).max().unwrap();
+    let obstacles = unsafe { slice::from_raw_parts(obstacles, obstacle_count) };
+    let observers = prepare_observers(
         unsafe { slice::from_raw_parts(observers, observer_count) },
-        unsafe { slice::from_raw_parts(obstacles, obstacle_count) },
-        bed_count,
+        obstacles,
         radius_squared,
-        &mut flags,
-    ) else {
-        return -1;
-    };
+    );
     let output = unsafe { slice::from_raw_parts_mut(output, capacity) };
+    let margin = 32.0 * f64::EPSILON * radius_squared.max(1.0);
+    let mut result = Work::default();
+    let mut cursor = 0;
     let mut count = 0;
-    for (cell, flag) in cells.into_iter().zip(flags) {
-        if flag == 1 {
-            output[count] = cell;
-            count += 1;
+    for x in left..=right {
+        let mut previous_top = i32::MIN;
+        for &[l, r, bottom, top] in ordered.iter() {
+            if x < l || r < x || top <= previous_top {
+                continue;
+            }
+            for z in bottom.max(previous_top + 1)..=top {
+                let cell = [x, z];
+                while cursor < obstacles.len() && obstacles[cursor][..2] < cell[..] {
+                    cursor += 1;
+                }
+                let mut ignore = None;
+                let mut beds = bed_count;
+                while cursor < obstacles.len() && obstacles[cursor][..2] == cell[..] {
+                    let visit = obstacles[cursor][2];
+                    if ignore.is_none() || visit == 0 {
+                        ignore = Some(cursor);
+                        beds = visit as usize;
+                    }
+                    cursor += 1;
+                }
+                result.queries += 1;
+                result.bed_checks += beds;
+                let target = [f64::from(x) + 0.5, f64::from(z) + 0.5];
+                match point_visible(
+                    target,
+                    &observers,
+                    obstacles,
+                    ignore,
+                    radius_squared,
+                    margin,
+                    &mut result,
+                ) {
+                    Some(true) => {
+                        output[count] = cell;
+                        count += 1;
+                    }
+                    Some(false) => (),
+                    None => return -1,
+                }
+            }
+            previous_top = top;
         }
     }
     unsafe { work.write(result) };
@@ -625,6 +696,55 @@ mod tests {
         assert_eq!(work.observer_checks, 3);
         assert_eq!(work.rays, 3);
         assert_eq!(work.obstacle_checks, 4);
+    }
+
+    #[test]
+    fn rectangle_union_matches_explicit_cells_with_sorted_obstacles() {
+        let rectangles = [[6, 7, -2, -1], [-3, 2, -2, 2], [-1, 4, 0, 3]];
+        let observers = [[-1.25, -0.75], [3.25, 1.125]];
+        let obstacles = [[-3, -2, 2], [-3, -2, 0], [0, 0, 1], [1, 2, 0], [90, 90, 0]];
+        let mut cells = vec![];
+        for x in -3..=7 {
+            for z in -2..=3 {
+                if rectangles
+                    .iter()
+                    .any(|&[l, r, b, t]| l <= x && x <= r && b <= z && z <= t)
+                {
+                    cells.push([x, z]);
+                }
+            }
+        }
+        let mut flags = vec![0; cells.len()];
+        let mut output = vec![[0; 2]; cells.len()];
+        let squared = 32.0;
+        let expected = scan_cells(&cells, &observers, &obstacles, 2, squared, &mut flags).unwrap();
+        let mut work = Work::default();
+        let count = unsafe {
+            bedwars_l2_visible_rectangles(
+                rectangles.as_ptr(),
+                rectangles.len(),
+                observers.as_ptr(),
+                observers.len(),
+                obstacles.as_ptr(),
+                obstacles.len(),
+                2,
+                squared,
+                output.as_mut_ptr(),
+                output.len(),
+                &mut work,
+            )
+        };
+        let visible: Vec<_> = cells
+            .into_iter()
+            .zip(flags)
+            .filter_map(|(cell, flag)| (flag > 0).then_some(cell))
+            .collect();
+        assert_eq!(&output[..count as usize], visible);
+        assert_eq!(work.queries, expected.queries);
+        assert_eq!(work.bed_checks, expected.bed_checks);
+        assert_eq!(work.rays, expected.rays);
+        assert_eq!(work.observer_checks, expected.observer_checks);
+        assert_eq!(work.obstacle_checks, expected.obstacle_checks);
     }
 
     #[test]

@@ -6,7 +6,6 @@ only constructs and validates boundaries; it never exposes a runnable L2 world.
 from copy import deepcopy
 from dataclasses import dataclass
 from functools import lru_cache
-from itertools import islice
 import json
 import math
 from pathlib import Path
@@ -15,11 +14,11 @@ import re
 from threading import Lock
 from uuid import uuid4
 
-from ._l2_data_native import plain_state_json, scan_terrain
+from ._l2_data_native import owned_json_object_changes, plain_state_json, scan_terrain
 from .definitions import _center_box, _inside, _overlap, _rect
 from .geometry_work import (charge, charge_visits, counted, geometry_budget_allows, geometry_delta,
-                            geometry_snapshot, replay_geometry)
-from .l2_capacity import (ACTIVE_FIELDS, HISTORY_FIELDS, TRANSACTION_FIELDS, _EMPTY_FEEDBACK_SIZE, _HistorySizes, add_pending_feedback_fact,
+                            geometry_snapshot, replay_geometry, unmetered_geometry)
+from .l2_capacity import (ACTIVE_FIELDS, HISTORY_FIELDS, TRANSACTION_FIELDS, _EMPTY_FEEDBACK_SIZE, _HistorySizes, _appended_message_items, add_pending_feedback_fact,
                           cached_active_sizes, enforce_active_limits, enforce_history_limits, pending_feedback_base,
                           pending_feedback_utf8_sizes)
 from .l2_definitions import L2Definitions, validate_l2_definitions
@@ -780,6 +779,7 @@ class _ValidatedEntities:
     ids: set
     source_lives: dict
     ground_proofs: dict
+    ground_batches: dict
     work: object
 
 
@@ -984,6 +984,112 @@ def _validate_ground_entity(entity,profile,bounds,beds,ground,cursor,generator_d
     return batch,signature,support_visits
 
 
+def _validate_arrow_spatial(entity, bounds, beds, profile):
+    spatial = entity['spatial']
+    _fields(spatial,('x','z','velocity_x','velocity_z'),'arrow spatial')
+    for coordinate in spatial.values(): _number(coordinate,'arrow coordinate')
+    # A wall built after phase 30 can enclose an in-flight arrow;
+    # the next phase-30 sweep then hits that wall at fraction 0.
+    # Arrow creation itself still checks the launch geometry.
+    if not (bounds[0] <= spatial['x'] < bounds[1] and bounds[2] <= spatial['z'] < bounds[3]) or any(
+        ob[0] < spatial['x'] < ob[1] and ob[2] < spatial['z'] < ob[3]
+        for ob in counted(beds,'validation_obstacle_checks')):
+        raise ValueError('Arrow is outside map or inside obstacle')
+    if not math.isclose(math.hypot(spatial['velocity_x'],spatial['velocity_z']),
+                        profile['arrow']['speed_per_tick'],rel_tol=1e-9,abs_tol=1e-9):
+        raise ValueError('Invalid arrow speed')
+
+
+def _reuse_entity_rows(state, profile, bounds, obstacles, generator_defs, entries,
+                          limits, instances, next_id, prior):
+    """Check changed ground rows and arrow motion against a validated entity set."""
+    # Sparse comparison and proof copying cost more than scanning small maps.
+    if len(prior.source) < 16 or not prior.ground_proofs or prior.work is None:
+        return None
+    compare = owned_json_object_changes()
+    if compare is None:
+        return None
+    cursor = state['execution']['cursor']
+    if ((cursor['tick'], cursor['phase']) > prior.valid_through
+            or not instances.isdisjoint(prior.ids)
+            or any(state['players'][pid]['life_index'] < life for pid, life in prior.source_lives.items())):
+        return None
+    entities = state['entities']
+    changes = compare(entities, prior.source)
+    if not changes or len(prior.ground_proofs) + len(entities) - len(prior.source) > limits['ground_entities']:
+        return None
+
+    ids = prior.ids.copy()
+    proofs = prior.ground_proofs.copy()
+    batches = prior.ground_batches.copy()
+    valid_through = prior.valid_through
+    added_support = 0
+    # Failed speculative checks leave work accounting to the ordinary ordered
+    # scan. It still determines which validation or budget error is reported.
+    with unmetered_geometry():
+        try:
+            for entity_id, entity in changes.items():
+                if type(entity) is not dict or entity.get('entity_id') != entity_id:
+                    return None
+                kind = entity.get('kind')
+                if kind == 'arrow' and entity_id in prior.source:
+                    previous_arrow = prior.source[entity_id]
+                    if (previous_arrow['kind'] != 'arrow' or entity.keys() != previous_arrow.keys()
+                            or entity['created_at'] is not previous_arrow['created_at']
+                            or entity['expires_at'] is not previous_arrow['expires_at']
+                            or entity['source'] is not previous_arrow['source']):
+                        return None
+                    _validate_arrow_spatial(entity, bounds, obstacles.beds, profile)
+                    continue
+                if kind != 'ground_item':
+                    return None
+                previous = proofs.get(entity_id)
+                if previous is None:
+                    if entity_id in prior.source:
+                        return None
+                    _unique_instance(entity_id, ids, next_id, obstacles.terrain.ids)
+                    if entity_id in instances:
+                        return None
+                batch, signature, visits = _validate_ground_entity(
+                    entity, profile, bounds, obstacles.beds, obstacles.terrain.ground,
+                    cursor, generator_defs, entries)
+                if previous is not None:
+                    if (batch, signature) != previous[1:3]:
+                        return None
+                    added_support -= previous[3]
+                if batch in batches:
+                    if batches[batch] != signature:
+                        return None
+                else:
+                    _unique_instance(batch, ids, next_id, obstacles.terrain.ids)
+                    if batch in instances:
+                        return None
+                    batches[batch] = signature
+                proofs[entity_id] = entity, batch, signature, visits
+                valid_through = min(valid_through, (entity['expires_at'], 0))
+                added_support += visits
+        except (KeyError, TypeError, ValueError, OverflowError):
+            return None
+
+    source, old_counts, extra = prior.work
+    counts = old_counts.copy()
+    added = len(entities) - len(prior.source)
+    counts['validation_support_cells'] += added_support
+    if obstacles.beds:
+        counts['validation_obstacle_checks'] += added * len(obstacles.beds)
+    if source.revision >= 3:
+        counts['validation_entity_count_scans'] += added
+        counts['validation_entity_checks'] += added
+        if source.extra_limit is not None:
+            extra += added * 2
+    work = source, counts, extra
+    if not replay_geometry(work, allow_new_scope=True):
+        return None
+    instances.update(ids)
+    return _ValidatedEntities(entities, obstacles, valid_through, ids, prior.source_lives,
+                              proofs, batches, work)
+
+
 def _validate_entities(state, profile, bounds, obstacles, regions, generator_defs, entries,
                        limits, instances, next_id, prior, *, cache):
     entities = state['entities']
@@ -996,6 +1102,12 @@ def _validate_entities(state, profile, bounds, obstacles, regions, generator_def
             and replay_geometry(prior.work, allow_new_scope=True)):
         instances.update(prior.ids)
         return prior
+
+    if cache and same_obstacles and entities is not prior.source:
+        proof = _reuse_entity_rows(state, profile, bounds, obstacles, generator_defs, entries,
+                                      limits, instances, next_id, prior)
+        if proof is not None:
+            return proof
 
     start = geometry_snapshot() if cache else None
     previous_ids = instances.copy() if cache else None
@@ -1029,19 +1141,7 @@ def _validate_entities(state, profile, bounds, obstacles, regions, generator_def
             integer(entity['created_at'],'created_at')
             if entity['created_at'] > now: raise ValueError('Entity created in future')
             if kind == 'arrow':
-                spatial = entity['spatial']
-                _fields(spatial,('x','z','velocity_x','velocity_z'),'arrow spatial')
-                for coordinate in spatial.values(): _number(coordinate,'arrow coordinate')
-                # A wall built after phase 30 can enclose an in-flight arrow;
-                # the next phase-30 sweep then hits that wall at fraction 0.
-                # Arrow creation itself still checks the launch geometry.
-                if not (bounds[0] <= spatial['x'] < bounds[1] and bounds[2] <= spatial['z'] < bounds[3]) or any(
-                    ob[0] < spatial['x'] < ob[1] and ob[2] < spatial['z'] < ob[3]
-                    for ob in counted(beds,'validation_obstacle_checks')):
-                    raise ValueError('Arrow is outside map or inside obstacle')
-                if not math.isclose(math.hypot(spatial['velocity_x'],spatial['velocity_z']),
-                                    profile['arrow']['speed_per_tick'],rel_tol=1e-9,abs_tol=1e-9):
-                    raise ValueError('Invalid arrow speed')
+                _validate_arrow_spatial(entity, bounds, beds, profile)
                 integer(entity['expires_at'],'arrow expiry',1)
                 if entity['expires_at'] != entity['created_at'] + profile['arrow']['expires_after_ticks'] or _past_due(entity['expires_at'],0,cursor):
                     raise ValueError('Invalid arrow lifetime')
@@ -1085,7 +1185,7 @@ def _validate_entities(state, profile, bounds, obstacles, regions, generator_def
 
     if cache:
         return _ValidatedEntities(entities, obstacles, valid_through, instances - previous_ids,
-                                  source_lives, ground_proofs, geometry_delta(start))
+                                  source_lives, ground_proofs, ground_batches, geometry_delta(start))
     return None
 
 
@@ -1447,7 +1547,7 @@ def validate_l2_state(state, definitions, *, boundary=False, _cache=None, _ledge
         else:
             # The private transaction builder only appends new message IDs.
             # Old key bindings, timestamps and cause links are still valid.
-            added=islice(messages.items(),len(prior_messages),None)
+            added=_appended_message_items(messages,len(prior_messages))
             commit_ids=commit_ids.copy(); feedback_events=feedback_events.copy()
     for msg_id,encoded in counted(added,'validation_message_checks',since=3):
         if not isinstance(encoded,str):raise ValueError('Invalid message fingerprint')

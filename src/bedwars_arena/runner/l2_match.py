@@ -16,7 +16,7 @@ import time
 from bedwars_arena.agents.l2_scripts import _stock_observation_reader
 from bedwars_arena.core._l2_data_native import (JsonPreflight, copy_l2_json, copy_l2_projection,
                                               encode_projection_cells, json_preflight,
-                                              owned_json_object_changes)
+                                              owned_json_object_changes, owned_visible_object_encoder)
 from bedwars_arena.core.time import MAX_SAFE_INTEGER, identifier, integer
 from bedwars_arena.core.l2_capacity import _captured_json_size, _chunked_json_size, _json_exceeds_limit
 from bedwars_arena.core.l2_match_engine import L2MatchEngine
@@ -79,7 +79,7 @@ class _VisibleCellEncoding:
         return b'[' + b','.join(parts) + b']'
 
 
-def _projection_hashes(projections, previous_fields=None, *, cells_encoding=None):
+def _projection_hashes(projections, previous_fields=None, *, cells_encoding=None, encode_objects=None):
     """Hash canonical objects, sharing encodings of the frame's immutable fields."""
     encoded={}
     hashes={}
@@ -109,6 +109,8 @@ def _projection_hashes(projections, previous_fields=None, *, cells_encoding=None
                     data=b'[]'
                 elif value is None:
                     data=b'null'
+                elif name=='visible_objects' and encode_objects is not None:
+                    data=encode_objects(value)
             data=encoded[identity]=_encoded_field(value) if data is None else data
         if previous_fields is not None and name in _FRAME_FIELDS:
             current_fields[identity]=value,data
@@ -564,6 +566,7 @@ class L2MatchRunner:
         self._stock_topologies={}
         self._observation_encodings={}
         self._visible_cell_encoding=_VisibleCellEncoding()
+        self._encode_objects=owned_visible_object_encoder()
         self.initial_events=sorted((event for value in state['execution']['seen_messages'].values()
                                     if (event:=json.loads(value))['category']=='fact'),key=lambda event:event['id'])
         self.frames=[]; self.rounds=[]; self.external_inputs=[]; self.snapshots=[]; self.failure=None
@@ -756,7 +759,8 @@ class L2MatchRunner:
                     fallback=_capture_packet({**packet,'requests':self._fallback(pid,round_id)},capture_limit)
                 prepared[pid]=fallback,_capture_fault_original(packet['requests'],capture_limit)
         cells_encoding=(self._visible_cell_encoding if frame is not None and frame._cell_templates is not None else None)
-        hashes=(_projection_hashes(observations,self._observation_encodings,cells_encoding=cells_encoding) if _borrowed else
+        hashes=(_projection_hashes(observations,self._observation_encodings,cells_encoding=cells_encoding,
+                                  encode_objects=self._encode_objects) if _borrowed else
                 {pid:_hash(observations[pid]) for pid in self.roster})
         entry={'observed_tick':tick,'round_id':round_id,'observation_sha256':hashes,
                'batch':encoded,'receipts':None,'replacements':[],'faults':faults}
