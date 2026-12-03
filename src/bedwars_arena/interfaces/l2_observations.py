@@ -1,10 +1,12 @@
 """L2 player projections and complete match-boundary reference persistence."""
+from bisect import bisect_left
 from contextlib import nullcontext
 from copy import deepcopy
 import json
 import math
 
 from bedwars_arena.core._l2_data_native import copy_l2_json
+from bedwars_arena.core._l2_visibility_native import VisibleCellOffsets
 from bedwars_arena.core.l2_state import (L2Boundary, _message_cache, reuse_l2_boundary_validation,
                                         validate_l2_state)
 from bedwars_arena.core.l2_capacity import _json_exceeds_limit
@@ -139,14 +141,24 @@ def _feedback(state,player_id,round_id,*,context=None,_enforce_budget=True,_inde
 
 class _CellTemplates:
     """Keep immutable original cells for one map and current bed layout."""
-    def __init__(self):
+    def __init__(self,bounds):
+        left,bottom,right,top=(bounds[name] for name in ('min_x','min_z','max_x','max_z'))
+        self.area=(right-left)*(top-bottom)
+        self.layout=(left,bottom,top-bottom) if all(-2**31<=value<2**31 for value in
+                                                     (left,bottom,right,top)) else None
         self.bed_layout=None
         self.cells={}
+        self.offset_cells=None
 
-    def for_beds(self,bed_layout):
+    def for_beds(self,bed_layout,*,offsets=False):
         if self.bed_layout!=bed_layout:
             self.bed_layout=bed_layout
             self.cells={}
+            self.offset_cells=None
+        if offsets:
+            if self.offset_cells is None:
+                self.offset_cells=[None]*self.area
+            return self.offset_cells
         return self.cells
 
 
@@ -154,7 +166,7 @@ class L2ObservationFrame:
     """One immutable common boundary projected separately for each player."""
     def __init__(self,definitions,state,references,round_id,*,enabled_actions=(),_borrow_published=False,
                  _eager_observations=False,_validation_cache=None,_prior_cells=None,_static=None,
-                 _cell_templates=None):
+                 _cell_templates=None,_cell_scans=None):
         if not (_borrow_published and reuse_l2_boundary_validation(state,_validation_cache)):
             validate_l2_state(state,definitions,boundary=True,_cache=_validation_cache)
         identifier(round_id,'decision round id')
@@ -171,11 +183,13 @@ class L2ObservationFrame:
         if not _borrow_published or _static is None:
             _static=(definitions.map.data,definitions.profile.data,definitions.scenario.data['players'])
         map_data,self._profile,self._roster=_static
-        self._visibility=L2Visibility(self._state,definitions,_reuse_objects=True,
+        self._cell_templates=_cell_templates if self._feedback_index is not None else None
+        cell_layout=None if self._cell_templates is None else self._cell_templates.layout
+        self._visibility=L2Visibility(self._state,definitions,_reuse_objects=True,_cell_layout=cell_layout,
+                                      _cell_scans=_cell_scans if self._feedback_index is not None else None,
                                       _map=map_data,_radius=self._profile['visibility']['radius_blocks'])
         self._cells_by_team={}
         self._prior_cells=_prior_cells if _borrow_published else None
-        self._cell_templates=_cell_templates if self._feedback_index is not None else None
         self._break_block_scans={}
         self._players_and_objects_by_team={}
         self._own_team_by_id={}
@@ -218,9 +232,9 @@ class L2ObservationFrame:
         visibility=self._visibility
         terrain=self._state['terrain']
         bed_layout=visibility.terrain.beds
-        visible=visibility.cells(team_id)
         if self._cell_templates is not None and visibility.terrain._placed_blocks is not None:
-            return self._owned_team_cells(team_id,visible,bed_layout)
+            return self._owned_team_cells(team_id,visibility._cells(team_id),bed_layout)
+        visible=visibility.cells(team_id)
 
         references=self._references._data['teams'][team_id]['instances']
         cells=[]
@@ -282,6 +296,8 @@ class L2ObservationFrame:
         return cells
 
     def _assemble_owned_cells(self,visible,bed_layout,placed):
+        if isinstance(visible,VisibleCellOffsets):
+            return self._assemble_offset_cells(visible,bed_layout,placed)
         templates=self._cell_templates.for_beds(bed_layout)
         if not placed:
             try:
@@ -309,6 +325,37 @@ class L2ObservationFrame:
                     if first is None:first=len(cells)+1
             cells.append(cell)
         return cells,first
+
+    def _assemble_offset_cells(self,visible,bed_layout,placed):
+        templates=self._cell_templates.for_beds(bed_layout,offsets=True)
+        indices=visible.indices
+        cells=list(map(templates.__getitem__,indices))
+        cold=None in cells
+        if not cold and not placed:
+            return cells,None
+        left,bottom,depth=visible.layout
+        changes={}
+        for x,z,layer,material,reference in placed:
+            offset=(x-left)*depth+z-bottom
+            index=bisect_left(indices,offset)
+            field='ground' if layer=='bridge' else 'wall'
+            changes.setdefault(index,{})[field]={'material':material,'reference':reference}
+        if cold:
+            beds={(x,z):team_id for team_id,x,z in bed_layout}
+            ground=self._visibility.terrain.ground
+            for index,cell in enumerate(cells):
+                if cell is not None:
+                    continue
+                offset=indices[index]
+                x,z=left+offset//depth,bottom+offset%depth
+                cell={'x':x,'z':z,'ground':{'material':'original'} if (x,z) in ground else None,
+                      'wall':None,'bed':beds.get((x,z))}
+                cells[index]=cell
+                if index not in changes:
+                    templates[offset]=cell
+        for index,overlay in changes.items():
+            cells[index]={**cells[index],**overlay}
+        return cells,min(changes)+1 if changes else None
 
     def _project_cells(self,team_id,visible,terrain,beds):
         cells=[]; first=None
@@ -410,6 +457,7 @@ class L2MatchBoundary:
         self._observation_definitions=None
         self._cell_templates=None
         self._cell_projections={}
+        self._cell_scans={}
         self._frame=None;self._last_observation_geometry=None
         current=state['execution']['round']
         if current is not None:
@@ -451,15 +499,16 @@ class L2MatchBoundary:
                                      definitions.scenario.data['players']))
                 self._observation_definitions=cached
                 self._cell_projections.clear()
+                self._cell_scans.clear()
                 bounds=cached[1][0]['bounds']
                 area=(bounds['max_x']-bounds['min_x'])*(bounds['max_z']-bounds['min_z'])
-                self._cell_templates=_CellTemplates() if area<=14_400 else None
+                self._cell_templates=_CellTemplates(bounds) if area<=14_400 else None
             terrain_cache=getattr(self._world,'_terrain_cache',None)
             with terrain_cache.scope() if terrain_cache is not None else nullcontext():
                 frame=L2ObservationFrame(definitions,state,self._references,round_id,
                     enabled_actions=enabled_actions,_borrow_published=True,_eager_observations=eager,
                     _validation_cache=getattr(self._world,'_validation_cache',None),_prior_cells=self._cell_projections,
-                    _static=cached[1],_cell_templates=self._cell_templates)
+                    _static=cached[1],_cell_templates=self._cell_templates,_cell_scans=self._cell_scans)
             return frame,frame._references._checked(state)
         if limit is None:return build(False)
         revision=state['execution_limits'].get('geometry_accounting_revision',1)

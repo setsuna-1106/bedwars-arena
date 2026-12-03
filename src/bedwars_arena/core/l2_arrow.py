@@ -2,7 +2,8 @@
 from copy import deepcopy
 import math
 
-from ._l2_visibility_native import prepare_projectile_sweep, prepare_projectile_targets
+from ._l2_visibility_native import (_configured_library, prepare_projectile_sweep,
+                                    prepare_projectile_targets, scan_projectile_batch)
 from .controls import _outcome
 from .geometry import AABB, Vec2
 from .geometry_work import charge, charge_visits, counted, geometry_budget_allows
@@ -90,22 +91,37 @@ def _exit_time(start,delta,bounds):
 
 class _ArrowTerrain:
     """Prepare one terrain view for the arrows in phase 30."""
-    def __init__(self,map_data):
+    def __init__(self,map_data,arrows=None):
         self._map=map_data
         self._terrain=None
         self._sweep=None
+        self._sweep_ready=False
         self._players=None
         self._targets={}
+        self._arrows=arrows if arrows is not None and 3<=len(arrows)<=64 and _configured_library() is not None else None
+        self._batch=None
+        self._batch_sources=()
 
-    def hit(self,state,start,delta):
+    def _visit_terrain(self,state):
         terrain=Terrain.from_world(state,self._map,_reuse=self._terrain)
         obstacles=terrain.obstacles()
         if terrain is self._terrain:
             charge_visits('obstacle_build',len(obstacles))
             charge('obstacle_sort',len(obstacles))
         else:
-            self._sweep=prepare_projectile_sweep(obstacles)
+            self._sweep=None
+            self._sweep_ready=False
             self._terrain=terrain
+        return terrain,obstacles
+
+    def hit(self,state,start,delta):
+        terrain,obstacles=self._visit_terrain(state)
+        return self._hit_terrain(start,delta,terrain,obstacles)
+
+    def _hit_terrain(self,start,delta,terrain,obstacles):
+        if not self._sweep_ready:
+            self._sweep=prepare_projectile_sweep(obstacles)
+            self._sweep_ready=True
         if self._sweep is not None and geometry_budget_allows(len(obstacles)):
             at=self._sweep(start,delta)
             if not math.isnan(at):
@@ -150,6 +166,82 @@ class _ArrowTerrain:
         roster_index,pid=ids[index]
         return ((at,1,roster_index,pid),)
 
+    def _prepare_batch(self,state,roster,physics,terrain,obstacles):
+        arrows=self._arrows
+        self._arrows=None
+        if len(roster)>16 or any(abs(edge)>2**28 for edge in terrain.bounds):
+            return
+        execution=state['execution']
+        deaths,intents=execution['pending_deaths'],execution['pending_intents']
+        excluded={(row['player_id'],row['life_index']) for row in deaths}
+        excluded.update((row['payload'].get('player_id'),row['payload'].get('life_index'))
+                        for row in intents if row['kind']=='void_death_candidate')
+        players=state['players']
+        half_x,half_z=physics['player_width']/2,physics['player_depth']/2
+        boxes=[]; living=0; teams={}
+        for index, row in enumerate(roster):
+            player=players[row['player_id']]
+            life=player['life']
+            if life['kind']!='alive' or (row['player_id'],player['life_index']) in excluded:
+                boxes.append((0.0,0.0,0.0,0.0))
+                continue
+            pos=life['spatial']; x,z=pos['x'],pos['z']
+            a,b,c,d=x-half_x,x+half_x,z-half_z,z+half_z
+            if not (-2**28<=a<b<=2**28 and -2**28<=c<d<=2**28):
+                return
+            boxes.append((a,b,c,d))
+            flag=1<<index
+            living|=flag
+            team=player['team_id']
+            teams[team]=teams.get(team,0)|flag
+        rays=[]; masks=[]
+        for entity in arrows:
+            pos=entity['spatial']
+            rays.append((pos['x'],pos['z'],pos['velocity_x'],pos['velocity_z']))
+            masks.append(living & ~teams.get(entity['source']['team_id'],0))
+        hits=scan_projectile_batch(obstacles,boxes,terrain.bounds,rays,masks)
+        if hits is not None:
+            self._batch={row['entity_id']:(row,hit) for row,hit in zip(arrows,hits)}
+            self._batch_sources=players,deaths,intents
+
+    def sweep(self,state,entity,start,delta,roster,physics,borrowed):
+        terrain,obstacles=self._visit_terrain(state)
+        if self._arrows is not None:
+            self._prepare_batch(state,roster,physics,terrain,obstacles)
+        if self._batch is not None:
+            players,deaths,intents=self._batch_sources
+            execution=state['execution']
+            cached=self._batch.get(entity['entity_id'])
+            if (cached is not None and cached[0] is entity and players is state['players']
+                    and deaths is execution['pending_deaths'] and intents is execution['pending_intents']):
+                # Results are uncharged until the ordinary per-arrow loop
+                # reaches them. These visits stop at the same exhausted key.
+                charge_visits('obstacle_candidates',len(obstacles))
+                charge_visits('projectile_player_candidates',len(roster))
+                hit=cached[1]
+                if hit.kind<0:
+                    return None
+                target=roster[hit.player]['player_id'] if hit.kind==1 else None
+                return (hit.fraction,hit.kind,hit.player,target)
+        terrain_hit,bounds=self._hit_terrain(start,delta,terrain,obstacles)
+        hits=[] if terrain_hit is None else [(terrain_hit,0,0,None)]
+        target_hits=self.player_hit(state,start,delta,entity['source']['team_id'],roster,physics) if borrowed else None
+        if target_hits is None:
+            for index,row in enumerate(counted(roster,'projectile_player_candidates')):
+                player=state['players'][row['player_id']]
+                if (player['life']['kind']!='alive' or player['team_id']==entity['source']['team_id'] or
+                        _pending_void(state,player)):
+                    continue
+                pos=player['life']['spatial']
+                box=AABB.centered(Vec2(pos['x'],pos['z']),physics['player_width'],physics['player_depth'])
+                at=_point_entry(start,delta,box)
+                if at is not None: hits.append((at,1,index,player['player_id']))
+        else:
+            hits.extend(target_hits)
+        outside=_exit_time(start,delta,bounds)
+        if outside is not None: hits.append((outside,2,0,None))
+        return min(hits) if hits else None
+
 
 def move_arrow(state,definitions,tick,entity_id,*,_terrain=None,_profile=None,_roster=None):
     """Sweep after player motion; walls/beds win ties over player AABBs."""
@@ -162,31 +254,15 @@ def move_arrow(state,definitions,tick,entity_id,*,_terrain=None,_profile=None,_r
     delta=Vec2(spatial['velocity_x'],spatial['velocity_z'])
     if _terrain is None:
         _terrain=_ArrowTerrain(definitions.map._data_view())
-    terrain_hit,bounds=_terrain.hit(state,start,delta)
-    hits=[] if terrain_hit is None else [(terrain_hit,0,0,None)]
-    target_hits=(_terrain.player_hit(state,start,delta,entity['source']['team_id'],roster,profile['physics'])
-                 if _roster is not None else None)
-    if target_hits is None:
-        for index,row in enumerate(counted(roster,'projectile_player_candidates')):
-            player=state['players'][row['player_id']]
-            if (player['life']['kind']!='alive' or player['team_id']==entity['source']['team_id'] or
-                    _pending_void(state,player)):
-                continue
-            pos=player['life']['spatial']; box=AABB.centered(Vec2(pos['x'],pos['z']),
-                profile['physics']['player_width'],profile['physics']['player_depth'])
-            at=_point_entry(start,delta,box)
-            if at is not None: hits.append((at,1,index,player['player_id']))
-    else:
-        hits.extend(target_hits)
-    outside=_exit_time(start,delta,bounds)
-    if outside is not None: hits.append((outside,2,0,None))
+    hit=_terrain.sweep(state,entity,start,delta,roster,profile['physics'],_roster is not None)
     plan=ChangeSet.from_state(state)
-    if not hits:
-        end=start+delta
+    if hit is None:
         updated=deepcopy(entity) if _roster is None else {**entity,'spatial':spatial.copy()}
-        updated['spatial']['x']=end.x; updated['spatial']['z']=end.z; plan.entities[entity_id]=updated
+        updated['spatial']['x']=start.x+delta.x
+        updated['spatial']['z']=start.z+delta.z
+        plan.entities[entity_id]=updated
         return plan
-    at,kind,_,target_id=min(hits)
+    at,kind,_,target_id=hit
     plan.entities[entity_id]=None
     if kind==1:
         target=state['players'][target_id]; source=entity['source']; impulse=delta.normalized()*profile['arrow']['knockback']

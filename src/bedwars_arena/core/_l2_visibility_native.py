@@ -31,6 +31,11 @@ class _ClearMotion(ctypes.Structure):
     _fields_ = [('support_cells', ctypes.c_size_t), ('path', _PathSupport)]
 
 
+
+class _ProjectileBatchHit(ctypes.Structure):
+    _fields_ = [('fraction', ctypes.c_double), ('kind', ctypes.c_int32), ('player', ctypes.c_int32)]
+
+
 def _source_digest(sources):
     digest = sha256()
     for content in sources:
@@ -57,6 +62,10 @@ def _load_library(path):
     scan_rects=library.bedwars_l2_visible_rectangles
     scan_rects.argtypes=[ints,size,doubles,size,ints,size,size,ctypes.c_double,ints,size,ctypes.POINTER(_Work)]
     scan_rects.restype=ctypes.c_int32
+    scan_offsets=library.bedwars_l2_visible_rectangles_offsets
+    scan_offsets.argtypes=[ints,size,doubles,size,ints,size,size,ctypes.c_double,ctypes.c_int32,ctypes.c_int32,
+                           size,ctypes.POINTER(ctypes.c_uint16),size,ctypes.POINTER(_Work)]
+    scan_offsets.restype=ctypes.c_int32
     scan_points=library.bedwars_l2_visible_points
     scan_points.argtypes=[doubles,size,doubles,size,ints,size,ctypes.c_double,
                          ctypes.POINTER(ctypes.c_uint8),ctypes.POINTER(_Work)]
@@ -74,6 +83,10 @@ def _load_library(path):
     projectile_target = library.bedwars_l2_projectile_target
     projectile_target.argtypes = [doubles, size, *([ctypes.c_double] * 4), doubles]
     projectile_target.restype = ctypes.c_ssize_t
+    projectile_batch = library.bedwars_l2_projectile_batch
+    projectile_batch.argtypes = [ints, size, doubles, size, doubles, doubles,
+                                  ctypes.POINTER(ctypes.c_uint16), size, ctypes.POINTER(_ProjectileBatchHit)]
+    projectile_batch.restype = ctypes.c_int32
     pickup_pairs = library.bedwars_l2_pickup_pairs
     pickup_pairs.argtypes = [doubles, size, doubles, size, ctypes.POINTER(ctypes.c_uint16)]
     pickup_pairs.restype = size
@@ -91,6 +104,35 @@ def _configured_library():
 def configured_scanner():
     library = _configured_library()
     return library.bedwars_l2_visible_rectangles if library is not None else None
+
+
+def configured_offset_scanner():
+    library = _configured_library()
+    return library.bedwars_l2_visible_rectangles_offsets if library is not None else None
+
+
+class VisibleCellOffsets:
+    """Owned, coordinate-sorted offsets for a privately projected team grid."""
+    __slots__ = ('layout','indices','_coordinates')
+
+    def __init__(self,layout,result,count):
+        self.layout=layout
+        self.indices=memoryview(result).cast('B').cast('H')[:count]
+        self._coordinates=None
+
+    def __len__(self):
+        return len(self.indices)
+
+    def __eq__(self,other):
+        if isinstance(other,VisibleCellOffsets):
+            return self.layout==other.layout and self.indices==other.indices
+        return NotImplemented
+
+    def coordinates(self):
+        if self._coordinates is None:
+            left,bottom,depth=self.layout
+            self._coordinates=tuple((left+offset//depth,bottom+offset%depth) for offset in self.indices)
+        return self._coordinates
 
 
 def _int_buffer(rows):
@@ -152,7 +194,7 @@ def scan_visible_cells(scan,cells,observers,terrain,radius):
     return tuple(compress(cells,visible)), work
 
 
-def scan_visible_rectangles(scan,rectangles,observers,terrain,radius,*,_packed=None):
+def scan_visible_rectangles(scan,rectangles,observers,terrain,radius,*,_packed=None,_offsets=None):
     """Scan the union of clipped rectangles without constructing Python candidate cells."""
     rectangles=[rect for rect in rectangles if rect[0]<=rect[1] and rect[2]<=rect[3]]
     if not rectangles:return (),_Work()
@@ -164,7 +206,15 @@ def scan_visible_rectangles(scan,rectangles,observers,terrain,radius,*,_packed=N
     if inputs is None:return None
     packed=_int_buffer(rectangles)
     if packed is None:return None
-    result=(ctypes.c_int32*(2*capacity))(); work=_Work()
+    work=_Work()
+    if _offsets is not None:
+        layout,scan_offsets=_offsets
+        result=(ctypes.c_uint16*capacity)()
+        count=scan_offsets(packed,len(rectangles),*inputs,*layout,result,capacity,ctypes.byref(work))
+        if count<0:return None
+        _charge_scan(terrain,work)
+        return VisibleCellOffsets(layout,result,count),work
+    result=(ctypes.c_int32*(2*capacity))()
     count=scan(packed,len(rectangles),*inputs,result,capacity,ctypes.byref(work))
     if count<0:return None
     _charge_scan(terrain,work)
@@ -342,6 +392,25 @@ def prepare_projectile_targets(boxes):
         return None if index < 0 else (index,time.value)
 
     return first_hit
+
+
+
+def scan_projectile_batch(obstacles, boxes, bounds, rays, targets):
+    library = _configured_library()
+    if library is None or len(obstacles) > 14_404 or not 2 <= len(rays) <= 64:
+        return None
+    cells = _int_buffer(key[:2] for key, _ in obstacles)
+    if cells is None:
+        return None
+    bodies = (ctypes.c_double*(4*len(boxes)))(*chain.from_iterable(boxes))
+    boundary = (ctypes.c_double*4)(*bounds)
+    sweeps = (ctypes.c_double*(4*len(rays)))(*chain.from_iterable(rays))
+    masks = (ctypes.c_uint16*len(rays))(*targets)
+    hits = (_ProjectileBatchHit*len(rays))()
+    if not library.bedwars_l2_projectile_batch(cells,len(obstacles),bodies,len(boxes),
+                                              boundary,sweeps,masks,len(rays),hits):
+        return None
+    return hits
 
 
 def scan_pickup_pairs(boxes, items):

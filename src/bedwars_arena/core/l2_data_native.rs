@@ -1369,6 +1369,7 @@ enum SnapshotPath {
     Outcomes,
     References,
     ReferenceTeams,
+    Projection,
     Collection,
     Ledger,
     Leaf,
@@ -1388,6 +1389,7 @@ impl SnapshotPath {
             (Execution, b"round_history" | b"seen_messages") => Ledger,
             (Execution, b"pending_tasks") => Collection,
             (References, b"teams") => ReferenceTeams,
+            (Projection, b"visible_cells" | b"visible_objects") => Collection,
             (Requests | Outcomes, _) => Collection,
             _ => Leaf,
         }
@@ -1854,4 +1856,154 @@ pub unsafe extern "C" fn bedwars_l2_encode_snapshot(
     encoder.source = value as usize;
     encoder.size = json.bytes.len();
     1
+}
+
+/// Render the canonical byte strings of one immutable projection batch.
+///
+/// # Safety
+/// The GIL is held, pointers are valid, output has one list slot per player,
+/// and the caller retains the last successful raw projection batch.
+#[no_mangle]
+pub unsafe extern "C" fn bedwars_l2_encode_projections(
+    api: *const PythonApi,
+    encoder: *mut SnapshotEncoder,
+    projections: Object,
+    prior: Object,
+    limit: usize,
+    output: Object,
+) -> i32 {
+    let (api, encoder) = unsafe { (&*api, &mut *encoder) };
+    if !matches!(api.kind(projections), Some(Kind::Dict)) {
+        return 0;
+    }
+    let count = unsafe { (api.dict_size)(projections) };
+    if count > 64 || count != unsafe { (api.list_size)(output) } {
+        return 0;
+    }
+    let empty = HashMap::new();
+    let (prior, fields) =
+        if prior as usize == encoder.source && matches!(api.kind(prior), Some(Kind::Dict)) {
+            (prior, &encoder.fields)
+        } else {
+            (null_mut(), &empty)
+        };
+    let mut next = HashMap::with_capacity(fields.len());
+    let mut pos = 0;
+    let (mut key, mut projection) = (null_mut(), null_mut());
+    let mut index = 0;
+    let mut json = SnapshotJson::new(limit);
+    while unsafe { (api.dict_next)(projections, &mut pos, &mut key, &mut projection) } != 0 {
+        if !matches!(api.kind(key), Some(Kind::Str)) {
+            return 0;
+        }
+        let old = if prior.is_null() {
+            null_mut()
+        } else {
+            unsafe { (api.dict_get)(prior, key) }
+        };
+        json.bytes.clear();
+        if snapshot_object(
+            api, projection, old, SnapshotPath::Projection, fields, &mut next, &mut json,
+        )
+        .is_none()
+        {
+            return 0;
+        }
+        let Some(bytes) = Owned::new(api, unsafe {
+            (api.bytes_new)(json.bytes.as_ptr(), json.bytes.len() as isize)
+        }) else {
+            return 0;
+        };
+        if unsafe { (api.list_set)(output, index, bytes.into_ptr()) } != 0 {
+            return 0;
+        }
+        index += 1;
+    }
+    encoder.fields = next;
+    encoder.source = projections as usize;
+    1
+}
+
+fn request_size_difference(
+    api: &PythonApi,
+    value: Object,
+    prior: Object,
+    depth: usize,
+    limit: usize,
+) -> Option<isize> {
+    if value == prior {
+        return Some(0);
+    }
+    let measure = |item: Object| {
+        if item.is_null() {
+            Some(0)
+        } else {
+            isize::try_from(json_utf8_size::<true>(api, item, depth, limit)?).ok()
+        }
+    };
+    if depth >= MAX_DEPTH
+        || !matches!(api.kind(value), Some(Kind::Dict))
+        || !matches!(api.kind(prior), Some(Kind::Dict))
+    {
+        return measure(value)?.checked_sub(measure(prior)?);
+    }
+    let len = unsafe { (api.dict_size)(value) };
+    let old_len = unsafe { (api.dict_size)(prior) };
+    // Every JSON object entry needs at least a quoted key and a separator.
+    if len as usize > limit / 3 {
+        return None;
+    }
+    let punctuation = |count: isize| count.checked_add(count.saturating_sub(1).max(0));
+    let mut delta = punctuation(len)?.checked_sub(punctuation(old_len)?)?;
+    let mut matched = 0;
+    let (mut pos, mut key, mut child) = (0, null_mut(), null_mut());
+    while unsafe { (api.dict_next)(value, &mut pos, &mut key, &mut child) } != 0 {
+        if !matches!(api.kind(key), Some(Kind::Str)) {
+            return None;
+        }
+        let old = unsafe { (api.dict_get)(prior, key) };
+        if old.is_null() {
+            delta = delta.checked_add(isize::try_from(json_string_size(api, key)?).ok()?)?;
+        } else {
+            matched += 1;
+        }
+        delta = delta.checked_add(request_size_difference(api, child, old, depth + 1, limit)?)?;
+        // If so much changed data was visited, the ordinary streamed
+        // check is the bounded fallback, including later key removals.
+        if delta > 0 && delta as usize > limit {
+            return None;
+        }
+    }
+    if matched != old_len {
+        pos = 0;
+        while unsafe { (api.dict_next)(prior, &mut pos, &mut key, &mut child) } != 0 {
+            if unsafe { (api.dict_get)(value, key) }.is_null() {
+                delta = delta.checked_sub(isize::try_from(json_string_size(api, key)?).ok()?)?;
+                let old = json_utf8_size::<true>(api, child, depth + 1, limit)?;
+                delta = delta.checked_sub(isize::try_from(old).ok()?)?;
+            }
+        }
+    }
+    Some(delta)
+}
+
+/// Measure plain request history by subtracting the prior encoding's replaced
+/// fields. An unsupported graph or an over-budget result returns -1.
+///
+/// # Safety
+/// The GIL is held and the pointers are live. Prior is validated, immutable
+/// engine JSON with the exact canonical UTF-8 size supplied by the caller.
+#[no_mangle]
+pub unsafe extern "C" fn bedwars_l2_request_history_size(
+    api: *const PythonApi,
+    value: Object,
+    prior: Object,
+    old_size: isize,
+    limit: usize,
+) -> isize {
+    let api = unsafe { &*api };
+    request_size_difference(api, value, prior, 0, limit.max(old_size.max(0) as usize))
+        .and_then(|delta| old_size.checked_add(delta))
+        .filter(|size| *size >= 0 && (*size as usize) <= limit)
+        .unwrap_or(-1)
 }

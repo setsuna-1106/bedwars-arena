@@ -45,7 +45,11 @@ class L2S4Engine(L2S3Engine):
             if not entities: return work
             # Moving an arrow updates only the entity and damage intents, so
             # every arrow can borrow this phase's unchanged terrain and beds.
-            handler=partial(move_arrow,_terrain=_ArrowTerrain(self.definitions.map._data_view()),
+            previous=self._validation_cache.json_state
+            borrowed=(previous is not None and self._state['entities'] is previous['entities']
+                      and self._state['players'] is previous['players'])
+            terrain=_ArrowTerrain(self.definitions.map._data_view(),entities if borrowed else None)
+            handler=partial(move_arrow,_terrain=terrain,
                             _profile=self.definitions.profile._data_view(),_roster=self.definitions.scenario._data_view()['players'])
             candidates=[(handler,e['entity_id']) for e in entities]
         elif phase in (35,45):

@@ -1295,6 +1295,54 @@ def _validate_scene_generators(generators, definitions, at, instances, next_id, 
     return generators,valid_through,ids
 
 
+def _task_binding(task, raw, cancelled):
+    if task.task_id in cancelled:
+        return None
+    payload=raw['payload']
+    fields=_TASK_FIELDS[task.kind]
+    if len(payload)!=len(fields):
+        return None
+    values=tuple(payload.get(name,_UNSET) for name in fields)
+    if any(value is _UNSET or type(value) in (dict,list) for value in values):
+        return None
+    return task.kind, task.execute_at, values
+
+
+def _indexed_task_bindings(rows, prior_rows, prior_index, cancelled):
+    """Reuse the ordered queue's validated task bindings by raw row identity."""
+    cancelled=set(cancelled)
+    if prior_index is None:
+        bindings={}
+        mandatory={'global_bed_destruction':[],'game_end':[]}
+        removed=()
+        added=rows.keys()
+    else:
+        bindings, earlier_mandatory=prior_index
+        bindings=bindings.copy()
+        mandatory={kind:items.copy() for kind,items in earlier_mandatory.items()}
+        removed=prior_rows.keys()-rows.keys()
+        added=rows.keys()-prior_rows.keys()
+    for key in removed:
+        raw,(_,task)=prior_rows[key]
+        if task.kind in mandatory:
+            mandatory[task.kind].remove(task)
+        binding=_task_binding(task,raw,cancelled)
+        if binding is not None:
+            retained=bindings[binding]-1
+            if retained:
+                bindings[binding]=retained
+            else:
+                del bindings[binding]
+    for key in added:
+        raw,(_,task)=rows[key]
+        if task.kind in mandatory:
+            mandatory[task.kind].append(task)
+        binding=_task_binding(task,raw,cancelled)
+        if binding is not None:
+            bindings[binding]=bindings.get(binding,0)+1
+    return bindings,mandatory
+
+
 def validate_l2_state(state, definitions, *, boundary=False, _cache=None, _ledger_parent=None):
     """Validate L2 values and references before a boundary or transaction is published."""
     if _cache is not None and _cache.definition_data is not None and _cache.definition_data[0] is not definitions:
@@ -1536,6 +1584,7 @@ def validate_l2_state(state, definitions, *, boundary=False, _cache=None, _ledge
     prior_messages=previous_execution['seen_messages'] if forward else None
     prior_ledger=(_cache.ledger if prior_messages is not None and
                   (messages is prior_messages or _ledger_parent is prior_messages) else None)
+    appended_ids = appended_commits = None
     if prior_ledger is None:
         facts=0; commit_ids=set(); feedback_events=[]
         added=messages.items()
@@ -1552,17 +1601,22 @@ def validate_l2_state(state, definitions, *, boundary=False, _cache=None, _ledge
             # Old key bindings, timestamps and cause links are still valid.
             added=_appended_message_items(messages,len(prior_messages))
             commit_ids=commit_ids.copy(); feedback_events=feedback_events.copy()
+            appended_ids, appended_commits = set(), set()
     for msg_id,encoded in counted(added,'validation_message_checks',since=3):
         if not isinstance(encoded,str):raise ValueError('Invalid message fingerprint')
         message_id,category,commit_id,cause_id,happened_at,kind,created_at,message_phase,_=_inspect_ledger_message(encoded)
         if message_id!=msg_id or not ID_PATTERN.fullmatch(msg_id) or int(msg_id[1:],16)>=next_id:
             raise ValueError('Invalid message ledger')
+        if appended_ids is not None:
+            appended_ids.add(msg_id)
         if category=='fact':
             if (happened_at,message_phase)>at:raise ValueError('L2 fact lies in the future of the execution cursor')
             facts+=1
             if not ID_PATTERN.fullmatch(commit_id) or int(commit_id[1:],16)>=next_id:
                 raise ValueError('Invalid commit ID')
             commit_ids.add(commit_id)
+            if appended_commits is not None:
+                appended_commits.add(commit_id)
             if kind in ('melee_hit','arrow_hit','tnt_hit','trap_triggered'):
                 feedback_events.append((happened_at,encoded))
                 if feedback_since<happened_at<=now:
@@ -1585,14 +1639,34 @@ def validate_l2_state(state, definitions, *, boundary=False, _cache=None, _ledge
     # The key view can compare the smaller collection without walking the
     # entire message history. Preserve iteration behavior for custom JSON types.
     messages_disjoint = messages.keys().isdisjoint if plain_json else lambda ids: ids.isdisjoint(messages)
-    if (execution['log_cursor']!=facts or not messages_disjoint(instances) or not messages_disjoint(terrain.ids) or
-            not commit_ids.isdisjoint(instances) or not commit_ids.isdisjoint(terrain.ids) or not messages_disjoint(commit_ids)):
-        raise ValueError('Invalid fact count or ID collision')
+    if prior_ledger is None or not plain_json:
+        if (execution['log_cursor']!=facts or not messages_disjoint(instances) or not messages_disjoint(terrain.ids) or
+                not commit_ids.isdisjoint(instances) or not commit_ids.isdisjoint(terrain.ids) or
+                not messages_disjoint(commit_ids)):
+            raise ValueError('Invalid fact count or ID collision')
+    else:
+        # Reuse the disjoint sets from the validated prefix wherever the
+        # current scene or terrain has kept its identifiers.
+        prior_scene = _cache.scene
+        if prior_scene is None or instances is not prior_scene.ids:
+            messages_to_check = messages_disjoint
+            commits_to_check = commit_ids
+        else:
+            messages_to_check = (appended_ids or set()).isdisjoint
+            commits_to_check = appended_commits or set()
+        if (execution['log_cursor'] != facts
+                or not messages_to_check(instances) or not commits_to_check.isdisjoint(instances)
+                or (terrain is not _cache.terrain and
+                    (not messages_disjoint(terrain.ids) or not commit_ids.isdisjoint(terrain.ids)))
+                or (appended_ids is not None and
+                    (not terrain.ids.isdisjoint(appended_ids) or not terrain.ids.isdisjoint(appended_commits)
+                     or not commit_ids.isdisjoint(appended_ids) or not messages_disjoint(appended_commits)))):
+            raise ValueError('Invalid fact count or ID collision')
     raw_tasks = execution['pending_tasks']
     task_data = (_cache.tasks if previous is not None and raw_tasks is previous['execution']['pending_tasks']
                  else None)
     proven_tasks=task_data is not None
-    task_rows = _cache.task_rows if _cache is not None and plain_json else None
+    task_rows = prior_task_rows = _cache.task_rows if _cache is not None and plain_json else None
     if task_data is None:
         task_data = []
         reused = task_rows
@@ -1638,31 +1712,28 @@ def validate_l2_state(state, definitions, *, boundary=False, _cache=None, _ledge
             if due<at or boundary and due==at:raise ValueError('Invalid task time or ledger')
             if task.kind not in task_phases or task.phase!=task_phases[task.kind]:
                 raise ValueError('Unsupported L2 task or phase')
-    task_index=(_cache.task_index if plain_json and proven_tasks and
-                execution['cancelled'] is previous_execution['cancelled'] else None)
-    same_task_bindings = plain_json and task_index is not None
-    if task_index is None:
+    prior_bindings = (_cache.task_index if task_rows is not None and previous_execution is not None and
+                      execution['cancelled'] is previous_execution['cancelled'] else None)
+    same_task_bindings = prior_bindings is not None and proven_tasks
+    if task_rows is not None:
+        task_index = (prior_bindings if same_task_bindings else
+                      _indexed_task_bindings(task_rows,prior_task_rows,prior_bindings,execution['cancelled']))
+        active_tasks,mandatory=task_index
+
+        def has_task(kind,due,*values):
+            return (kind,due,values) in active_tasks
+    else:
+        task_index=None
         active_tasks={};mandatory={'global_bed_destruction':[],'game_end':[]}
         cancelled=set(execution['cancelled'])
         for task,raw in zip(tasks,raw_tasks):
             if task.kind in mandatory:mandatory[task.kind].append(task)
             if task.task_id not in cancelled:
                 payload=raw['payload'] if plain_json else task.payload
-                key=(task.kind,task.execute_at)
-                if plain_json:
-                    fields=_TASK_FIELDS[task.kind]
-                    if len(payload)==len(fields):
-                        values=tuple(payload.get(name,_UNSET) for name in fields)
-                        if all(value is not _UNSET and type(value) not in (dict,list) for value in values):
-                            active_tasks.setdefault(key,set()).add(values)
-                else:
-                    active_tasks.setdefault(key,[]).append(payload)
-        task_index=active_tasks,mandatory
-    else:
-        active_tasks,mandatory=task_index
-    def has_task(kind,due,*values):
-        matches=active_tasks.get((kind,due),())
-        return (values if plain_json else dict(zip(_TASK_FIELDS[kind],values))) in matches
+                active_tasks.setdefault((task.kind,task.execute_at),[]).append(payload)
+
+        def has_task(kind,due,*values):
+            return dict(zip(_TASK_FIELDS[kind],values)) in active_tasks.get((kind,due),())
     # Matching depends on the active queue and each collection's contents.
     # Task deadlines and mandatory schedule conditions still depend on time.
     if not same_task_bindings or state['generators'] is not previous['generators']:
@@ -1777,6 +1848,43 @@ def reuse_l2_boundary_validation(state,cache):
     """Account for an observation of the exact boundary already validated by the engine."""
     return (cache is not None and cache.boundary and cache.json_state is state and
             replay_geometry(cache.validation_work,allow_new_scope=True))
+
+
+def reuse_l2_flat_input(candidate, previous, cache):
+    """Publish request rows constructed by the owned, fresh-packet receiver."""
+    if (cache.json_state is not previous or not cache.boundary or cache.accepted_requests is None
+            or geometry_snapshot() is not None or candidate['tick'] >= MAX_SAFE_INTEGER):
+        return False
+    execution, old = candidate['execution'], previous['execution']
+    if execution['revision'] > MAX_SAFE_INTEGER:
+        return False
+    limits = candidate['execution_limits']
+    records, earlier = execution['request_records'], old['request_records']
+    total = len(execution['seen_messages']) + sum(map(len, records.values()))
+    if total > limits['seen_messages_and_requests']:
+        raise ValueError('Message/request ledger budget exceeded')
+    if limits['schema_version'] >= 2:
+        enforce_history_limits(execution,limits['history_limits'],_previous=old,_sizes=cache.history_sizes)
+    if limits['schema_version'] >= 3:
+        active = cached_active_sizes(candidate,limits['active_limits'],limits['ground_units'],cache.active_sizes)
+        if active is None:
+            return False
+        cache.active_sizes = active
+
+    # The receiver has appended accepted records and their pending tasks in
+    # canonical order. Accepted requests have no processed tick and add no
+    # feedback to this observation window.
+    accepted = cache.accepted_requests.copy()
+    for pid, rows in records.items():
+        prior = earlier.get(pid)
+        if rows is not prior:
+            suffix = _appended_message_items(rows,len(prior) if prior is not None else 0)
+            accepted[pid] = accepted.get(pid, ()) + tuple(request_id for request_id,_ in suffix)
+    cache.accepted_requests = accepted
+    cache.json_state = candidate
+    cache.validation_work = None
+    cache.execution_work = None
+    return True
 
 
 def reuse_l2_round_update(candidate, cache):

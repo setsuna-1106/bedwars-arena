@@ -1,16 +1,22 @@
 """L2 visibility, information isolation and opaque-reference recovery."""
 
 from copy import deepcopy
+from unittest.mock import patch
 import json
 import unittest
 
+from bedwars_arena.core._l2_visibility_native import configured_offset_scanner, scan_visible_cells
+from bedwars_arena.core.geometry import Vec2
+from bedwars_arena.core.geometry_work import geometry_work
 from bedwars_arena.core.l2_definitions import load_l2_definitions
 from bedwars_arena.core.l2_state import L2Boundary
 from bedwars_arena.core.messages import ScheduledTask
+from bedwars_arena.core.terrain import Terrain
 from bedwars_arena.core.transactions import ChangeSet
 from bedwars_arena.interfaces.l2_observations import L2MatchBoundary, L2ObservationFrame
 from bedwars_arena.interfaces.l2_feedback import public_reason
 from bedwars_arena.interfaces.l2_public_refs import PublicReferenceState
+from bedwars_arena.interfaces.l2_visibility import L2Visibility
 
 
 LIMITS = {'schema_version':1,'purpose':'temporary_test','active_scheduled_tasks':512,
@@ -114,10 +120,79 @@ class VisibilityTests(unittest.TestCase):
         first=frame.observe('red_1');other=frame.observe('red_2')
         first['teammates'][0]['inventory'].clear()
         first['static_map']['teams'].clear()
+        first['visible_cells'][0]['ground']={'material':'wood'}
         first['visible_cells'].clear()
         self.assertTrue(other['static_map']['teams'])
-        self.assertTrue(frame.observe('red_1')['visible_cells'])
+        self.assertEqual(frame.observe('red_1')['visible_cells'], other['visible_cells'])
+        self.assertNotEqual(other['visible_cells'][0]['ground'], {'material':'wood'})
         self.assertTrue(world.state['players']['red_1']['life']['inventory'])
+
+    def test_reused_ray_preserves_ignore_and_obstacle_budget(self):
+        terrain=Terrain(frozenset(),frozenset({(0,2),(1,0)}),(),(-5,5,-5,5))
+        start,end=Vec2(0.5,0.5),Vec2(1.5,0.5)
+        cache={}
+        self.assertFalse(terrain.line_of_sight(start,end,_cache=cache))
+        self.assertTrue(terrain.line_of_sight(start,end,ignore=(1,0,'wall',''),_cache=cache))
+        self.assertFalse(terrain.line_of_sight(start,end,_cache=cache))
+
+        for limit in (1,2):
+            reports=[]
+            for reuse in (None,cache):
+                with geometry_work(limit) as meter:
+                    if limit==1:
+                        with self.assertRaisesRegex(ValueError,'geometry work budget exceeded'):
+                            terrain.line_of_sight(start,end,_cache=reuse)
+                    else:
+                        self.assertFalse(terrain.line_of_sight(start,end,_cache=reuse))
+                reports.append(meter.report())
+            self.assertEqual(reports[0],reports[1])
+
+    def test_native_scan_leaves_an_insufficient_budget_to_python(self):
+        terrain=Terrain(frozenset(),frozenset({(1,0)}),(),(-5,5,-5,5))
+        def unexpected_scan(*_):
+            self.fail('Native scan ran even though its work bound did not fit')
+        with geometry_work(4) as meter:
+            result=scan_visible_cells(unexpected_scan,[(1,0)],[Vec2(0.5,0.5)],terrain,12)
+        self.assertIsNone(result)
+        self.assertEqual(meter.total,0)
+        self.assertIsNone(terrain._obstacles)
+
+    def test_offset_scan_and_reuse_match_coordinates_and_budget_stops(self):
+        if configured_offset_scanner() is None:
+            self.skipTest('optional Rust visibility library is not configured')
+        world,block=self.wall_world()
+        state=world.state
+        layout=(-60,-60,120)
+        cache={}
+
+        def scan(limit,*,offsets=None,cache=None):
+            visibility=L2Visibility(state,self.definitions,_cell_layout=offsets,_cell_scans=cache)
+            with geometry_work(limit) as meter:
+                try:
+                    outcome=visibility.cells('red')
+                except ValueError as error:
+                    outcome=str(error)
+            return outcome,meter.report()
+
+        plain=scan(100_000)
+        self.assertEqual(scan(100_000,offsets=layout,cache=cache),plain)
+        self.assertIn('red',cache)
+        with patch('bedwars_arena.interfaces.l2_visibility.scan_visible_rectangles',
+                   side_effect=AssertionError('exact cached scan should not invoke the scanner')):
+            self.assertEqual(scan(100_000,offsets=layout,cache=cache),plain)
+        total=plain[1]['total']
+        for budget in (0,1,500,519,520,1500,total-1,total):
+            with self.subTest(budget=budget):
+                self.assertEqual(scan(budget,offsets=layout,cache=cache),scan(budget))
+        moved=deepcopy(state)
+        moved['players']['red_1']['life']['spatial'].update(x=4,z=48)
+        with geometry_work(100_000):
+            fresh=L2Visibility(moved,self.definitions).cells('red')
+        with geometry_work(100_000):
+            actual=L2Visibility(moved,self.definitions,_cell_layout=layout,_cell_scans=cache).cells('red')
+        self.assertEqual(fresh,actual)
+        with geometry_work(100_000):
+            self.assertIn(block,L2Visibility(state,self.definitions,_cell_layout=layout).dynamic_instances('red'))
 
     def test_visible_arrow_references_do_not_depend_on_internal_creation_order(self):
         arrows=[{'kind':'arrow','player_id':'red_1','x':0,'z':46,'direction_x':1,'direction_z':0},

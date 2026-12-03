@@ -332,46 +332,26 @@ pub unsafe extern "C" fn bedwars_l2_visible_cells(
     0
 }
 
-/// Scan the sorted union of clipped observer rectangles and write visible cells.
-/// # Safety
-/// All pointers refer to disjoint, aligned arrays of their stated sizes. The
-/// rectangle input is nonempty and restricted to the bounded map coordinates
-/// accepted by the caller. The output has room for the complete union. The
-/// obstacles are sorted by coordinate, then by bed order, with a wall last.
-/// There are at most three rectangles and three observers.
-#[no_mangle]
-pub unsafe extern "C" fn bedwars_l2_visible_rectangles(
-    rectangles: *const [i32; 4],
-    rectangle_count: usize,
-    observers: *const [f64; 2],
-    observer_count: usize,
-    obstacles: *const [i32; 3],
-    obstacle_count: usize,
+fn scan_rectangles(
+    rectangles: &[[i32; 4]],
+    observers: &[[f64; 2]],
+    obstacles: &[[i32; 3]],
     bed_count: usize,
     radius_squared: f64,
-    output: *mut [i32; 2],
-    capacity: usize,
-    work: *mut Work,
-) -> i32 {
+    mut visible: impl FnMut([i32; 2]),
+) -> Option<Work> {
     let mut ordered = [[0; 4]; 3];
-    let ordered = &mut ordered[..rectangle_count];
-    ordered.copy_from_slice(unsafe { slice::from_raw_parts(rectangles, rectangle_count) });
+    let ordered = &mut ordered[..rectangles.len()];
+    ordered.copy_from_slice(rectangles);
     ordered.sort_unstable_by_key(|r| r[2]);
     let Some(left) = ordered.iter().map(|r| r[0]).min() else {
-        return 0;
+        return Some(Work::default());
     };
     let right = ordered.iter().map(|r| r[1]).max().unwrap();
-    let obstacles = unsafe { slice::from_raw_parts(obstacles, obstacle_count) };
-    let observers = prepare_observers(
-        unsafe { slice::from_raw_parts(observers, observer_count) },
-        obstacles,
-        radius_squared,
-    );
-    let output = unsafe { slice::from_raw_parts_mut(output, capacity) };
+    let observers = prepare_observers(observers, obstacles, radius_squared);
     let margin = 32.0 * f64::EPSILON * radius_squared.max(1.0);
     let mut result = Work::default();
     let mut cursor = 0;
-    let mut count = 0;
     for x in left..=right {
         let mut previous_top = i32::MIN;
         for &[l, r, bottom, top] in ordered.iter() {
@@ -396,28 +376,90 @@ pub unsafe extern "C" fn bedwars_l2_visible_rectangles(
                 result.queries += 1;
                 result.bed_checks += beds;
                 let target = [f64::from(x) + 0.5, f64::from(z) + 0.5];
-                match point_visible(
-                    target,
-                    &observers,
-                    obstacles,
-                    ignore,
-                    radius_squared,
-                    margin,
-                    &mut result,
-                ) {
-                    Some(true) => {
-                        output[count] = cell;
-                        count += 1;
-                    }
-                    Some(false) => (),
-                    None => return -1,
+                if point_visible(target, &observers, obstacles, ignore, radius_squared, margin, &mut result)? {
+                    visible(cell);
                 }
             }
             previous_top = top;
         }
     }
-    unsafe { work.write(result) };
-    count as i32
+    Some(result)
+}
+
+/// Scan the sorted union of clipped observer rectangles and write visible cells.
+/// # Safety
+/// All pointers refer to disjoint, aligned arrays of their stated sizes. The
+/// rectangle input is nonempty and restricted to the bounded map coordinates
+/// accepted by the caller. The output has room for the complete union. The
+/// obstacles are sorted by coordinate, then by bed order, with a wall last.
+/// There are at most three rectangles and three observers.
+#[no_mangle]
+pub unsafe extern "C" fn bedwars_l2_visible_rectangles(
+    rectangles: *const [i32; 4],
+    rectangle_count: usize,
+    observers: *const [f64; 2],
+    observer_count: usize,
+    obstacles: *const [i32; 3],
+    obstacle_count: usize,
+    bed_count: usize,
+    radius_squared: f64,
+    output: *mut [i32; 2],
+    capacity: usize,
+    work: *mut Work,
+) -> i32 {
+    let rectangles = unsafe { slice::from_raw_parts(rectangles, rectangle_count) };
+    let observers = unsafe { slice::from_raw_parts(observers, observer_count) };
+    let obstacles = unsafe { slice::from_raw_parts(obstacles, obstacle_count) };
+    let output = unsafe { slice::from_raw_parts_mut(output, capacity) };
+    let mut count = 0;
+    match scan_rectangles(rectangles, observers, obstacles, bed_count, radius_squared, |cell| {
+        output[count] = cell;
+        count += 1;
+    }) {
+        Some(result) => {
+            unsafe { work.write(result) };
+            count as i32
+        }
+        None => -1,
+    }
+}
+
+/// Scan clipped rectangles directly into coordinate-sorted dense grid offsets.
+/// # Safety
+/// Inputs obey the requirements of `bedwars_l2_visible_rectangles`. The
+/// rectangles lie inside the grid and every grid offset fits in a `u16`.
+#[no_mangle]
+pub unsafe extern "C" fn bedwars_l2_visible_rectangles_offsets(
+    rectangles: *const [i32; 4],
+    rectangle_count: usize,
+    observers: *const [f64; 2],
+    observer_count: usize,
+    obstacles: *const [i32; 3],
+    obstacle_count: usize,
+    bed_count: usize,
+    radius_squared: f64,
+    min_x: i32,
+    min_z: i32,
+    depth: usize,
+    output: *mut u16,
+    capacity: usize,
+    work: *mut Work,
+) -> i32 {
+    let rectangles = unsafe { slice::from_raw_parts(rectangles, rectangle_count) };
+    let observers = unsafe { slice::from_raw_parts(observers, observer_count) };
+    let obstacles = unsafe { slice::from_raw_parts(obstacles, obstacle_count) };
+    let output = unsafe { slice::from_raw_parts_mut(output, capacity) };
+    let mut count = 0;
+    match scan_rectangles(rectangles, observers, obstacles, bed_count, radius_squared, |[x, z]| {
+        output[count] = ((x - min_x) as usize * depth + (z - min_z) as usize) as u16;
+        count += 1;
+    }) {
+        Some(result) => {
+            unsafe { work.write(result) };
+            count as i32
+        }
+        None => -1,
+    }
 }
 
 /// Return 1 on success. An infinite loss means the full path is supported.
@@ -821,4 +863,130 @@ pub unsafe extern "C" fn bedwars_l2_los_blocker(
                 .then_some(rank + 1)
         })
         .unwrap_or(0)
+}
+
+
+#[repr(C)]
+pub struct ProjectileBatchHit {
+    fraction: f64,
+    kind: i32,
+    player: i32,
+}
+
+/// Check terrain, players and map exit in one batch without charging work.
+///
+/// # Safety
+/// Arrays have the given lengths and bounds has four finite values. Each
+/// target mask refers to roster-ordered boxes and all outputs are disjoint.
+#[no_mangle]
+pub unsafe extern "C" fn bedwars_l2_projectile_batch(
+    obstacles: *const [i32; 2],
+    obstacle_count: usize,
+    boxes: *const [f64; 4],
+    player_count: usize,
+    bounds: *const [f64; 4],
+    rays: *const [f64; 4],
+    targets: *const u16,
+    count: usize,
+    output: *mut ProjectileBatchHit,
+) -> i32 {
+    if player_count > 16 || obstacle_count > 14_404 || count > 64 {
+        return 0;
+    }
+    let obstacles = unsafe { slice::from_raw_parts(obstacles, obstacle_count) };
+    let boxes = unsafe { slice::from_raw_parts(boxes, player_count) };
+    let rays = unsafe { slice::from_raw_parts(rays, count) };
+    let targets = unsafe { slice::from_raw_parts(targets, count) };
+    let output = unsafe { slice::from_raw_parts_mut(output, count) };
+    let [x0, x1, z0, z1] = unsafe { *bounds };
+
+    for ((&[x, z, dx, dz], &mask), hit) in rays.iter().zip(targets).zip(output) {
+        if ![x, z, dx, dz].iter().all(|value| value.is_finite()) {
+            return 0;
+        }
+        let (start, delta) = ([x, z], [dx, dz]);
+        let mut fraction = obstacles
+            .iter()
+            .filter_map(|&[a, b]| {
+                let (a, b) = (f64::from(a), f64::from(b));
+                projectile_entry(start, delta, [a, b], [a + 1.0, b + 1.0])
+            })
+            .fold(f64::INFINITY, f64::min);
+        let mut kind = if fraction.is_finite() { 0 } else { -1 };
+        let mut player = -1;
+        let mut remaining = mask;
+        while remaining != 0 {
+            let index = remaining.trailing_zeros() as usize;
+            remaining &= remaining - 1;
+            let Some(&[a, b, c, d]) = boxes.get(index) else {
+                return 0;
+            };
+            if let Some(at) = projectile_entry(start, delta, [a, c], [b, d]) {
+                if at < fraction {
+                    fraction = at;
+                    kind = 1;
+                    player = index as i32;
+                }
+            }
+        }
+        for (value, step, low, high) in [(x, dx, x0, x1), (z, dz, z0, z1)] {
+            let end = value + step;
+            if !end.is_finite() {
+                return 0;
+            }
+            let at = if step > 0.0 && end >= high {
+                (high - value) / step
+            } else if step < 0.0 && end < low {
+                (low - value) / step
+            } else {
+                continue;
+            };
+            if at < fraction {
+                fraction = at;
+                kind = 2;
+                player = -1;
+            }
+        }
+        *hit = ProjectileBatchHit { fraction, kind, player };
+    }
+    1
+}
+
+
+#[cfg(test)]
+mod projectile_batch_tests {
+    use super::*;
+
+    #[test]
+    fn projectile_batch_keeps_terrain_and_roster_ties_and_signed_exit_time() {
+        let obstacles = [[2, 0]];
+        let players = [[2.0, 3.0, 0.0, 1.0], [2.0, 3.0, 0.0, 1.0]];
+        let bounds = [0.0, 10.0, 0.0, 10.0];
+        let rays = [
+            [1.0, 0.5, 2.0, 0.0],
+            [1.0, 0.5, 1.5, 0.0],
+            [0.0, 5.0, -1.0, 0.0],
+        ];
+        let masks = [0b11, 0b11, 0];
+        for obstacle_count in [0, 1] {
+            let mut hits = std::array::from_fn::<_, 3, _>(|_| ProjectileBatchHit {
+                fraction: 0.0, kind: -1, player: -1,
+            });
+            let ok = unsafe {
+                bedwars_l2_projectile_batch(
+                    obstacles.as_ptr(), obstacle_count,
+                    players.as_ptr(), players.len(), &bounds,
+                    rays.as_ptr(), masks.as_ptr(), rays.len(),
+                    hits.as_mut_ptr(),
+                )
+            };
+            assert_eq!(ok, 1);
+            assert_eq!(hits[0].fraction, 0.5);
+            assert_eq!(hits[0].kind, if obstacle_count == 1 { 0 } else { 1 });
+            assert_eq!(hits[0].player, if obstacle_count == 1 { -1 } else { 0 });
+            assert_eq!(hits[1].fraction, 1.0 / 1.5);
+            assert_eq!(hits[2].kind, 2);
+            assert_eq!(hits[2].fraction.to_bits(), (-0.0_f64).to_bits());
+        }
+    }
 }

@@ -14,7 +14,7 @@ from .l2_generators import expire_ground, generator_attempt
 from .l2_items import _GroundPhaseIndex, _pickup_order, pickup, pickup_candidates
 from .l2_life import complete_consumption, expire_effect, natural_regeneration, respawn
 from .l2_motion import process_motion
-from .l2_state import (L2Boundary, _L2ValidationCache, create_l2_state, reuse_l2_finalization,
+from .l2_state import (L2Boundary, _L2ValidationCache, create_l2_state, reuse_l2_finalization, reuse_l2_flat_input,
                        reuse_l2_round_open, reuse_l2_round_update, validate_arrow_position_update,
                        validate_l2_state)
 from .l2_upgrades import buy_upgrade
@@ -22,6 +22,9 @@ from .outcome import team_eliminations
 from .terrain import _TerrainCache
 from .transactions import ChangeSet, apply_plan
 from .world import WorldEngine, WorldFault
+
+
+_publish_world_input = WorldEngine._publish_input
 
 
 class L2S3Engine(WorldEngine, L2Boundary):
@@ -85,16 +88,28 @@ class L2S3Engine(WorldEngine, L2Boundary):
         # the owned boundary for readers and detach it at public accessors.
         self._state = self._published = candidate
 
-    def _publish_input(self,candidate):
+    _standard_boundary_validator = _validate_boundary
+
+    def _publish_input(self,candidate,*,_flat=False):
         # A candidate reaching this point was built by the engine, not supplied
         # as an unchecked world state. Failure to validate or publish it is an
         # internal fault; the previous published boundary remains authoritative.
         try:
+            if (_flat and self._fault is None and self._state['result'] is None
+                    and WorldEngine._publish_input is _publish_world_input
+                    and getattr(self._validate_boundary,'__func__',None) is self._standard_boundary_validator.__func__):
+                candidate['execution']['revision'] += 1
+                if not reuse_l2_flat_input(candidate,self._state,self._validation_cache):
+                    self._validate_boundary(candidate)
+                self._publish_boundary(candidate)
+                return None
             return super()._publish_input(candidate)
         except WorldFault:
             raise
         except Exception as error:
             self._fail_boundary('publishing input',error)
+
+    _standard_input_publisher = _publish_input
 
     def open_round(self,decision_round_id):
         if self._fault is not None:
@@ -164,7 +179,12 @@ class L2S3Engine(WorldEngine, L2Boundary):
             for reply in replies:
                 for result in reply['request_results']:
                     del result['action_id']
-        if candidate is not self._state: self._publish_input(candidate)
+        if candidate is not self._state:
+            publish = self._publish_input
+            if staged is not None and getattr(publish,'__func__',None) is self._standard_input_publisher.__func__:
+                publish(candidate,_flat=True)
+            else:
+                publish(candidate)
         return replies
 
     def observe(self,player_id):

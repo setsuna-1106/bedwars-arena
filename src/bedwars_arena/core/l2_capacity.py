@@ -3,7 +3,7 @@ from collections import Counter
 from itertools import chain, islice
 import json
 
-from ._l2_data_native import JsonPreflight, json_preflight, json_utf8_size
+from ._l2_data_native import JsonPreflight, json_preflight, json_utf8_size, request_history_size
 from .geometry_work import charge_visits, counted, geometry_budget_allows
 
 HISTORY_FIELDS=('seen_messages','request_records','round_history','action_outcomes',
@@ -216,7 +216,7 @@ def transaction_usage(plan):
             'facts_utf8_bytes':_bytes(value['facts']), 'plan_utf8_bytes':_bytes(value)}
 
 
-def _journal_limits(plan,limits):
+def _journal_limits(plan,limits,request_history):
     """Prove limits from the exact byte counts of the journal components."""
     from .messages import _message_fingerprint
     groups = plan.facts, plan.add_tasks, plan.add_intents
@@ -227,9 +227,20 @@ def _journal_limits(plan,limits):
     value = _transaction_fields(plan)
     value.update(facts=[],add_tasks=[],add_intents=[])
     limit = limits['plan_utf8_bytes']
-    base_size = json_utf8_size(value,limit=min(limit,1024*1024))
+    upper = min(limit,1024*1024)
+    request_content_size = 0
+    if request_history is not None:
+        prior, history = request_history
+        updates = value['execution_updates']
+        if type(updates) is dict and 'request_records' in updates:
+            measured = history.changed_request_size(updates['request_records'],prior,upper)
+            if measured is not None:
+                value['execution_updates'] = {**updates,'request_records':{}}
+                request_content_size = measured - 2
+    base_size = json_utf8_size(value,limit=upper-request_content_size)
     if base_size is None:
         return None
+    base_size += request_content_size
     records = []
     added_bytes = 0
     try:
@@ -250,7 +261,7 @@ def _journal_limits(plan,limits):
     return records
 
 
-def enforce_transaction_limits(plan,limits,*,_prepare=False):
+def enforce_transaction_limits(plan,limits,*,_prepare=False,_request_history=None):
     """Reject one oversized plan before it is committed or published."""
     if plan.next_id-plan.base_next_id>limits['allocated_ids']:
         raise ValueError('L2 transaction allocated_ids budget exceeded')
@@ -263,7 +274,7 @@ def enforce_transaction_limits(plan,limits,*,_prepare=False):
     if any(len(fact.payload_json)>limits['facts_utf8_bytes'] for fact in plan.facts):
         raise ValueError('L2 transaction facts_utf8_bytes budget exceeded')
     if _prepare:
-        journal = _journal_limits(plan,limits)
+        journal = _journal_limits(plan,limits,_request_history)
         if journal is not None:
             return journal
     facts=[fact.to_dict() for fact in plan.facts]
@@ -312,6 +323,7 @@ class _HistorySizes:
         self._messages=None
         self._rounds=None
         self._requests={}
+        self._request_total=None
 
     def messages(self,rows,parent):
         previous=self._messages
@@ -337,7 +349,23 @@ class _HistorySizes:
         self._rounds = rows,size
         return size
 
-    def requests(self,rows):
+    def changed_request_size(self,value,prior,limit):
+        receipt = self._request_total
+        if (receipt is None or receipt[0] is not prior or not 4096 <= receipt[1] <= limit
+                or type(value) is not dict):
+            return None
+        return request_history_size(value,prior,receipt[1],limit)
+
+    def requests(self,rows,limit):
+        receipt = self._request_total
+        if receipt is not None:
+            if rows is receipt[0]:
+                return receipt[1]
+            size = self.changed_request_size(rows,receipt[0],limit)
+            if size is not None:
+                self._request_total = rows,size
+                self._requests = {}
+                return size
         latest={};total=0
         for pid,records in rows.items():
             before=self._requests.get(pid)
@@ -355,7 +383,9 @@ class _HistorySizes:
             latest[pid]=(records,size,sizes)
             total+=size
         self._requests=latest
-        return _object_size(len(rows),total)
+        size = _object_size(len(rows),total)
+        self._request_total = rows,size
+        return size
 
 
 def enforce_history_limits(execution,limits,*,_previous=None,_sizes=None,_ledger_parent=None,_append_round=None):
@@ -370,7 +400,7 @@ def enforce_history_limits(execution,limits,*,_previous=None,_sizes=None,_ledger
             size = _sizes.rounds(value,_append_round)
         elif _sizes is not None and name in ('seen_messages','request_records'):
             try:
-                size=(_sizes.messages(value,_ledger_parent) if name=='seen_messages' else _sizes.requests(value))
+                size=(_sizes.messages(value,_ledger_parent) if name=='seen_messages' else _sizes.requests(value,limits[name]['utf8_bytes']))
             except UnicodeError:
                 # Preserve the original encoder's position for a malformed string.
                 size=_bytes(value)

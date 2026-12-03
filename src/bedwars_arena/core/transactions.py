@@ -254,11 +254,19 @@ def apply_plan(state: dict, plan: ChangeSet, *, budget: dict, validate,
         raise ValueError('ID counter cannot go backwards')
     if plan.next_id - plan.base_next_id > budget['work_items_per_tick']:
         raise ValueError('Transaction ID allocation budget exceeded')
+    cache = _validation_cache if _share_unmodified else None
+    previous = None if cache is None else cache.json_state
     journal = None
     if 'transaction_limits' in budget:
         from .l2_capacity import enforce_transaction_limits
+        request_history = None
+        if (previous is not None and type(plan.execution_updates) is dict
+                and 'request_records' in plan.execution_updates
+                and state['execution']['request_records'] is previous['execution']['request_records']):
+            request_history = previous['execution']['request_records'],cache.history_sizes
         journal = enforce_transaction_limits(plan,budget['transaction_limits'],
-                                             _prepare=_share_unmodified and type(plan) is ChangeSet)
+                                             _prepare=_share_unmodified and type(plan) is ChangeSet,
+                                             _request_history=request_history)
     allocated = {f'i{number:016x}' for number in range(plan.base_next_id, plan.next_id)}
     for task in plan.add_tasks:
         if task.task_id not in state['execution']['seen_messages'] and task.task_id not in allocated:
@@ -272,8 +280,6 @@ def apply_plan(state: dict, plan: ChangeSet, *, budget: dict, validate,
     candidate = _fork_internal_candidate(state, plan) if _share_unmodified else deepcopy(state)
     execution = candidate['execution']
     detach=copy_l2_json if _share_unmodified else deepcopy
-    cache = _validation_cache if _share_unmodified else None
-    previous = None if cache is None else cache.json_state
     allowed_execution = {'pending_requests','request_records','round','round_history','action_outcomes','packet_errors','attributed_beds','pending_deaths'}
     if not isinstance(plan.execution_updates,dict) or plan.execution_updates.keys() - allowed_execution:
         raise ValueError('Invalid execution updates')

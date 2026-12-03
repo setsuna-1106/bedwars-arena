@@ -16,7 +16,8 @@ import time
 from bedwars_arena.agents.l2_scripts import _stock_observation_reader
 from bedwars_arena.core._l2_data_native import (JsonPreflight, copy_l2_json, copy_l2_projection,
                                               encode_projection_cells, json_preflight,
-                                              owned_json_object_changes, owned_snapshot_encoder,
+                                              owned_json_object_changes, owned_projection_batch_encoder,
+                                              owned_snapshot_encoder,
                                               owned_visible_object_encoder)
 from bedwars_arena.core.time import MAX_SAFE_INTEGER, identifier, integer
 from bedwars_arena.core.l2_capacity import _captured_json_size, _chunked_json_size, _json_exceeds_limit
@@ -571,6 +572,7 @@ class L2MatchRunner:
         self._observation_encodings={}
         self._visible_cell_encoding=_VisibleCellEncoding()
         self._encode_objects=owned_visible_object_encoder()
+        self._projection_batch=owned_projection_batch_encoder()
         self.initial_events=sorted((event for value in state['execution']['seen_messages'].values()
                                     if (event:=json.loads(value))['category']=='fact'),key=lambda event:event['id'])
         self.frames=[]; self.rounds=[]; self.external_inputs=[]; self.snapshots=[]; self.failure=None
@@ -763,9 +765,15 @@ class L2MatchRunner:
                     fallback=_capture_packet({**packet,'requests':self._fallback(pid,round_id)},capture_limit)
                 prepared[pid]=fallback,_capture_fault_original(packet['requests'],capture_limit)
         cells_encoding=(self._visible_cell_encoding if frame is not None and frame._cell_templates is not None else None)
-        hashes=(_projection_hashes(observations,self._observation_encodings,cells_encoding=cells_encoding,
-                                  encode_objects=self._encode_objects) if _borrowed else
-                {pid:_hash(observations[pid]) for pid in self.roster})
+        native_projections = (self._projection_batch(observations,_SNAPSHOT_ENCODING_LIMIT)
+                              if cells_encoding is not None and self._projection_batch is not None else None)
+        if native_projections is not None:
+            hashes = {pid:sha256(data).hexdigest() for pid,data in zip(observations,native_projections)}
+        elif _borrowed:
+            hashes = _projection_hashes(observations,self._observation_encodings,cells_encoding=cells_encoding,
+                                        encode_objects=self._encode_objects)
+        else:
+            hashes = {pid:_hash(observations[pid]) for pid in self.roster}
         entry={'observed_tick':tick,'round_id':round_id,'observation_sha256':hashes,
                'batch':encoded,'receipts':None,'replacements':[],'faults':faults}
         try:

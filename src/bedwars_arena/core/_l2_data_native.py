@@ -444,3 +444,60 @@ def owned_snapshot_encoder():
     path = os.environ.get(_LIBRARY_ENV)
     kernels = _load_snapshot_kernels(path) if path else None
     return _SnapshotEncoder(*kernels) if kernels is not None else None
+
+
+class _ProjectionBatchEncoder(_SnapshotEncoder):
+    def __call__(self, snapshot, limit):
+        if type(snapshot) is not dict or len(snapshot)>64 or type(limit) is not int or not 0 <= limit <= sys.maxsize:
+            return None
+        output = [None]*len(snapshot)
+        if self._encode(self._api,self._cache,snapshot,self._previous,limit,output):
+            self._previous=snapshot
+            return output
+        return None
+
+
+@lru_cache(maxsize=1)
+def _load_projection_batch_kernels(path):
+    bound = _load_snapshot_kernels(path)
+    if bound is None:
+        return None
+    create,close,old,api = bound
+    library,_ = _load_python_library(path)
+    encode = library.bedwars_l2_encode_projections
+    encode.argtypes = old.argtypes
+    encode.restype = old.restype
+    return create,close,encode,api
+
+
+def owned_projection_batch_encoder():
+    """Render canonical player projections in their current dictionary order."""
+    path = os.environ.get(_LIBRARY_ENV)
+    kernels = _load_projection_batch_kernels(path) if path else None
+    return _ProjectionBatchEncoder(*kernels) if kernels is not None else None
+
+
+@lru_cache(maxsize=1)
+def _load_request_history_size(path):
+    loaded = _load_python_library(path)
+    if loaded is None:
+        return None
+    library, api = loaded
+    measure = library.bedwars_l2_request_history_size
+    measure.argtypes = [ctypes.POINTER(_PythonAPI), ctypes.py_object, ctypes.py_object,
+                        ctypes.c_ssize_t, ctypes.c_size_t]
+    measure.restype = ctypes.c_ssize_t
+    return measure, api
+
+
+def request_history_size(value, prior, old_size, limit):
+    """Measure a request ledger against the reliable byte count of its parent."""
+    if not (0 <= old_size <= sys.maxsize and 0 <= limit <= sys.maxsize):
+        return None
+    path = os.environ.get(_LIBRARY_ENV)
+    loaded = _load_request_history_size(path) if path else None
+    if loaded is None:
+        return None
+    measure, api = loaded
+    result = measure(api, value, prior, old_size, limit)
+    return result if result >= 0 else None
