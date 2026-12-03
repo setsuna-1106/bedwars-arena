@@ -3,7 +3,8 @@ from copy import deepcopy
 import unittest
 from unittest.mock import patch
 
-from bedwars_arena.core.geometry_work import GeometryWork, charge, geometry_work
+from bedwars_arena.core.geometry_work import (GeometryWork, charge, geometry_delta, geometry_snapshot,
+                                             geometry_work, replay_geometry)
 from bedwars_arena.core.l2_building import placement_error
 from bedwars_arena.core.l2_combat import melee_target
 from bedwars_arena.core.l2_definitions import load_l2_definitions
@@ -105,6 +106,52 @@ class L2ProcessorWorkLimitTests(unittest.TestCase):
         trace=failing.trace();self.assertEqual(trace['final_snapshot']['world']['state']['tick'],0)
         self.assertTrue(verify_trace(trace,self.definitions)['failure_reproduced'])
 
+    def test_quiet_tail_preserves_work_and_boundary_fault(self):
+        from bedwars_arena.core.messages import PHASES
+
+        tail = L2MatchEngine._finish_quiet_tail
+
+        def run(limits, *, use_tail, instrument=False):
+            world = self.world(limits)
+            world._validate_boundary(world._state)
+            used, phases = [], []
+            if instrument:
+                plan = world._phase_plan
+
+                def track(tick, phase):
+                    phases.append(phase)
+                    return plan(tick, phase)
+
+                world._phase_plan = track
+
+            def finish(self, tick, work, budget):
+                rollback = tail(self, tick, work, budget) if use_tail else None
+                used.append(rollback is not None)
+                return rollback
+
+            fault = None
+            with patch.object(L2MatchEngine, '_finish_quiet_tail', finish):
+                try:
+                    world.step(_return_state=False)
+                except WorldFault as error:
+                    fault = str(error)
+            return (world._state, world.state, world.last_facts, world._last_geometry_work, fault), used, phases
+
+        limits = processor_limits()
+        complete, used, _ = run(limits, use_tail=True)
+        self.assertEqual(used, [True])
+        self.assertEqual(complete, run(limits, use_tail=False)[0])
+        observed, used, phases = run(limits, use_tail=True, instrument=True)
+        self.assertEqual((observed, used, tuple(phases)), (complete, [False], PHASES))
+
+        limits['geometry_work_per_tick'] = complete[3]['total'] - 1
+        failed, used, _ = run(limits, use_tail=True)
+        self.assertEqual(used, [True])
+        self.assertEqual(failed, run(limits, use_tail=False)[0])
+        self.assertEqual(failed[0]['execution']['cursor'], {'tick': 1, 'phase': 80})
+        self.assertEqual(failed[1]['tick'], 0)
+        self.assertIn('geometry work budget exceeded', failed[4])
+
     def test_feedback_history_scans_use_the_new_scope(self):
         runner=self.runner();runner.decision_step();state=runner.match.state
         with geometry_work(100000000,revision=2) as old:_feedback_context(state,'next')
@@ -121,6 +168,17 @@ class L2ProcessorWorkLimitTests(unittest.TestCase):
                 charge('history',since=3)
         report=meter.report()
         self.assertEqual((report['geometry_total'],report['history_total'],report['history_limit']),(1,3,2))
+
+    def test_replayed_work_keeps_the_reconstruction_budget_separate(self):
+        with geometry_work(3,revision=3,extra_limit=2) as meter:
+            start=geometry_snapshot()
+            charge('geometry')
+            charge('history',since=3)
+            work=geometry_delta(start)
+            self.assertTrue(replay_geometry(work))
+            self.assertFalse(replay_geometry(work))
+        self.assertEqual((meter.budgeted_total,meter.extra_total),(2,2))
+        self.assertEqual(dict(meter.counts),{'geometry':2,'history':2})
 
     def test_sealed_snapshot_restores_when_opening_exactly_used_its_budget(self):
         def make(limits):

@@ -9,6 +9,8 @@ from contextvars import ContextVar
 from copy import deepcopy
 import math
 
+from ._l2_stock_native import new_route_memo, prepare_cached_routes, unchanged_policy
+
 from bedwars_arena.core._l2_data_native import (bounded_route_coordinates, plain_state_json,
                                               prepare_visible_routes, route_on_grid, visible_route)
 from bedwars_arena.core.geometry import AABB, Vec2, distance_to_aabb, segment_enters_interior
@@ -19,6 +21,7 @@ _DIRECTIONS=('north','east','south','west')
 _NEIGHBORS=((0,-1),(1,0),(0,1),(-1,0))
 _ACTIVE_TOPOLOGY=ContextVar('l2_stock_policy_topology',default=None)
 _UNBUILT=object()
+_ROUTE_MEMO_KEY=object()
 
 
 def _rotate_cell(x,z,count):
@@ -102,8 +105,9 @@ def _enemy_boxes(enemies,width,depth):
 
 class _StockTopology:
     """Internal indexes and bounded route results for one exact visible cell list."""
-    def __init__(self,cells):
+    def __init__(self,cells,route_memo=None):
         self.cells=cells
+        self._route_memo=route_memo
         self._coordinate_map=None
         self._obstacles=None
         self._walls=None
@@ -161,7 +165,8 @@ class _StockTopology:
             return cached
         if self._grid is not None and bounded_route_coordinates(start,target):
             if self._grid is _UNBUILT:
-                self._grid=prepare_visible_routes(self.cells)
+                self._grid=(prepare_visible_routes(self.cells) if self._route_memo is None else
+                            prepare_cached_routes(self.cells,self._route_memo))
             step=(_python_route(self.coordinate_map(),start,target) if self._grid is None
                   else route_on_grid(self._grid,start,target))
         else:
@@ -467,15 +472,20 @@ class ToolRaider(_Script):
 _STOCK_CLASSES=(EconomyBuilder,BedDefender,ToolRaider)
 _STOCK_BASE=_Script
 _STOCK_TOPOLOGY=_StockTopology
-_STOCK_NAMESPACES={cls:tuple(vars(cls).items()) for cls in (*_STOCK_CLASSES,_STOCK_BASE,_STOCK_TOPOLOGY)}
-_STOCK_SESSION_KEYS=frozenset(vars(_Script()))
+_STOCK_NAMESPACES={cls:dict(vars(cls)) for cls in (*_STOCK_CLASSES,_STOCK_BASE,_STOCK_TOPOLOGY)}
+_STOCK_GROUPS={cls:([cls,_STOCK_BASE,_STOCK_TOPOLOGY],
+                   [_STOCK_NAMESPACES[owner] for owner in (cls,_STOCK_BASE,_STOCK_TOPOLOGY)])
+               for cls in _STOCK_CLASSES}
+_STOCK_SESSION_DEFAULTS=vars(_Script())
+_STOCK_SESSION_KEYS=frozenset(_STOCK_SESSION_DEFAULTS)
+_STOCK_ACT=_Script.act
 _STOCK_HELPERS={name:globals()[name] for name in
                 ('_rotate_cell','_cells','_walkable','_visible_route','_sight','visible_route','deepcopy',
                  '_DIRECTIONS','_NEIGHBORS','AABB','Vec2','distance_to_aabb','segment_enters_interior',
                  '_topology_for','_cell_coordinate','_cell_map','_python_route','_visible_walls',
                  '_enemy_boxes','_ACTIVE_TOPOLOGY','bisect_left','bounded_route_coordinates',
-                 'prepare_visible_routes','route_on_grid')}
-_STOCK_ACT=_Script.act
+                 'prepare_visible_routes','route_on_grid','new_route_memo','prepare_cached_routes',
+                 '_ROUTE_MEMO_KEY','_STOCK_TOPOLOGY','_STOCK_ACT','unchanged_policy')}
 
 
 def _read_stock_observation(policy,observation,topologies):
@@ -483,7 +493,9 @@ def _read_stock_observation(policy,observation,topologies):
     cells=observation['visible_cells']
     topology=topologies.get(team)
     if topology is None or topology.cells is not cells:
-        topology=_STOCK_TOPOLOGY(cells)
+        if _ROUTE_MEMO_KEY not in topologies:
+            topologies[_ROUTE_MEMO_KEY]=new_route_memo()
+        topology=_STOCK_TOPOLOGY(cells,topologies[_ROUTE_MEMO_KEY])
         topologies[team]=topology
     token=_ACTIVE_TOPOLOGY.set(topology)
     try:
@@ -492,25 +504,34 @@ def _read_stock_observation(policy,observation,topologies):
         _ACTIVE_TOPOLOGY.reset(token)
 
 
+_STOCK_READER=_read_stock_observation
+
+
 def _stock_observation_reader(policy):
     """Lend a frame only to the unchanged, read-only built-in implementation."""
     cls=type(policy)
-    if not any(cls is stock for stock in _STOCK_CLASSES):
+    builder,defender,raider=_STOCK_CLASSES
+    if cls is not builder and cls is not defender and cls is not raider:
+        return None
+    if unchanged_policy is not _STOCK_HELPERS['unchanged_policy'] or _read_stock_observation is not _STOCK_READER:
         return None
     if len(cls.__bases__)!=1 or cls.__base__ is not _STOCK_BASE or _STOCK_BASE.__base__ is not object:
         return None
-    for owner in (cls,_STOCK_BASE,_STOCK_TOPOLOGY):
-        expected=_STOCK_NAMESPACES[owner]
-        namespace=vars(owner)
-        if len(namespace)!=len(expected) or any(namespace.get(name) is not value for name,value in expected):
-            return None
+    owners,expected_group=_STOCK_GROUPS[cls]
     namespace=globals()
+    session=vars(policy)
+    native=unchanged_policy(owners,expected_group,namespace,_STOCK_HELPERS,session,_STOCK_SESSION_DEFAULTS)
+    if native is not None:
+        return _read_stock_observation if native else None
+    for owner,expected in zip(owners,expected_group):
+        actual=vars(owner)
+        if len(actual)!=len(expected) or any(actual.get(name) is not value for name,value in expected.items()):
+            return None
     if any(namespace.get(name) is not value for name,value in _STOCK_HELPERS.items()):
         return None
     # An instance override or custom session value can invoke external code.
     # Stock methods construct requests and session payloads from fresh dicts
     # and scalar observation fields, so no mutable part of the frame escapes.
-    session=vars(policy)
     if type(session) is not dict or session.keys()!=_STOCK_SESSION_KEYS:
         return None
     plain=plain_state_json(session,None)

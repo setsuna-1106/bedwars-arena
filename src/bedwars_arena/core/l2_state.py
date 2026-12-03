@@ -5,7 +5,7 @@ only constructs and validates boundaries; it never exposes a runnable L2 world.
 """
 from collections import Counter
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 import json
 import math
@@ -2036,6 +2036,22 @@ def _empty_arrow_plan_bytes():
     return transaction_usage(ChangeSet(0,0,0))['plan_utf8_bytes'] - 5
 
 
+def _carry_arrow_scene(cache, state, entities):
+    """Keep the scene proof when the only entity edits are verified positions."""
+    scene=cache.scene
+    execution=state['execution']
+    if (scene is None or scene.entities.source is not state['entities']
+            or any(old is not state[key] for old,key in zip(scene.inputs,
+                       ('players','teams','terrain','generators','containers','entities')))
+            or scene.inputs[6] is not execution['pending_intents']
+            or cache.projectile_bounds != (scene.bounds,scene.beds)):
+        return
+    # Position checks visit every present bed on success. Metadata, deadlines,
+    # allocation, source lives and charged work still belong to this scene.
+    source=replace(scene.entities,source=entities,changes=None)
+    cache.scene=replace(scene,inputs=scene.inputs[:5]+(entities,scene.inputs[6]),entities=source)
+
+
 def commit_quiet_arrow_moves(state, arrows, sweep_work, cache):
     """Stage already swept, contact-free moves with their ordered commit limits.
 
@@ -2109,6 +2125,7 @@ def commit_quiet_arrow_moves(state, arrows, sweep_work, cache):
     updated_entities.update((key,row) for key,(row,_) in changes.items())
     candidate={**state,'entities':updated_entities,'execution':{**execution,'revision':revision+len(arrows)}}
     cache.active_sizes=(sizes,updated_entities,rows | changes,totals | {'arrow':(arrow_count,arrow_bytes)},units)
+    _carry_arrow_scene(cache,state,updated_entities)
     cache.json_state=candidate
     return candidate
 
@@ -2160,6 +2177,7 @@ def validate_arrow_position_update(candidate,previous,entity_id,cache):
         if active is None:return False
     if not replay_geometry(cache.validation_work):return False
     cache.active_sizes=active
+    _carry_arrow_scene(cache,previous,candidate['entities'])
     cache.json_state=candidate
     return True
 

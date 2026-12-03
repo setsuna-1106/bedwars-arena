@@ -2053,3 +2053,137 @@ pub unsafe extern "C" fn bedwars_l2_request_history_size(
         .filter(|size| *size >= 0 && (*size as usize) <= limit)
         .unwrap_or(-1)
 }
+
+#[repr(C)]
+pub struct RouteMemoEntry {
+    // The corresponding Python anchor list owns this cell reference.
+    cell: Object,
+    code: u32,
+}
+
+fn cached_walkable(
+    api: &PythonApi,
+    keys: &CellKeys,
+    cells: Object,
+    anchors: Object,
+    memo: &mut [RouteMemoEntry],
+) -> Option<RouteGrid> {
+    let count = cell_list_length(api, cells)?;
+    let mut walkable = [0; ROUTE_GRID_LEN];
+    let shift = usize::BITS - memo.len().trailing_zeros();
+    let multiplier = (0x9E37_79B9_7F4A_7C15_u64 >> (64 - usize::BITS)) as usize;
+    for index in 0..count {
+        let cell = unsafe { (api.list_get)(cells, index) };
+        let slot = ((cell as usize) >> 4).wrapping_mul(multiplier) >> shift;
+        let entry = &mut memo[slot];
+        let code = if cell == entry.cell && !cell.is_null() {
+            entry.code
+        } else {
+            let (point, [ground, wall, bed]) = read_cell(api, keys, cell)?;
+            let code = ((cell_index(point)? as u32) << 1)
+                | u32::from(ground != api.none && wall == api.none && bed == api.none);
+            // Keep the cell alive for as long as its address is cached.
+            let anchored = Owned::retain(api, cell)?.into_ptr();
+            entry.cell = null_mut();
+            if unsafe { (api.list_set)(anchors, slot as isize, anchored) } != 0 {
+                return None;
+            }
+            entry.cell = cell;
+            entry.code = code;
+            code
+        };
+        let index = (code >> 1) as usize;
+        let byte = &mut walkable[index / 8];
+        let mask = 1 << (index % 8);
+        if code & 1 != 0 {
+            *byte |= mask;
+        } else {
+            *byte &= !mask;
+        }
+    }
+    Some(walkable)
+}
+
+/// Build a walkable grid using the Runner's immutable cell projection rows.
+///
+/// # Safety
+/// The GIL is held and all pointers are valid. Each non-null memo cell is
+/// owned by the corresponding slot in the private Python anchor list. The
+/// cell rows and cache remain private and unchanged between calls.
+#[no_mangle]
+pub unsafe extern "C" fn bedwars_l2_prepare_cached_routes(
+    api: *const PythonApi,
+    keys: *const CellKeys,
+    cells: Object,
+    anchors: Object,
+    memo: *mut RouteMemoEntry,
+    count: usize,
+    output: *mut RouteGrid,
+) -> i32 {
+    if !count.is_power_of_two() || !(2..=32_768).contains(&count) {
+        return 0;
+    }
+    let (api, keys) = unsafe { (&*api, &*keys) };
+    let entries = unsafe { std::slice::from_raw_parts_mut(memo, count) };
+    let Some(grid) = cached_walkable(api, keys, cells, anchors, entries) else {
+        return 0;
+    };
+    unsafe { output.write(grid) };
+    1
+}
+
+fn same_initial_bindings(api: &PythonApi, current: Object, expected: Object) -> bool {
+    let (mut index, mut key, mut value) = (0, null_mut(), null_mut());
+    while unsafe { (api.dict_next)(expected, &mut index, &mut key, &mut value) } != 0 {
+        if unsafe { (api.dict_get)(current, key) } != value {
+            return false;
+        }
+    }
+    true
+}
+
+/// Check current stock class and helper identities and the detached session.
+///
+/// # Safety
+/// The GIL is held; owners, namespaces, module, helpers and session defaults
+/// are exact private Python containers. Class owners are live Python types,
+/// and type_dict is CPython's PyType_GetDict (returning a new reference).
+#[no_mangle]
+pub unsafe extern "C" fn bedwars_l2_check_stock_namespace(
+    api: *const PythonApi,
+    type_dict: unsafe extern "C" fn(Object) -> Object,
+    owners: Object,
+    expected: Object,
+    module: Object,
+    helpers: Object,
+    session: Object,
+    defaults: Object,
+) -> i32 {
+    let api = unsafe { &*api };
+    for index in 0..3 {
+        let owner = unsafe { (api.list_get)(owners, index) };
+        let baseline = unsafe { (api.list_get)(expected, index) };
+        let Some(current) = Owned::new(api, unsafe { type_dict(owner) }) else {
+            return 0;
+        };
+        if unsafe { (api.dict_size)(current.as_ptr()) } != unsafe { (api.dict_size)(baseline) }
+            || !same_initial_bindings(api, current.as_ptr(), baseline)
+        {
+            return 0;
+        }
+    }
+    if !same_initial_bindings(api, module, helpers)
+        || !matches!(api.kind(session), Some(Kind::Dict))
+        || unsafe { (api.dict_size)(session) } != unsafe { (api.dict_size)(defaults) }
+        || !plain_state_json(api, session, null_mut(), 0)
+    {
+        return 0;
+    }
+    let (mut index, mut key, mut value) = (0, null_mut(), null_mut());
+    while unsafe { (api.dict_next)(defaults, &mut index, &mut key, &mut value) } != 0 {
+        if unsafe { (api.dict_get)(session, key) }.is_null() {
+            return 0;
+        }
+    }
+    1
+}

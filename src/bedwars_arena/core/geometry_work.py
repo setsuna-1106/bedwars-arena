@@ -39,6 +39,10 @@ class GeometryWork:
         return result
 
 
+_standard_add = GeometryWork.add
+_standard_add_extra = GeometryWork.add_extra
+
+
 @contextmanager
 def geometry_work(limit,*,revision=1,shareable=False,join_current=False,extra_limit=None):
     active=_current.get()
@@ -86,6 +90,27 @@ def geometry_budget_allows(count,*,since=1):
     if meter is None or meter.revision<since:return True
     if meter.extra_limit is not None and since>=3:return count<=meter.extra_limit-meter.extra_total
     return count<=meter.limit-meter.budgeted_total
+
+
+def try_charge_nonzero_series(charges, *, since=1):
+    """Charge positive visits together if the entire sequence can finish."""
+    meter=_current.get()
+    if meter is None or meter.revision<since:
+        return True
+    extra=meter.extra_limit is not None and since>=3
+    add=meter.add_extra if extra else meter.add
+    if getattr(add,'__func__',None) is not (_standard_add_extra if extra else _standard_add):
+        return False
+    total=sum(count for _,count in charges)
+    if extra:
+        if total>meter.extra_limit-meter.extra_total:return False
+        meter.extra_total+=total
+    else:
+        if total>meter.limit-meter.budgeted_total:return False
+        meter.budgeted_total+=total
+    for kind,count in charges:
+        if count:meter.counts[kind]+=count
+    return True
 
 
 def geometry_snapshot():

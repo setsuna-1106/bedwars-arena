@@ -24,7 +24,7 @@ from .l2_public_refs import PublicReferenceState
 from .l2_visibility import L2Visibility
 
 
-def _team_member(player):
+def _team_member(player, *, _owned=False):
     life = player['life']
     result = {'player_id':player['player_id'],'team_id':player['team_id'],
               'life_index':player['life_index'],'life':life['kind']}
@@ -34,7 +34,7 @@ def _team_member(player):
                       facing={'x':spatial['facing_x'],'z':spatial['facing_z']},
                       health=life['vitality']['health'],absorption=life['vitality']['absorption'],
                       armor_tier=player['progression']['armor_tier'],held_item=life['held_item'],
-                      inventory=deepcopy(life['inventory']),
+                      inventory=life['inventory'] if _owned else deepcopy(life['inventory']),
                       effects=[{'kind':effect['effect_type'],'level':effect['level'],
                                 'expires_at':effect['expires_at']} for effect in life['effects']])
     elif life['kind'] == 'respawning':
@@ -98,6 +98,12 @@ def _feedback_context(state,round_id,*,_events=None,_index=None):
     return {'since':since,'previous_ids':previous_ids,'hits':hits,'alarms':alarms}
 
 
+# Owned projections are only lent to verified read-only callers. Public
+# observations detach every nested list before returning it to a player.
+_EMPTY_FEEDBACK={'request_results':[],'packet_errors':[],'action_outcomes':[],
+                 'hit_events':[],'trap_alarms':[]}
+
+
 def _feedback(state,player_id,round_id,*,context=None,_enforce_budget=True,_index=None):
     execution=state['execution']
     context=_feedback_context(state,round_id,_index=_index) if context is None else context
@@ -115,23 +121,28 @@ def _feedback(state,player_id,round_id,*,context=None,_enforce_budget=True,_inde
     else:
         charge_visits('feedback_request_checks',len(request_records),since=3)
         selected=_index.requests(player_id,request_records,since,state['tick'])
-        results=[public_result(value,_plain=True) for _,value in sorted(selected) if value['decision_round_id']!=round_id]
+        if selected:
+            results=[public_result(value,_plain=True) for _,value in sorted(selected) if value['decision_round_id']!=round_id]
     errors=[{'reason':public_reason(error['reason']),'decision_round_id':error.get('decision_round_id')}
             for error in counted(execution['packet_errors'].get(player_id,[]),'feedback_error_checks',since=3)
             if isinstance(error,dict) and error.get('decision_round_id') in previous_ids and isinstance(error.get('reason'),str)]
     recorded=execution['action_outcomes'].get(player_id,[])
+    team_id=state['players'][player_id]['team_id']
+    hit_ticks=context['hits'].get(player_id,())
+    trap_alarms=context['alarms'].get(team_id,())
     if _index is None:
         window=(item for item in counted(recorded,'feedback_outcome_checks',since=3)
                 if since<item['at_tick']<=state['tick'])
     else:
         charge_visits('feedback_outcome_checks',len(recorded),since=3)
-        window=(item for _,item in sorted(_index.outcomes(player_id,recorded,since,state['tick'])))
+        matching=_index.outcomes(player_id,recorded,since,state['tick'])
+        if not (results or errors or matching or hit_ticks or trap_alarms):
+            return _EMPTY_FEEDBACK
+        window=(item for _,item in sorted(matching))
     outcomes=[{'request_id':item['request_id'],'at_tick':item['at_tick'],
                'status':item['status'],'reason':public_reason(item['reason'])} for item in window]
-    team_id=state['players'][player_id]['team_id']
-    hits=[{'kind':'hit','tick':tick} for tick in context['hits'].get(player_id,())]
-    alarms=[{'team_id':team_id,'trap_type':payload['trap_type'],'tick':tick}
-            for tick,payload in context['alarms'].get(team_id,())]
+    hits=[{'kind':'hit','tick':tick} for tick in hit_ticks]
+    alarms=[{'team_id':team_id,'trap_type':payload['trap_type'],'tick':tick} for tick,payload in trap_alarms]
     hits.sort(key=lambda value:value['tick'])
     alarms.sort(key=lambda value:(value['tick'],value['trap_type']))
     if _enforce_budget and sum(map(len,(results,errors,outcomes,hits,alarms)))>state['execution_limits']['pending_feedback_per_player']:
@@ -167,7 +178,7 @@ class L2ObservationFrame:
     """One immutable common boundary projected separately for each player."""
     def __init__(self,definitions,state,references,round_id,*,enabled_actions=(),_borrow_published=False,
                  _eager_observations=False,_validation_cache=None,_prior_cells=None,_static=None,
-                 _cell_templates=None,_cell_scans=None):
+                 _cell_templates=None,_cell_scans=None,_action_masks=None):
         if not (_borrow_published and reuse_l2_boundary_validation(state,_validation_cache)):
             validate_l2_state(state,definitions,boundary=True,_cache=_validation_cache)
         identifier(round_id,'decision round id')
@@ -185,6 +196,7 @@ class L2ObservationFrame:
             _static=(definitions.map.data,definitions.profile.data,definitions.scenario.data['players'])
         map_data,self._profile,self._roster=_static
         self._cell_templates=_cell_templates if self._feedback_index is not None else None
+        self._action_masks=_action_masks if self._feedback_index is not None else None
         cell_layout=None if self._cell_templates is None else self._cell_templates.layout
         self._visibility=L2Visibility(self._state,definitions,_reuse_objects=True,_cell_layout=cell_layout,
                                       _cell_scans=_cell_scans if self._feedback_index is not None else None,
@@ -196,9 +208,14 @@ class L2ObservationFrame:
         self._player_candidates=None
         self._own_team_by_id={}
         self._teams=[]
+        team_sizes={}
+        for player in state['players'].values():
+            if player['life']['kind']!='eliminated':
+                tid=player['team_id']
+                team_sizes[tid]=team_sizes.get(tid,0)+1
         for team in self._visibility.map['teams']:
             tid=team['team_id']
-            remaining=sum(p['team_id']==tid and p['life']['kind']!='eliminated' for p in state['players'].values())
+            remaining=team_sizes.get(tid,0)
             self._teams.append({'team_id':tid,'bed_status':state['teams'][tid]['bed_state']['status'],
                                 'eliminated':remaining==0,'remaining_players':remaining})
         self._active_teams={team['team_id'] for team in self._teams if not team['eliminated']}
@@ -402,7 +419,7 @@ class L2ObservationFrame:
             enemies=[_visible_enemy(player) for player in compress(enemies,mask)]
         else:
             charge_visits('observation_player_candidates',len(self._player_candidates))
-        return [_team_member(player) for player in teammates],enemies
+        return [_team_member(player,_owned=True) for player in teammates],enemies
 
     def _player_views(self,team_id):
         native=self._native_player_views(team_id)
@@ -413,7 +430,7 @@ class L2ObservationFrame:
         for row in counted(self._roster,'observation_player_candidates'):
             player=self._state['players'][row['player_id']]; life=player['life']
             if player['team_id']==team_id:
-                own.append(_team_member(player)); continue
+                own.append(_team_member(player,_owned=self._feedback_index is not None)); continue
             if life['kind'] != 'alive' or any(effect['effect_type']=='invisibility' for effect in life['effects']):
                 continue
             spatial=life['spatial']
@@ -454,7 +471,8 @@ class L2ObservationFrame:
         own_team=self._own_team_by_id.get(team_id)
         if own_team is None:
             team_state=state['teams'][team_id]
-            own_team={'upgrades':deepcopy(team_state['upgrades']),
+            own_team={'upgrades':team_state['upgrades'] if self._feedback_index is not None
+                      else deepcopy(team_state['upgrades']),
                       'traps':[INTERNAL_TO_PUBLIC[trap['trap_type']] for trap in team_state['trap_queue']]}
             self._own_team_by_id[team_id]=own_team
         chests=[]
@@ -468,7 +486,9 @@ class L2ObservationFrame:
                 if not visibility.terrain.line_of_sight(Vec2(spatial['x'],spatial['z']),Vec2(target['x'],target['z']),
                                                         _cache=visibility._object_rays):
                     continue
-                chests.append({'team_id':owner,'inventory':deepcopy(state['containers'][owner]['inventory'])})
+                inventory=state['containers'][owner]['inventory']
+                chests.append({'team_id':owner,'inventory':inventory if self._feedback_index is not None
+                               else deepcopy(inventory)})
         observation={'protocol_version':1,'match_id':state['match_id'],'decision_round_id':self._round_id,
                 'observed_tick':state['tick'],'self_player_id':player_id,'team_id':team_id,
                 'action_required':me['life']['kind']=='alive' and bool(self._enabled_actions),
@@ -479,7 +499,8 @@ class L2ObservationFrame:
                          context=self._feedback_context,_index=self._feedback_index),
                 'world_result':state['result']}
         observation['action_mask']=action_mask(observation,self._enabled_actions,
-                                                _break_block_scan=self._break_block_scans[team_id])
+                                                _break_block_scan=self._break_block_scans[team_id],
+                                                _owned_cache=self._action_masks)
         return observation
 
 
@@ -499,6 +520,7 @@ class L2MatchBoundary:
         self._cell_templates=None
         self._cell_projections={}
         self._cell_scans={}
+        self._action_masks={}
         self._frame=None;self._last_observation_geometry=None
         current=state['execution']['round']
         if current is not None:
@@ -541,6 +563,7 @@ class L2MatchBoundary:
                 self._observation_definitions=cached
                 self._cell_projections.clear()
                 self._cell_scans.clear()
+                self._action_masks.clear()
                 bounds=cached[1][0]['bounds']
                 area=(bounds['max_x']-bounds['min_x'])*(bounds['max_z']-bounds['min_z'])
                 self._cell_templates=_CellTemplates(bounds) if area<=14_400 else None
@@ -549,7 +572,8 @@ class L2MatchBoundary:
                 frame=L2ObservationFrame(definitions,state,self._references,round_id,
                     enabled_actions=enabled_actions,_borrow_published=True,_eager_observations=eager,
                     _validation_cache=getattr(self._world,'_validation_cache',None),_prior_cells=self._cell_projections,
-                    _static=cached[1],_cell_templates=self._cell_templates,_cell_scans=self._cell_scans)
+                    _static=cached[1],_cell_templates=self._cell_templates,_cell_scans=self._cell_scans,
+                    _action_masks=self._action_masks)
             return frame,frame._references._checked(state)
         if limit is None:return build(False)
         revision=state['execution_limits'].get('geometry_accounting_revision',1)

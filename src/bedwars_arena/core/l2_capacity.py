@@ -595,6 +595,25 @@ def pending_feedback_utf8_sizes(state,*,now=None,counts=None,_events=None,_index
         # The current-round projection contains only packet errors. It has
         # no additional metered scans when the error ledger is empty.
         return dict.fromkeys(state['players'],_EMPTY_FEEDBACK_SIZE)
+    if (_validated_counts and _index is not None and _events is not None and current is not None
+            and current['observed_tick']+1==now
+            and execution['round_history'].get(current['id'])==current['observed_tick']
+            and counts.keys()==state['players'].keys() and not any(counts.values())):
+        # The previous recorded integer tick is exactly this round's observed
+        # tick. Verified zero counts prove every upcoming payload is empty.
+        rounds=2*len(execution['round_history'])
+        messages=len(execution['seen_messages'])
+        requests=sum(map(len,execution['request_records'].values()))
+        errors=sum(map(len,execution['packet_errors'].values()))
+        outcomes=sum(map(len,execution['action_outcomes'].values()))
+        if geometry_budget_allows(rounds+messages+2*requests+errors+outcomes,since=3):
+            charge_visits('feedback_round_scans',rounds,since=3)
+            charge_visits('feedback_message_scans',messages,since=3)
+            charge('feedback_request_sort_items',requests,since=3)
+            charge_visits('feedback_request_checks',requests,since=3)
+            charge_visits('feedback_error_checks',errors,since=3)
+            charge_visits('feedback_outcome_checks',outcomes,since=3)
+            return dict.fromkeys(state['players'],_EMPTY_FEEDBACK_SIZE)
     # A transaction may already be processing t+1 while state.tick remains t.
     # Project only its tick for the observation window; never mutate the state.
     projected=state if state['tick']==now else {**state,'tick':now}

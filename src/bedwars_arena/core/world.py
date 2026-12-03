@@ -353,7 +353,7 @@ class WorldEngine:
             self._commit(plan)
         return work
 
-    def step(self,*,_return_state=True) -> dict:
+    def step(self,*,_return_state=True,_finish_quiet_tail=None) -> dict:
         """Advance exactly one tick, or stop on fault without publishing half a tick."""
         if self._fault is not None:
             raise WorldFault('Faulted world cannot advance; restore a complete snapshot')
@@ -370,6 +370,12 @@ class WorldEngine:
         self._phase_has_batch_commit = False
         try:
             for phase in PHASES:
+                if phase == 35 and _finish_quiet_tail is not None:
+                    rollback = _finish_quiet_tail(tick,work,budget)
+                    if rollback is not None:
+                        phase_start=rollback
+                        self._phase_has_batch_commit=False
+                        break
                 phase_start = self._state
                 self._phase_has_batch_commit = False
                 self._enter_phase(tick, phase)

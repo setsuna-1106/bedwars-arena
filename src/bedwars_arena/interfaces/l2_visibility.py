@@ -35,12 +35,13 @@ class L2Visibility:
         self._beds_by_cell = {}
         for visits,(team_id,x,z) in enumerate(self.terrain.beds,1):
             self._beds_by_cell.setdefault((x,z),(visits,team_id))
-        self.observers = {}
-        for team in self.map['teams']:
-            team_id = team['team_id']
-            self.observers[team_id] = [Vec2(player['life']['spatial']['x'],player['life']['spatial']['z'])
-                                       for player in state['players'].values()
-                                       if player['team_id'] == team_id and player['life']['kind'] == 'alive']
+        self.observers = {team['team_id']: [] for team in self.map['teams']}
+        for player in state['players'].values():
+            observers = self.observers.get(player['team_id'])
+            life = player['life']
+            if observers is not None and life['kind'] == 'alive':
+                spatial = life['spatial']
+                observers.append(Vec2(spatial['x'], spatial['z']))
         self._visible_cells = {}
         self._visible_blocks = {}
         self._visible_objects = {} if _reuse_objects else None
