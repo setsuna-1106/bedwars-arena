@@ -3,6 +3,7 @@
 The existing ChangeSet/scheduler provide atomic plans and ordering. This module
 only constructs and validates boundaries; it never exposes a runnable L2 world.
 """
+from collections import Counter
 from copy import deepcopy
 from dataclasses import dataclass
 from functools import lru_cache
@@ -20,7 +21,7 @@ from .geometry_work import (charge, charge_visits, counted, geometry_budget_allo
                             geometry_snapshot, replay_geometry, unmetered_geometry)
 from .l2_capacity import (ACTIVE_FIELDS, HISTORY_FIELDS, TRANSACTION_FIELDS, _EMPTY_FEEDBACK_SIZE, _HistorySizes, _appended_message_items, add_pending_feedback_fact,
                           cached_active_sizes, enforce_active_limits, enforce_history_limits, pending_feedback_base,
-                          pending_feedback_utf8_sizes)
+                          pending_feedback_utf8_sizes, transaction_usage)
 from .l2_definitions import L2Definitions, validate_l2_definitions
 from .l2_feedback_index import _FeedbackIndex
 from .messages import FactEvent, Intent, PHASES, ScheduledTask, fact_from_dict
@@ -864,7 +865,8 @@ class _FeedbackValidation:
                 and replay_geometry(proof[3], allow_new_scope=True)):
             return proof[2]
         start = geometry_snapshot()
-        sizes = pending_feedback_utf8_sizes(state, now=now, counts=counts, _events=events, _index=index)
+        sizes = pending_feedback_utf8_sizes(state, now=now, counts=counts, _events=events, _index=index,
+                                             _validated_counts=True)
         self.sized = window, inputs, sizes, geometry_delta(start)
         return sizes
 
@@ -2026,6 +2028,89 @@ def reuse_l2_round_open(candidate, cache):
     cache.json_state = candidate
     cache.validation_work = None
     return True
+
+
+@lru_cache(maxsize=1)
+def _empty_arrow_plan_bytes():
+    # Exclude the three 1-digit counters and the two entity table brackets.
+    return transaction_usage(ChangeSet(0,0,0))['plan_utf8_bytes'] - 5
+
+
+def commit_quiet_arrow_moves(state, arrows, sweep_work, cache):
+    """Stage already swept, contact-free moves with their ordered commit limits.
+
+    The first arrow was processed normally and measured an identical sweep.
+    Any unproven row or insufficient budget leaves the ordinary per-arrow loop
+    to run from the same state, preserving its first failure and partial work.
+    """
+    execution=state['execution']
+    budget=state['execution_limits']
+    limits=budget.get('transaction_limits')
+    revision=execution['revision']
+    validation_work=cache.validation_work
+    source, sweep_counts, extra = sweep_work
+    if (cache.json_state is not state or cache.projectile_bounds is None or cache.active_sizes is None
+            or not cache.intents_ordered or not cache.cancelled_ordered or limits is None
+            or budget['schema_version']<3 or source.revision!=3 or source.extra_limit is not None or extra
+            or validation_work is None or validation_work[0] is not source or validation_work[2]
+            or revision+len(arrows)>MAX_SAFE_INTEGER):
+        return None
+    sizes, parent, rows, totals, units = cache.active_sizes
+    entities=state['entities']
+    if parent is not entities or limits['facts_utf8_bytes']<2:
+        return None
+    plan_overhead=_empty_arrow_plan_bytes()+2*len(str(execution['next_id']))+2
+    arrow_count,arrow_bytes=totals['arrow']
+    other_bytes=sum(total[1] for total in totals.values())-arrow_bytes
+    active=budget['active_limits']
+    arrow_limit=active['arrows']['utf8_bytes']-arrow_count-1
+    entity_limit=active['entities']['utf8_bytes']-other_bytes-len(entities)-1
+    size_limit=min(arrow_limit,entity_limit)
+    bounds,beds=cache.projectile_bounds
+    changes={}
+    for offset,arrow in enumerate(arrows):
+        entity_id=arrow['entity_id']
+        spatial=arrow['spatial']
+        old_x,old_z=spatial['x'],spatial['z']
+        x=float(old_x)+float(spatial['velocity_x'])
+        z=float(old_z)+float(spatial['velocity_z'])
+        if (not (bounds[0]<=x<bounds[1] and bounds[2]<=z<bounds[3])
+                or any(left<x<right and bottom<z<top for left,right,bottom,top in beds)):
+            return None
+        old_arrow, old_size = rows[entity_id]
+        if old_arrow is not arrow:
+            return None
+        # These are finite built-in numbers from the validated row. The
+        # canonical JSON encoder uses their Python spellings, including -0.0.
+        size=old_size+len(repr(x))+len(repr(z))-len(repr(old_x))-len(repr(old_z))
+        arrow_bytes+=size-old_size
+        if arrow_bytes>size_limit or size+plan_overhead+len(str(revision+offset))>limits['plan_utf8_bytes']:
+            return None
+        changes[entity_id]=({**arrow,'spatial':{**spatial,'x':x,'z':z}},size)
+
+    tasks=len(execution['pending_tasks'])
+    intents=len(execution['pending_intents'])
+    if intents>budget['pending_intents'] or len(execution['seen_messages'])>budget['seen_messages_and_requests']:
+        return None
+    counts=Counter(sweep_counts)
+    counts.update(validation_work[1])
+    counts['transaction_attempts']+=1
+    if tasks: counts['transaction_task_scans']+=tasks
+    counts['transaction_task_sort_items']+=tasks
+    if intents: counts['transaction_intent_scans']+=intents
+    counts['transaction_intent_sort_items']+=intents
+    if state['terrain']: counts['transaction_terrain_id_scans']+=2*len(state['terrain'])
+    counts['transaction_entity_id_scans']+=2*len(entities)
+    work=source,{key:count*len(arrows) for key,count in counts.items()},0
+    if not replay_geometry(work):
+        return None
+
+    updated_entities=entities.copy()
+    updated_entities.update((key,row) for key,(row,_) in changes.items())
+    candidate={**state,'entities':updated_entities,'execution':{**execution,'revision':revision+len(arrows)}}
+    cache.active_sizes=(sizes,updated_entities,rows | changes,totals | {'arrow':(arrow_count,arrow_bytes)},units)
+    cache.json_state=candidate
+    return candidate
 
 
 def validate_arrow_position_update(candidate,previous,entity_id,cache):

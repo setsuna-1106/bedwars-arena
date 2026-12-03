@@ -3,6 +3,7 @@
 Every decision uses only the supplied authorized observation and a serializable
 per-player session. Unknown cells are never treated as current empty terrain.
 """
+from bisect import bisect_left
 from collections import deque
 from contextvars import ContextVar
 from copy import deepcopy
@@ -28,6 +29,10 @@ def _rotate_cell(x,z,count):
 def _topology_for(observation):
     topology=_ACTIVE_TOPOLOGY.get()
     return topology if topology is not None and topology.cells is observation['visible_cells'] else None
+
+
+def _cell_coordinate(cell):
+    return cell['x'],cell['z']
 
 
 def _cell_map(cells):
@@ -89,6 +94,12 @@ def _visible_walls(observation):
     return observation['visible_cells'] if topology is None else topology.walls()
 
 
+def _enemy_boxes(enemies,width,depth):
+    for enemy in enemies:
+        point=Vec2(enemy['position']['x'],enemy['position']['z'])
+        yield enemy,point,AABB.centered(point,width,depth)
+
+
 class _StockTopology:
     """Internal indexes and bounded route results for one exact visible cell list."""
     def __init__(self,cells):
@@ -98,6 +109,23 @@ class _StockTopology:
         self._walls=None
         self._grid=_UNBUILT
         self._route_results={}
+        self._enemy_view=None
+
+    def get(self,coordinate):
+        # Frame projections retain the lexicographic order of visible cells.
+        index=bisect_left(self.cells,coordinate,key=_cell_coordinate)
+        if index<len(self.cells):
+            cell=self.cells[index]
+            if _cell_coordinate(cell)==coordinate:
+                return cell
+        return None
+
+    def enemy_boxes(self,enemies,width,depth):
+        cached=self._enemy_view
+        if cached is None or cached[0] is not enemies or cached[1] is not width or cached[2] is not depth:
+            cached=(enemies,width,depth,tuple(_enemy_boxes(enemies,width,depth)))
+            self._enemy_view=cached
+        return cached[3]
 
     def coordinate_map(self):
         if self._coordinate_map is None:
@@ -253,13 +281,18 @@ class _Script:
         self._movement(observation,requests,direction); return False
 
     def _combat(self,observation,me,requests):
+        topology=_topology_for(observation)
+        enemies=observation['visible_enemies']
+        if topology is not None and not enemies:
+            return False
         origin=Vec2(me['position']['x'],me['position']['z']); physics=observation['rules']['physics']
+        width,depth=physics['player_width'],physics['player_depth']
+        boxes=_enemy_boxes(enemies,width,depth) if topology is None else topology.enemy_boxes(enemies,width,depth)
+        attack_range=observation['rules']['combat']['range_blocks']
         candidates=[]
-        for enemy in observation['visible_enemies']:
-            point=Vec2(enemy['position']['x'],enemy['position']['z'])
-            box=AABB.centered(point,physics['player_width'],physics['player_depth'])
+        for enemy,point,box in boxes:
             distance=distance_to_aabb(origin,box)
-            if distance<=observation['rules']['combat']['range_blocks'] and _sight(observation,origin,point):
+            if distance<=attack_range and _sight(observation,origin,point):
                 candidates.append((distance,enemy['player_id'],point))
         if not candidates: return False
         _,_,point=min(candidates,key=lambda item:(item[0],item[1]))
@@ -328,8 +361,10 @@ class EconomyBuilder(_Script):
         turns=_DIRECTIONS.index(own['direction'])
         # Progress is the player's own memory, not proof that old blocks still
         # exist. A currently visible missing bridge cell rewinds that memory.
+        known=_topology_for(observation)
         if self.bridge_index:
-            known=_cells(observation)
+            if known is None:
+                known=_cells(observation)
             for index in range(self.bridge_index):
                 cell=known.get(_rotate_cell(3,35-index,turns))
                 if cell is not None and cell['ground'] is None:
@@ -347,7 +382,9 @@ class EconomyBuilder(_Script):
             self._go(observation,me,requests,(0.5,0.5)); return
         previous=_rotate_cell(3,36-self.bridge_index,turns)
         target=_rotate_cell(3,35-self.bridge_index,turns)
-        cell=_cells(observation).get(target)
+        if known is None:
+            known=_cells(observation)
+        cell=known.get(target)
         if cell is not None and _walkable(cell):
             if self._go(observation,me,requests,(target[0]+0.5,target[1]+0.5)):
                 self.bridge_index+=1
@@ -435,8 +472,9 @@ _STOCK_SESSION_KEYS=frozenset(vars(_Script()))
 _STOCK_HELPERS={name:globals()[name] for name in
                 ('_rotate_cell','_cells','_walkable','_visible_route','_sight','visible_route','deepcopy',
                  '_DIRECTIONS','_NEIGHBORS','AABB','Vec2','distance_to_aabb','segment_enters_interior',
-                 '_topology_for','_cell_map','_python_route','_visible_walls','_ACTIVE_TOPOLOGY',
-                 'bounded_route_coordinates','prepare_visible_routes','route_on_grid')}
+                 '_topology_for','_cell_coordinate','_cell_map','_python_route','_visible_walls',
+                 '_enemy_boxes','_ACTIVE_TOPOLOGY','bisect_left','bounded_route_coordinates',
+                 'prepare_visible_routes','route_on_grid')}
 _STOCK_ACT=_Script.act
 
 

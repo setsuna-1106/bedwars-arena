@@ -149,6 +149,8 @@ class L2S3Engine(WorldEngine, L2Boundary):
         self._phase_has_batch_commit=True
         self._working_facts.extend(fact.to_dict() for fact in facts)
 
+    _standard_phase_commit = _commit
+
     def receive_actions(self,packet):
         return self.receive_actions_batch([packet])[0]
 

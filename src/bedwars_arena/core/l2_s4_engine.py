@@ -5,9 +5,13 @@ from .l2_arrow import _ArrowTerrain, check_shoot, complete_shoot, expire_arrow, 
 from .geometry_work import counted
 from .l2_controls import process_controls
 from .l2_s3_engine import L2S3Engine
+from .l2_state import commit_quiet_arrow_moves
 from .l2_tnt import check_placement, complete_placement, explode_tnt
 from .messages import ScheduledTask
 from .world import WorldEngine, WorldFault
+
+
+_move_arrow = move_arrow
 
 
 class L2S4Engine(L2S3Engine):
@@ -51,7 +55,21 @@ class L2S4Engine(L2S3Engine):
             terrain=_ArrowTerrain(self.definitions.map._data_view(),entities if borrowed else None)
             handler=partial(move_arrow,_terrain=terrain,
                             _profile=self.definitions.profile._data_view(),_roster=self.definitions.scenario._data_view()['players'])
-            candidates=[(handler,e['entity_id']) for e in entities]
+            work+=1
+            if work>budget: raise ValueError('Work budget exceeded')
+            plan=handler(self._state,self.definitions,tick,entities[0]['entity_id'])
+            if plan is not None: self._commit(plan)
+            first_unmoved=1
+            if (terrain.batch_work is not None and move_arrow is _move_arrow
+                    and getattr(self._commit,'__func__',None) is L2S3Engine._standard_phase_commit):
+                quiet=terrain.quiet_prefix(self._state,entities[1:],tick)
+                if 2<=len(quiet)<=budget-work:
+                    candidate=commit_quiet_arrow_moves(self._state,quiet,terrain.batch_work,self._validation_cache)
+                    if candidate is not None:
+                        self._state=candidate
+                        first_unmoved+=len(quiet)
+                        work+=len(quiet)
+            candidates=[(handler,e['entity_id']) for e in entities[first_unmoved:]]
         elif phase in (35,45):
             handler=check_shoot if phase==35 else complete_shoot
             candidates=[(handler,row['player_id']) for row in self.definitions.scenario._data_view()['players']]

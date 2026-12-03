@@ -7,10 +7,12 @@ from bedwars_arena.core.l2_capacity import _bytes
 from bedwars_arena.core.l2_definitions import load_l2_definitions
 from bedwars_arena.core.l2_match_engine import L2MatchEngine
 from bedwars_arena.core.l2_state import validate_limits
+from bedwars_arena.core.time import MAX_SAFE_INTEGER
 from bedwars_arena.interfaces.l2_observations import L2MatchBoundary
 from bedwars_arena.replay.l2_verify import verify_trace
 from bedwars_arena.replay.record import encode_packet
-from bedwars_arena.runner.l2_match import InputCaptureLimit, L2MatchRunner, _capture_packet
+from bedwars_arena.runner.l2_match import (InputCaptureLimit, L2MatchRunner, _cancel_capture_bound,
+                                          _capture_packet, _capture_round_packets)
 from test_l2_external_binding import binding_limits
 from test_l2_runner import Policy
 
@@ -54,6 +56,16 @@ class L2InputCaptureLimitTests(unittest.TestCase):
         with patch('bedwars_arena.runner.l2_match.encode_packet',side_effect=AssertionError('encoded')):
             with self.assertRaises(InputCaptureLimit):_capture_packet(large,4096)
 
+    def test_empty_batch_capture_matches_both_layers_of_json_escaping(self):
+        packet=self.packet('月🌙')
+        packet.update(match_id='"\\match',decision_round_id='line\nzero',observed_tick=MAX_SAFE_INTEGER,
+                      life_index=MAX_SAFE_INTEGER)
+        encoded=encode_packet(packet)
+        required=_bytes(encoded)
+        self.assertEqual(_capture_round_packets([packet],None),[encoded])
+        self.assertEqual(_capture_round_packets([packet],required),[encoded])
+        with self.assertRaises(InputCaptureLimit):_capture_round_packets([packet],required-1)
+
     def test_oversized_policy_result_stops_before_receiving_any_player(self):
         policies=self.policies();policies['red_1']=Policy(lambda _obs,_n:[{'request_id':'huge','kind':'break_block',
                                                                         'payload':{'reference':'猫'*100000}}])
@@ -77,6 +89,13 @@ class L2InputCaptureLimitTests(unittest.TestCase):
         with patch.object(runner.match,'receive_actions_batch',side_effect=AssertionError('received')):
             with self.assertRaises(InputCaptureLimit):runner.decision_step()
         self.assertFalse(verify_trace(runner.trace(),self.definitions)['failure_reproduced'])
+
+    def test_fallback_capture_bound_covers_both_layers_of_unicode_escaping(self):
+        astral = '\U0001f319' * 128
+        packet = self.packet(astral,L2MatchRunner._fallback(astral,astral))
+        packet.update(match_id=astral,decision_round_id=astral,observed_tick=MAX_SAFE_INTEGER,
+                      life_index=MAX_SAFE_INTEGER)
+        self.assertEqual(_cancel_capture_bound(packet),_bytes(encode_packet(packet)))
 
     def test_oversized_external_packet_is_not_admitted_or_claimed_replayed(self):
         limits=capture_limits();limits['input_capture_utf8_bytes']=2048

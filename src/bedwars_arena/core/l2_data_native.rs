@@ -3,10 +3,23 @@
 
 use std::collections::HashMap;
 use std::ffi::c_void;
+use std::hash::{BuildHasherDefault, Hasher};
 use std::io::Write;
+use std::sync::OnceLock;
 use std::ptr::{null_mut, NonNull};
 
 type Object = *mut c_void;
+type ObjectType = unsafe extern "C" fn(Object) -> Object;
+static BORROWED_TYPE: OnceLock<ObjectType> = OnceLock::new();
+
+/// Use CPython's borrowed type query when exported by the active interpreter.
+///
+/// # Safety
+/// The pointer is CPython's Py_TYPE and remains live while the library is loaded.
+#[no_mangle]
+pub unsafe extern "C" fn bedwars_l2_bind_borrowed_type(query: ObjectType) {
+    let _ = BORROWED_TYPE.set(query);
+}
 
 #[repr(C)]
 pub struct PythonApi {
@@ -107,8 +120,13 @@ impl PythonApi {
         if value == self.none {
             return Some(Kind::Singleton);
         }
-        let ty = Owned::new(self, unsafe { (self.object_type)(value) })?;
-        let ptr = ty.as_ptr();
+        let owned;
+        let ptr = if let Some(query) = BORROWED_TYPE.get() {
+            unsafe { query(value) }
+        } else {
+            owned = Owned::new(self, unsafe { (self.object_type)(value) })?;
+            owned.as_ptr()
+        };
         if ptr == self.dict_type {
             Some(Kind::Dict)
         } else if ptr == self.list_type {
@@ -1343,8 +1361,34 @@ pub unsafe extern "C" fn bedwars_l2_pickup_rows(
 
 use std::sync::Arc;
 
-type SnapshotFieldCache = HashMap<usize, Arc<SnapshotField>>;
-type SnapshotRows = HashMap<(usize, usize), Arc<[u8]>>;
+// These maps use immutable objects' addresses as keys. Mix the aligned
+// addresses instead of running the general-purpose string hasher over each row.
+#[derive(Default)]
+struct SnapshotIdentityHasher(u64);
+
+impl Hasher for SnapshotIdentityHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            self.write_u64(u64::from(byte));
+        }
+    }
+
+    fn write_usize(&mut self, value: usize) {
+        self.write_u64(value as u64);
+    }
+
+    fn write_u64(&mut self, value: u64) {
+        self.0 = (self.0.rotate_left(5) ^ value).wrapping_mul(0x517cc1b727220a95);
+    }
+
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
+
+type SnapshotIdentityMap<Key, Value> = HashMap<Key, Value, BuildHasherDefault<SnapshotIdentityHasher>>;
+type SnapshotFieldCache = SnapshotIdentityMap<usize, Arc<SnapshotField>>;
+type SnapshotRows = SnapshotIdentityMap<(usize, usize), Arc<[u8]>>;
 
 struct SnapshotField {
     bytes: Arc<Vec<u8>>,
@@ -1680,7 +1724,7 @@ fn snapshot_leaf(
     limit: usize,
 ) -> Option<SnapshotField> {
     let mut out = SnapshotJson::new(limit);
-    let mut rows = HashMap::new();
+    let mut rows = SnapshotRows::default();
     let mut last_key = None;
     match (kind, api.kind(value)?) {
         (SnapshotPath::Ledger | SnapshotPath::Collection, Kind::Dict)
@@ -1764,23 +1808,25 @@ fn snapshot_object(
         if child_path.expanded() {
             snapshot_object(api, child, old_child, child_path, previous, next, out)?;
         } else {
+            use std::collections::hash_map::Entry;
             let identity = child as usize;
-            let field = if let Some(bytes) = next.get(&identity).or_else(|| previous.get(&identity))
-            {
-                bytes.clone()
-            } else {
-                let old = previous.get(&(old_child as usize)).map(Arc::as_ref);
-                Arc::new(snapshot_leaf(
-                    api,
-                    old,
-                    child_path,
-                    child,
-                    old_child,
-                    out.limit - out.bytes.len(),
-                )?)
+            let field = match next.entry(identity) {
+                Entry::Occupied(entry) => entry.into_mut(),
+                Entry::Vacant(entry) => entry.insert(if let Some(field) = previous.get(&identity) {
+                    field.clone()
+                } else {
+                    let old = previous.get(&(old_child as usize)).map(Arc::as_ref);
+                    Arc::new(snapshot_leaf(
+                        api,
+                        old,
+                        child_path,
+                        child,
+                        old_child,
+                        out.limit - out.bytes.len(),
+                    )?)
+                }),
             };
             out.append(&field.bytes)?;
-            next.insert(identity, field);
         }
     }
     out.append(b"}")
@@ -1820,13 +1866,13 @@ pub unsafe extern "C" fn bedwars_l2_encode_snapshot(
     // Python interruptions can occur after this call succeeds but before
     // the wrapper retains the new raw root. In that case the previous
     // raw root no longer identifies these proofs.
-    let empty = HashMap::new();
+    let empty = SnapshotFieldCache::default();
     let (prior, fields) = if prior as usize == encoder.source {
         (prior, &encoder.fields)
     } else {
         (null_mut(), &empty)
     };
-    let mut next = HashMap::with_capacity(fields.len());
+    let mut next = SnapshotFieldCache::with_capacity_and_hasher(fields.len(), Default::default());
     let mut json = SnapshotJson {
         bytes: Vec::with_capacity(encoder.size.min(limit)),
         limit,
@@ -1880,14 +1926,14 @@ pub unsafe extern "C" fn bedwars_l2_encode_projections(
     if count > 64 || count != unsafe { (api.list_size)(output) } {
         return 0;
     }
-    let empty = HashMap::new();
+    let empty = SnapshotFieldCache::default();
     let (prior, fields) =
         if prior as usize == encoder.source && matches!(api.kind(prior), Some(Kind::Dict)) {
             (prior, &encoder.fields)
         } else {
             (null_mut(), &empty)
         };
-    let mut next = HashMap::with_capacity(fields.len());
+    let mut next = SnapshotFieldCache::with_capacity_and_hasher(fields.len(), Default::default());
     let mut pos = 0;
     let (mut key, mut projection) = (null_mut(), null_mut());
     let mut index = 0;

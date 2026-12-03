@@ -4,7 +4,7 @@ from itertools import chain, islice
 import json
 
 from ._l2_data_native import JsonPreflight, json_preflight, json_utf8_size, request_history_size
-from .geometry_work import charge_visits, counted, geometry_budget_allows
+from .geometry_work import charge, charge_visits, counted, geometry_budget_allows
 
 HISTORY_FIELDS=('seen_messages','request_records','round_history','action_outcomes',
                 'packet_errors','cancelled_tasks','diagnostics')
@@ -547,7 +547,7 @@ def enforce_active_limits(state,limits,ground_units):
         raise ValueError('L2 ground_units active count budget exceeded')
 
 
-def _pending_feedback_payloads(state,counts,*,_events=None,_index=None):
+def _pending_feedback_payloads(state,counts,*,_events=None,_index=None,_validated_counts=False):
     """Reconstruct the next publishable feedback for byte accounting only."""
     from bedwars_arena.interfaces.l2_feedback import public_reason
     from bedwars_arena.interfaces.l2_observations import _feedback, _feedback_context
@@ -565,14 +565,25 @@ def _pending_feedback_payloads(state,counts,*,_events=None,_index=None):
         name='capacity-audit'
         while name in execution['round_history']: name+='-x'
         context=_feedback_context(state,name,_events=_events,_index=_index)
-        payloads={pid:_feedback(state,pid,name,context=context,_enforce_budget=False,_index=_index)
-                  for pid in state['players']}
-    if any(sum(map(len,payload.values()))!=counts[pid] for pid,payload in payloads.items()):
+        observed=current['observed_tick'] if current is not None else context['since']
+        reuse_empty=(_validated_counts and _index is not None and context['since']==observed)
+        payloads={}
+        for pid in state['players']:
+            if reuse_empty and counts[pid]==0:
+                requests=len(execution['request_records'].get(pid,()))
+                charge('feedback_request_sort_items',requests,since=3)
+                charge_visits('feedback_request_checks',requests,since=3)
+                charge_visits('feedback_error_checks',len(execution['packet_errors'].get(pid,())),since=3)
+                charge_visits('feedback_outcome_checks',len(execution['action_outcomes'].get(pid,())),since=3)
+                payloads[pid]=None
+            else:
+                payloads[pid]=_feedback(state,pid,name,context=context,_enforce_budget=False,_index=_index)
+    if any(payload is not None and sum(map(len,payload.values()))!=counts[pid] for pid,payload in payloads.items()):
         raise ValueError('Pending feedback accounting does not match the observation window')
     return payloads
 
 
-def pending_feedback_utf8_sizes(state,*,now=None,counts=None,_events=None,_index=None):
+def pending_feedback_utf8_sizes(state,*,now=None,counts=None,_events=None,_index=None,_validated_counts=False):
     """Measure the public feedback due at the current transactional cursor."""
     if now is None: now=state['execution']['cursor']['tick']
     if counts is None: counts=pending_feedback_counts(state,now=now)
@@ -587,8 +598,9 @@ def pending_feedback_utf8_sizes(state,*,now=None,counts=None,_events=None,_index
     # A transaction may already be processing t+1 while state.tick remains t.
     # Project only its tick for the observation window; never mutate the state.
     projected=state if state['tick']==now else {**state,'tick':now}
-    payloads=_pending_feedback_payloads(projected,counts,_events=_events,_index=_index)
-    return {pid:_bytes(payload) for pid,payload in payloads.items()}
+    payloads=_pending_feedback_payloads(projected,counts,_events=_events,_index=_index,
+                                        _validated_counts=_validated_counts)
+    return {pid:(_EMPTY_FEEDBACK_SIZE if payload is None else _bytes(payload)) for pid,payload in payloads.items()}
 
 
 def _packet_bytes(encoded):

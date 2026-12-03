@@ -6,7 +6,8 @@ from ._l2_visibility_native import (_configured_library, prepare_projectile_swee
                                     prepare_projectile_targets, scan_projectile_batch)
 from .controls import _outcome
 from .geometry import AABB, Vec2
-from .geometry_work import charge, charge_visits, counted, geometry_budget_allows
+from .geometry_work import (charge, charge_visits, counted, geometry_budget_allows,
+                            geometry_delta, geometry_snapshot)
 from .l2_life import _require_phase
 from .legality import _pending_void
 from .messages import Intent, ScheduledTask
@@ -101,6 +102,7 @@ class _ArrowTerrain:
         self._arrows=arrows if arrows is not None and 3<=len(arrows)<=64 and _configured_library() is not None else None
         self._batch=None
         self._batch_sources=()
+        self.batch_work=None
 
     def _visit_terrain(self,state):
         terrain=Terrain.from_world(state,self._map,_reuse=self._terrain)
@@ -204,7 +206,26 @@ class _ArrowTerrain:
             self._batch={row['entity_id']:(row,hit) for row,hit in zip(arrows,hits)}
             self._batch_sources=players,deaths,intents
 
+    def quiet_prefix(self, state, arrows, tick):
+        """Return consecutive unchanged source rows with proven empty sweeps."""
+        execution = state['execution']
+        players, deaths, intents = self._batch_sources
+        if (players is not state['players'] or deaths is not execution['pending_deaths']
+                or intents is not execution['pending_intents']):
+            return []
+        entities=state['entities']
+        quiet=[]
+        for entity in arrows:
+            entity_id=entity['entity_id']
+            cached=self._batch.get(entity_id)
+            if (cached is None or cached[0] is not entity or cached[1].kind>=0
+                    or entities.get(entity_id) is not entity or entity['created_at']>=tick):
+                break
+            quiet.append(entity)
+        return quiet
+
     def sweep(self,state,entity,start,delta,roster,physics,borrowed):
+        batch_start=geometry_snapshot() if self._arrows is not None else None
         terrain,obstacles=self._visit_terrain(state)
         if self._arrows is not None:
             self._prepare_batch(state,roster,physics,terrain,obstacles)
@@ -218,6 +239,8 @@ class _ArrowTerrain:
                 # reaches them. These visits stop at the same exhausted key.
                 charge_visits('obstacle_candidates',len(obstacles))
                 charge_visits('projectile_player_candidates',len(roster))
+                if batch_start is not None and terrain._indexable_ground:
+                    self.batch_work=geometry_delta(batch_start)
                 hit=cached[1]
                 if hit.kind<0:
                     return None

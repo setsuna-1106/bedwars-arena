@@ -114,7 +114,7 @@ def _feedback(state,player_id,round_id,*,context=None,_enforce_budget=True,_inde
     else:
         charge_visits('feedback_request_checks',len(request_records),since=3)
         selected=_index.requests(player_id,request_records,since,state['tick'])
-        results=[public_result(value) for _,value in sorted(selected) if value['decision_round_id']!=round_id]
+        results=[public_result(value,_plain=True) for _,value in sorted(selected) if value['decision_round_id']!=round_id]
     errors=[{'reason':public_reason(error['reason']),'decision_round_id':error.get('decision_round_id')}
             for error in counted(execution['packet_errors'].get(player_id,[]),'feedback_error_checks',since=3)
             if isinstance(error,dict) and error.get('decision_round_id') in previous_ids and isinstance(error.get('reason'),str)]

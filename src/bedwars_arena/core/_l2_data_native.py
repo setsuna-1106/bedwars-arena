@@ -52,6 +52,12 @@ def _load_python_library(path):
     geometry = _load_library(path)
     # PyDLL keeps the GIL and propagates errors from any failing C-API call.
     library = ctypes.PyDLL(geometry._name, handle=geometry._handle)
+    borrowed_type = getattr(ctypes.pythonapi, 'Py_TYPE', None)
+    bind_type = getattr(library, 'bedwars_l2_bind_borrowed_type', None)
+    if borrowed_type is not None and bind_type is not None:
+        bind_type.argtypes = [ctypes.c_void_p]
+        bind_type.restype = None
+        bind_type(borrowed_type)
     api = _PythonAPI(*(ctypes.cast(getattr(ctypes.pythonapi, name), ctypes.c_void_p)
                        for name in _OPERATIONS), *_TYPES, None)
     return library,ctypes.byref(api)

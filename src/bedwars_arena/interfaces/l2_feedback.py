@@ -17,9 +17,9 @@ def public_reason(reason):
     return reason if reason in PUBLIC_REASONS else 'FAILED'
 
 
-def public_result(value):
-    result={key:deepcopy(value[key]) for key in
-            ('request_id','decision_round_id','status','reason','processed_tick')}
+def public_result(value, *, _plain=False):
+    keys=('request_id','decision_round_id','status','reason','processed_tick')
+    result=({key:value[key] for key in keys} if _plain else {key:deepcopy(value[key]) for key in keys})
     result['reason']=public_reason(result['reason'])
     return result
 

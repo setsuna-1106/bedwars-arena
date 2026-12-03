@@ -505,6 +505,33 @@ def _capture_packet(packet,limit):
     return encoded
 
 
+@lru_cache(maxsize=128)
+def _capture_name(value):
+    return json.dumps(value,ensure_ascii=True)
+
+
+def _capture_round_packets(packets,limit):
+    """Encode the Runner's own envelopes, sharing ASCII quotes for empty packets."""
+    encoded=[]
+    for packet in packets:
+        requests=packet['requests']
+        if type(requests) is list and not requests:
+            match,round_id,pid=(packet['match_id'],packet['decision_round_id'],packet['player_id'])
+            tick,life=packet['observed_tick'],packet['life_index']
+            if (type(match) is str and type(round_id) is str and type(pid) is str
+                    and max(len(match),len(round_id),len(pid))<=512 and type(tick) is int and type(life) is int):
+                inner=(f'{{"decision_round_id":{_capture_name(round_id)},"life_index":{life},'
+                       f'"match_id":{_capture_name(match)},"observed_tick":{tick},"player_id":{_capture_name(pid)},'
+                       '"protocol_version":1,"requests":[]}')
+                if (limit is not None and
+                        len('{"json":""}')+len(inner)+inner.count('"')+inner.count('\\')>limit):
+                    raise InputCaptureLimit(_CAPTURE_ERROR)
+                encoded.append({'json':inner})
+                continue
+        encoded.append(_capture_packet(packet,limit))
+    return encoded
+
+
 def _capture_fault_original(value,limit):
     if type(value) is list and not value:
         if limit is not None and limit < 2:
@@ -752,7 +779,7 @@ class L2MatchRunner:
                   'decision_round_id':round_id,'observed_tick':tick,
                   'life_index':state['players'][pid]['life_index'],'requests':decisions[pid]}
                  for pid in self.roster if pid in decisions]
-        encoded=[_capture_packet(packet,capture_limit) for packet in packets]
+        encoded=_capture_round_packets(packets,capture_limit)
         # Reserve capture for every possible fallback before submitting any
         # packet, so an oversized fallback cannot leave a partially logged batch.
         prepared={}
