@@ -396,3 +396,51 @@ def scan_pickup_rows(players, roster, entities, tick, physics, ground):
     output = (ctypes.c_uint16 * capacity)()
     count = scan(api,_PICKUP_KEYS,tick,players,roster,entities,geometry,output)
     return None if count < 0 else memoryview(output).cast('B').cast('H')[:count]
+
+
+@lru_cache(maxsize=1)
+def _load_snapshot_kernels(path):
+    loaded = _load_python_library(path)
+    if loaded is None:
+        return None
+    library, api = loaded
+    create = library.bedwars_l2_new_snapshot_encoder
+    create.argtypes = []
+    create.restype = ctypes.c_void_p
+    close = library.bedwars_l2_drop_snapshot_encoder
+    close.argtypes = [ctypes.c_void_p]
+    close.restype = None
+    encode = library.bedwars_l2_encode_snapshot
+    encode.argtypes = [ctypes.POINTER(_PythonAPI), ctypes.c_void_p, ctypes.py_object,
+                       ctypes.py_object, ctypes.c_size_t, ctypes.py_object]
+    encode.restype = ctypes.c_int32
+    return create, close, encode, api
+
+
+class _SnapshotEncoder:
+    """Pair native byte proofs with the live engine-owned snapshot tree."""
+
+    def __init__(self, create, close, encode, api):
+        from weakref import finalize
+
+        self._encode = encode
+        self._api = api
+        self._cache = create()
+        finalize(self, close, self._cache)
+        self._previous = None
+
+    def __call__(self, snapshot, limit):
+        if type(limit) is not int or not 0 <= limit <= sys.maxsize:
+            return None
+        output = [None]
+        if self._encode(self._api, self._cache, snapshot, self._previous, limit, output):
+            self._previous = snapshot
+            return output[0]
+        return None
+
+
+def owned_snapshot_encoder():
+    """Build a byte cache for consecutive immutable snapshots in one Runner."""
+    path = os.environ.get(_LIBRARY_ENV)
+    kernels = _load_snapshot_kernels(path) if path else None
+    return _SnapshotEncoder(*kernels) if kernels is not None else None

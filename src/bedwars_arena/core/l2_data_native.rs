@@ -1340,3 +1340,518 @@ pub unsafe extern "C" fn bedwars_l2_pickup_rows(
     pickup_pairs(api, keys, tick, players, roster, entities, geometry, output)
         .map_or(-1, |count| count as isize)
 }
+
+use std::sync::Arc;
+
+type SnapshotFieldCache = HashMap<usize, Arc<SnapshotField>>;
+type SnapshotRows = HashMap<(usize, usize), Arc<[u8]>>;
+
+struct SnapshotField {
+    bytes: Arc<Vec<u8>>,
+    rows: Arc<SnapshotRows>,
+    last_key: Option<Arc<[u8]>>,
+}
+
+#[derive(Default)]
+pub struct SnapshotEncoder {
+    fields: SnapshotFieldCache,
+    source: usize,
+    size: usize,
+}
+
+#[derive(Clone, Copy)]
+enum SnapshotPath {
+    Root,
+    World,
+    State,
+    Execution,
+    Requests,
+    Outcomes,
+    References,
+    ReferenceTeams,
+    Collection,
+    Ledger,
+    Leaf,
+}
+
+impl SnapshotPath {
+    fn child(self, name: &[u8]) -> Self {
+        use SnapshotPath::*;
+        match (self, name) {
+            (Root, b"world") => World,
+            (Root, b"public_references") => References,
+            (World, b"state") => State,
+            (State, b"execution") => Execution,
+            (State, b"players" | b"entities" | b"terrain") => Collection,
+            (Execution, b"request_records") => Requests,
+            (Execution, b"action_outcomes") => Outcomes,
+            (Execution, b"round_history" | b"seen_messages") => Ledger,
+            (Execution, b"pending_tasks") => Collection,
+            (References, b"teams") => ReferenceTeams,
+            (Requests | Outcomes, _) => Collection,
+            _ => Leaf,
+        }
+    }
+
+    fn expanded(self) -> bool {
+        !matches!(self, Self::Collection | Self::Ledger | Self::Leaf)
+    }
+}
+
+struct SnapshotJson {
+    bytes: Vec<u8>,
+    limit: usize,
+}
+
+impl SnapshotJson {
+    fn new(limit: usize) -> Self {
+        Self {
+            bytes: Vec::new(),
+            limit,
+        }
+    }
+
+    fn append(&mut self, bytes: &[u8]) -> Option<()> {
+        if bytes.len() > self.limit - self.bytes.len() {
+            return None;
+        }
+        self.bytes.extend_from_slice(bytes);
+        Some(())
+    }
+
+    fn string(&mut self, value: &[u8]) -> Option<()> {
+        self.append(b"\"")?;
+        let mut start = 0;
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        for (index, &byte) in value.iter().enumerate() {
+            let escape: &[u8] = match byte {
+                b'"' => b"\\\"",
+                b'\\' => b"\\\\",
+                8 => b"\\b",
+                9 => b"\\t",
+                10 => b"\\n",
+                12 => b"\\f",
+                13 => b"\\r",
+                0..=31 => {
+                    self.append(&value[start..index])?;
+                    self.append(&[
+                        b'\\',
+                        b'u',
+                        b'0',
+                        b'0',
+                        HEX[usize::from(byte >> 4)],
+                        HEX[usize::from(byte & 15)],
+                    ])?;
+                    start = index + 1;
+                    continue;
+                }
+                _ => continue,
+            };
+            self.append(&value[start..index])?;
+            self.append(escape)?;
+            start = index + 1;
+        }
+        self.append(&value[start..])?;
+        self.append(b"\"")
+    }
+
+    fn integer(&mut self, number: i64) -> Option<()> {
+        let mut value = number.unsigned_abs();
+        let mut digits = [0u8; 20];
+        let mut start = digits.len();
+        loop {
+            start -= 1;
+            digits[start] = b'0' + (value % 10) as u8;
+            value /= 10;
+            if value == 0 {
+                break;
+            }
+        }
+        if number < 0 {
+            start -= 1;
+            digits[start] = b'-';
+        }
+        self.append(&digits[start..])
+    }
+
+    fn float(&mut self, api: &PythonApi, value: Object) -> Option<()> {
+        let number = unsafe { (api.float_value)(value) };
+        if !number.is_finite() {
+            return None;
+        }
+        // Reuse CPython's representation for exponent formatting and rounding.
+        let repr = Owned::new(api, unsafe { (api.object_repr)(value) })?;
+        self.append(unsafe { api.utf8(repr.as_ptr()) }?)
+    }
+
+    fn value(&mut self, api: &PythonApi, value: Object, depth: usize) -> Option<()> {
+        if depth >= MAX_DEPTH {
+            return None;
+        }
+        match api.kind(value)? {
+            Kind::Dict => {
+                self.append(b"{")?;
+                for (index, (name, _, child)) in snapshot_entries(api, value, self.limit)?
+                    .into_iter()
+                    .enumerate()
+                {
+                    if index > 0 {
+                        self.append(b",")?;
+                    }
+                    self.string(name)?;
+                    self.append(b":")?;
+                    self.value(api, child, depth + 1)?;
+                }
+                self.append(b"}")
+            }
+            Kind::List => {
+                let count = unsafe { (api.list_size)(value) };
+                if count as usize > self.limit {
+                    return None;
+                }
+                self.append(b"[")?;
+                for index in 0..count {
+                    if index > 0 {
+                        self.append(b",")?;
+                    }
+                    let child = unsafe { (api.list_get)(value, index) };
+                    self.value(api, child, depth + 1)?;
+                }
+                self.append(b"]")
+            }
+            Kind::Str => self.string(snapshot_string(api, value)?),
+            Kind::Int => {
+                let mut overflow = 0;
+                let number = unsafe { (api.long_value)(value, &mut overflow) };
+                if overflow != 0 {
+                    return None;
+                }
+                self.integer(number)
+            }
+            Kind::Float => self.float(api, value),
+            Kind::Singleton if value == api.none => self.append(b"null"),
+            Kind::Singleton => {
+                let mut overflow = 0;
+                let truthy = unsafe { (api.long_value)(value, &mut overflow) };
+                self.append(if truthy == 1 { b"true" } else { b"false" })
+            }
+        }
+    }
+}
+
+fn snapshot_string(api: &PythonApi, value: Object) -> Option<&[u8]> {
+    if unsafe { (api.str_len)(value) } > 32_768 {
+        return None;
+    }
+    unsafe { api.utf8(value) }
+}
+
+type SnapshotEntry<'a> = (&'a [u8], Object, Object);
+
+fn snapshot_entries(
+    api: &PythonApi,
+    value: Object,
+    limit: usize,
+) -> Option<Vec<SnapshotEntry<'_>>> {
+    let count = unsafe { (api.dict_size)(value) } as usize;
+    if count > limit / 4 {
+        return None;
+    }
+    let mut result = Vec::with_capacity(count);
+    let (mut pos, mut key, mut child) = (0, null_mut(), null_mut());
+    while unsafe { (api.dict_next)(value, &mut pos, &mut key, &mut child) } != 0 {
+        if !matches!(api.kind(key), Some(Kind::Str)) {
+            return None;
+        }
+        result.push((snapshot_string(api, key)?, key, child));
+    }
+    // Lexical comparison of valid UTF-8 gives Python's code point order.
+    result.sort_unstable_by(|left, right| left.0.cmp(right.0));
+    Some(result)
+}
+
+fn snapshot_row(
+    api: &PythonApi,
+    old: Option<&SnapshotField>,
+    key: Option<(&[u8], Object)>,
+    value: Object,
+    rows: &mut SnapshotRows,
+    out: &mut SnapshotJson,
+) -> Option<()> {
+    let identity = (key.map_or(0, |(_, key)| key as usize), value as usize);
+    let bytes = if let Some(prior) = old.and_then(|previous| previous.rows.get(&identity)) {
+        prior.clone()
+    } else {
+        let mut row = SnapshotJson::new(out.limit - out.bytes.len());
+        if let Some((name, _)) = key {
+            row.string(name)?;
+            row.append(b":")?;
+        }
+        row.value(api, value, 0)?;
+        Arc::from(row.bytes)
+    };
+    out.append(&bytes)?;
+    rows.insert(identity, bytes);
+    Some(())
+}
+
+fn snapshot_append_ledger(
+    api: &PythonApi,
+    value: Object,
+    prior: Object,
+    old: &SnapshotField,
+    limit: usize,
+) -> Option<SnapshotField> {
+    let last_key = old.last_key.as_ref()?;
+    if !matches!(api.kind(prior), Some(Kind::Dict)) {
+        return None;
+    }
+    let count = unsafe { (api.dict_size)(value) };
+    let previous_count = unsafe { (api.dict_size)(prior) };
+    if count < previous_count || count as usize > limit / 4 {
+        return None;
+    }
+
+    // Prove every previous key and value retains its place by walking
+    // insertion order. PyDict_Next positions themselves are opaque.
+    let (mut before_pos, mut after_pos) = (0, 0);
+    let (mut before_key, mut before_value) = (null_mut(), null_mut());
+    let (mut after_key, mut after_value) = (null_mut(), null_mut());
+    while unsafe { (api.dict_next)(prior, &mut before_pos, &mut before_key, &mut before_value) }
+        != 0
+    {
+        if unsafe { (api.dict_next)(value, &mut after_pos, &mut after_key, &mut after_value) } == 0
+            || after_key != before_key
+            || after_value != before_value
+        {
+            return None;
+        }
+    }
+    if count == previous_count {
+        if old.bytes.len() > limit {
+            return None;
+        }
+        return Some(SnapshotField {
+            bytes: old.bytes.clone(),
+            rows: old.rows.clone(),
+            last_key: old.last_key.clone(),
+        });
+    }
+
+    let mut additions = Vec::with_capacity((count - previous_count) as usize);
+    while unsafe { (api.dict_next)(value, &mut after_pos, &mut after_key, &mut after_value) } != 0 {
+        if !matches!(api.kind(after_key), Some(Kind::Str)) {
+            return None;
+        }
+        let name = snapshot_string(api, after_key)?;
+        if name <= last_key.as_ref() {
+            return None;
+        }
+        additions.push((name, after_value));
+    }
+    additions.sort_unstable_by(|left, right| left.0.cmp(right.0));
+
+    let mut out = SnapshotJson::new(limit);
+    out.append(&old.bytes[..old.bytes.len() - 1])?;
+    for (name, child) in &additions {
+        out.append(b",")?;
+        out.string(name)?;
+        out.append(b":")?;
+        out.value(api, *child, 0)?;
+    }
+    out.append(b"}")?;
+    Some(SnapshotField {
+        bytes: Arc::new(out.bytes),
+        // Previous row keys and values are all still present. The suffix
+        // can be encoded on demand if a later update modifies it.
+        rows: old.rows.clone(),
+        last_key: Some(Arc::from(additions.last()?.0)),
+    })
+}
+
+fn snapshot_leaf(
+    api: &PythonApi,
+    old: Option<&SnapshotField>,
+    kind: SnapshotPath,
+    value: Object,
+    prior: Object,
+    limit: usize,
+) -> Option<SnapshotField> {
+    let mut out = SnapshotJson::new(limit);
+    let mut rows = HashMap::new();
+    let mut last_key = None;
+    match (kind, api.kind(value)?) {
+        (SnapshotPath::Ledger | SnapshotPath::Collection, Kind::Dict)
+            if unsafe { (api.dict_size)(value) } >= 8 =>
+        {
+            if matches!(kind, SnapshotPath::Ledger) {
+                if let Some(fast) =
+                    old.and_then(|old| snapshot_append_ledger(api, value, prior, old, limit))
+                {
+                    return Some(fast);
+                }
+            }
+            let entries = snapshot_entries(api, value, limit)?;
+            if matches!(kind, SnapshotPath::Ledger) {
+                last_key = entries.last().map(|entry| Arc::from(entry.0));
+            }
+            rows.reserve(entries.len());
+            out.append(b"{")?;
+            for (index, (name, key, child)) in entries.into_iter().enumerate() {
+                if index > 0 {
+                    out.append(b",")?;
+                }
+                snapshot_row(api, old, Some((name, key)), child, &mut rows, &mut out)?;
+            }
+            out.append(b"}")?;
+        }
+        (SnapshotPath::Collection, Kind::List) if unsafe { (api.list_size)(value) } >= 16 => {
+            let count = unsafe { (api.list_size)(value) };
+            if count as usize > limit {
+                return None;
+            }
+            rows.reserve(count as usize);
+            out.append(b"[")?;
+            for index in 0..count {
+                if index > 0 {
+                    out.append(b",")?;
+                }
+                let child = unsafe { (api.list_get)(value, index) };
+                snapshot_row(api, old, None, child, &mut rows, &mut out)?;
+            }
+            out.append(b"]")?;
+        }
+        _ => out.value(api, value, 0)?,
+    }
+    Some(SnapshotField {
+        bytes: Arc::new(out.bytes),
+        rows: Arc::new(rows),
+        last_key,
+    })
+}
+
+fn snapshot_object(
+    api: &PythonApi,
+    value: Object,
+    prior: Object,
+    path: SnapshotPath,
+    previous: &SnapshotFieldCache,
+    next: &mut SnapshotFieldCache,
+    out: &mut SnapshotJson,
+) -> Option<()> {
+    if !matches!(api.kind(value), Some(Kind::Dict)) {
+        return out.value(api, value, 0);
+    }
+    let prior_is_dict = matches!(api.kind(prior), Some(Kind::Dict));
+    out.append(b"{")?;
+    for (index, (name, key, child)) in snapshot_entries(api, value, out.limit)?
+        .into_iter()
+        .enumerate()
+    {
+        if index > 0 {
+            out.append(b",")?;
+        }
+        out.string(name)?;
+        out.append(b":")?;
+        let child_path = path.child(name);
+        let old_child = if prior_is_dict {
+            unsafe { (api.dict_get)(prior, key) }
+        } else {
+            null_mut()
+        };
+        if child_path.expanded() {
+            snapshot_object(api, child, old_child, child_path, previous, next, out)?;
+        } else {
+            let identity = child as usize;
+            let field = if let Some(bytes) = next.get(&identity).or_else(|| previous.get(&identity))
+            {
+                bytes.clone()
+            } else {
+                let old = previous.get(&(old_child as usize)).map(Arc::as_ref);
+                Arc::new(snapshot_leaf(
+                    api,
+                    old,
+                    child_path,
+                    child,
+                    old_child,
+                    out.limit - out.bytes.len(),
+                )?)
+            };
+            out.append(&field.bytes)?;
+            next.insert(identity, field);
+        }
+    }
+    out.append(b"}")
+}
+
+/// Allocate an empty cache of canonical snapshot fields.
+#[no_mangle]
+pub extern "C" fn bedwars_l2_new_snapshot_encoder() -> *mut SnapshotEncoder {
+    Box::into_raw(Box::<SnapshotEncoder>::default())
+}
+
+/// Free a cache previously allocated by bedwars_l2_new_snapshot_encoder.
+///
+/// # Safety
+/// The pointer is live and is never used or dropped after this call.
+#[no_mangle]
+pub unsafe extern "C" fn bedwars_l2_drop_snapshot_encoder(value: *mut SnapshotEncoder) {
+    drop(unsafe { Box::from_raw(value) });
+}
+
+/// Render canonical snapshot JSON, reusing parts of engine-owned immutable containers.
+///
+/// # Safety
+/// The GIL is held, all pointers are valid and output is a one-element list.
+/// The caller keeps prior snapshots alive, and prior matches the last successful
+/// call on this encoder. The supplied snapshot trees cannot be mutated later.
+#[no_mangle]
+pub unsafe extern "C" fn bedwars_l2_encode_snapshot(
+    api: *const PythonApi,
+    encoder: *mut SnapshotEncoder,
+    value: Object,
+    prior: Object,
+    limit: usize,
+    output: Object,
+) -> i32 {
+    let (api, encoder) = unsafe { (&*api, &mut *encoder) };
+    // Python interruptions can occur after this call succeeds but before
+    // the wrapper retains the new raw root. In that case the previous
+    // raw root no longer identifies these proofs.
+    let empty = HashMap::new();
+    let (prior, fields) = if prior as usize == encoder.source {
+        (prior, &encoder.fields)
+    } else {
+        (null_mut(), &empty)
+    };
+    let mut next = HashMap::with_capacity(fields.len());
+    let mut json = SnapshotJson {
+        bytes: Vec::with_capacity(encoder.size.min(limit)),
+        limit,
+    };
+    if snapshot_object(
+        api,
+        value,
+        prior,
+        SnapshotPath::Root,
+        fields,
+        &mut next,
+        &mut json,
+    )
+    .is_none()
+    {
+        return 0;
+    }
+    let Some(bytes) = Owned::new(api, unsafe {
+        (api.bytes_new)(json.bytes.as_ptr(), json.bytes.len() as isize)
+    }) else {
+        return 0;
+    };
+    if unsafe { (api.list_set)(output, 0, bytes.into_ptr()) } != 0 {
+        return 0;
+    }
+    encoder.fields = next;
+    encoder.source = value as usize;
+    encoder.size = json.bytes.len();
+    1
+}

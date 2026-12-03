@@ -796,3 +796,29 @@ mod tests {
         assert_eq!(at, 1.0 / 3.0);
     }
 }
+
+
+/// Return the first 1-based blocker rank, or zero for a clear ray.
+///
+/// # Safety
+/// `obstacles` points to `count` valid unit coordinates in traversal order.
+#[no_mangle]
+pub unsafe extern "C" fn bedwars_l2_los_blocker(
+    obstacles: *const [i32; 2],
+    count: usize,
+    x: f64,
+    z: f64,
+    dx: f64,
+    dz: f64,
+    ignore: isize,
+) -> usize {
+    let obstacles = unsafe { slice::from_raw_parts(obstacles, count) };
+    obstacles
+        .iter()
+        .enumerate()
+        .find_map(|(rank, &[bx, bz])| {
+            (rank as isize != ignore && enters_interior([x, z], [dx, dz], [bx, bz, 0]))
+                .then_some(rank + 1)
+        })
+        .unwrap_or(0)
+}

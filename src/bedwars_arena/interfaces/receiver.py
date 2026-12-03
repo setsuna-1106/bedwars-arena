@@ -1,11 +1,13 @@
 """Round intake at an already published tick boundary."""
 from collections import Counter, defaultdict
 from copy import deepcopy
+from functools import lru_cache
+import json
 
 from . import l2_actions
-from .actions import (ORDER, PHASE, _remember_checked_request, fingerprint, group, packet_error,
+from .actions import (FIELDS, ORDER, PHASE, _remember_checked_request, fingerprint, group, packet_error,
                       request_error, result, validate_envelope)
-from bedwars_arena.core.time import identifier
+from bedwars_arena.core.time import MAX_SAFE_INTEGER, identifier
 
 
 def _copy_execution_for_player(execution,pid,*,has_requests):
@@ -165,3 +167,156 @@ def receive(state,definitions,packet,*,action_spec=None,max_bytes=None,shape_lim
     if candidate == state:
         candidate = state
     return candidate, {'request_results':sorted(reply,key=lambda x:x['request_id']), 'packet_errors':errors}
+
+
+_FLAT_REQUEST_FIELDS = {'request_id', 'kind', 'payload'}
+_FLAT_SCALARS = (str, int, float, bool, type(None))
+_PACKET_REQUESTS = ',"protocol_version":1,"requests":['
+_COMPACT_JSON = json.JSONEncoder(ensure_ascii=False, sort_keys=True, separators=(',', ':'),
+                                 allow_nan=False).encode
+_encoded_player_id = lru_cache(maxsize=128)(_COMPACT_JSON)
+
+
+def _flat_request(request, shape_limits, string_cap, remaining):
+    if type(request) is not dict or len(request) != len(_FLAT_REQUEST_FIELDS):
+        return None
+    request = request.copy()
+    if (any(type(key) is not str for key in request) or request.keys() != _FLAT_REQUEST_FIELDS
+            or type(request['request_id']) is not str or type(request['kind']) is not str
+            or len(request['request_id']) > remaining or len(request['kind']) > remaining):
+        return None
+    payload = request['payload']
+    if type(payload) is not dict or len(payload) > min(shape_limits['container_items'], remaining // 4):
+        return None
+    payload = payload.copy()
+    request['payload'] = payload
+    max_string = 0
+    string_cap = min(string_cap, remaining)
+    for key, value in payload.items():
+        if (type(key) is not str or len(key) > string_cap
+                or type(value) not in _FLAT_SCALARS):
+            return None
+        if type(value) is int and not -MAX_SAFE_INTEGER <= value <= MAX_SAFE_INTEGER:
+            return None
+        max_string = max(max_string, len(key.encode('utf-8')))
+        if type(value) is str:
+            if len(value) > string_cap:
+                return None
+            max_string = max(max_string, len(value.encode('utf-8')))
+    if l2_actions.request_error(request, _checked_json=True) is not None:
+        return None
+    encoded = _COMPACT_JSON(request)
+    size = len(encoded.encode('utf-8'))
+    metrics = (1, len(payload), max_string, size)
+    if size > remaining or l2_actions._shape_exceeds(metrics, shape_limits):
+        return None
+    return request, encoded, size, metrics
+
+
+def receive_flat_batch(state, packets, *, max_bytes, shape_limits, roster_order):
+    """Stage a batch of fresh flat L2 requests, deferring all unusual input."""
+    if (type(packets) is not list or not packets or shape_limits is None
+            or l2_actions.request_error is not l2_actions._REQUEST_CHECK
+            or l2_actions.shape_error is not l2_actions._SHAPE_CHECK):
+        return None
+    execution = state['execution']
+    current = execution['round']
+    if (current is None or current['sealed'] or execution['pending_deaths']
+            or current['observed_tick'] != state['tick']):
+        return None
+    records = execution['request_records']
+    observed = state['tick']
+    round_id = current['id']
+    match_id = state['match_id']
+    if type(round_id) is not str or type(match_id) is not str:
+        return None
+    submitted = set(current['submitted'])
+    prepared = []
+    max_requests = shape_limits['requests_per_packet']
+    string_cap = min(max_bytes, shape_limits['string_utf8_bytes'])
+    try:
+        prefix_round = f'{{"decision_round_id":{_COMPACT_JSON(round_id)},"life_index":'
+        prefix_match = f',"match_id":{_COMPACT_JSON(match_id)},"observed_tick":{observed},"player_id":'
+        for packet in packets:
+            if type(packet) is not dict or len(packet) != len(FIELDS):
+                return None
+            packet = packet.copy()
+            if any(type(key) is not str for key in packet) or packet.keys() != FIELDS:
+                return None
+            pid = packet['player_id']
+            if (type(pid) is not str or pid in submitted or pid not in state['players']
+                    or type(packet['match_id']) is not str or packet['match_id'] != match_id
+                    or type(packet['decision_round_id']) is not str or packet['decision_round_id'] != round_id
+                    or type(packet['observed_tick']) is not int or packet['observed_tick'] != observed
+                    or type(packet['protocol_version']) is not int or packet['protocol_version'] != 1
+                    or type(packet['life_index']) is not int):
+                return None
+            player = state['players'][pid]
+            if player['life']['kind'] != 'alive' or packet['life_index'] != player['life_index']:
+                return None
+            requests = packet['requests']
+            if type(requests) is not list or len(requests) > max_requests:
+                return None
+            requests = requests.copy()
+            if len(requests) > max_requests:
+                return None
+            prefix = f'{prefix_round}{packet["life_index"]}{prefix_match}{_encoded_player_id(pid)}'
+            size = len(prefix.encode('utf-8')) + len(_PACKET_REQUESTS) + 2
+            if size > max_bytes:
+                return None
+            rows = {}
+            groups = set()
+            previous = records.get(pid)
+            for request in requests:
+                # Include the comma before each request after the first so
+                # even the speculative encoding is bounded by the envelope.
+                size += bool(rows)
+                checked = _flat_request(request,shape_limits,string_cap,max_bytes-size)
+                if checked is None:
+                    return None
+                detached, encoded, request_size, metrics = checked
+                rid = detached['request_id']
+                channel = l2_actions.group(detached)
+                if rid in rows or (previous is not None and rid in previous) or channel in groups:
+                    return None
+                rows[rid] = detached, encoded, metrics, channel
+                groups.add(channel)
+                size += request_size
+            submitted.add(pid)
+            prepared.append((pid, packet['life_index'], prefix, rows))
+    except (RuntimeError, KeyError, TypeError, ValueError, OverflowError):
+        return None
+
+    updates = None
+    pending = None
+    replies = []
+    for pid, life, prefix, rows in prepared:
+        old = records.get(pid)
+        if rows or old is None:
+            if updates is None:
+                updates = records.copy()
+            updates[pid] = ledger = {} if old is None else old.copy()
+        accepted = []
+        for rid, (request, encoded, metrics, channel) in sorted(rows.items()):
+            signature = f'{prefix},"request":{encoded}}}'
+            bindings = (pid, match_id, round_id, rid, observed, life)
+            _remember_checked_request(signature, bindings, request, l2_actions.request_error)
+            l2_actions._remember_accepted_shape(signature, (True, metrics))
+            entry = result(rid, round_id, 'accepted', 'OK')
+            ledger[rid] = {'fingerprint': signature, 'result': entry}
+            accepted.append(entry.copy())
+            if pending is None:
+                pending = execution['pending_requests'].copy()
+            pending.append({'player_id': pid, 'request_id': rid, 'kind': request['kind'],
+                            'payload': request['payload'], 'group': channel, 'phase': l2_actions.PHASE[channel],
+                            'tick': observed + 1, 'life_index': life, 'decision_round_id': round_id})
+        replies.append({'request_results': accepted, 'packet_errors': []})
+
+    candidate = {**execution, 'round': {**current, 'submitted': sorted(submitted, key=roster_order.__getitem__)}}
+    if updates is not None:
+        candidate['request_records'] = updates
+    if pending is not None:
+        pending.sort(key=lambda row: (row['tick'], row['phase'], l2_actions.ORDER[row['group']],
+                                      roster_order[row['player_id']], row['request_id']))
+        candidate['pending_requests'] = pending
+    return {**state, 'execution': candidate}, replies

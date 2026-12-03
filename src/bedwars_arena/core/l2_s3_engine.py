@@ -36,6 +36,8 @@ class L2S3Engine(WorldEngine, L2Boundary):
         self._ground_index = _GroundPhaseIndex()
         super().__init__(definitions,state,initial_facts=initial_facts)
         self._validation_cache = _L2ValidationCache()
+        self._terrain_cache.validation = self._validation_cache
+        self._terrain_cache.map = self.definitions.map._data_view()
 
     @classmethod
     def create(cls,definitions,*,seed,limits,match_id=None,preset=None):
@@ -138,18 +140,30 @@ class L2S3Engine(WorldEngine, L2Boundary):
     def receive_actions_batch(self,packets):
         from bedwars_arena.interfaces import l2_actions
         from bedwars_arena.interfaces.l2_feedback import public_receipt
-        from bedwars_arena.interfaces.receiver import receive
+        from bedwars_arena.interfaces.receiver import receive, receive_flat_batch
         if self._fault is not None or self._state['result'] is not None:
             raise WorldFault('World cannot accept input after fault or result')
         if not isinstance(packets,list): raise ValueError('Packets must be an array')
         candidate=self._state; replies=[]
         order={row['player_id']:index for index,row in enumerate(self.definitions.scenario._data_view()['players'])}
-        for packet in packets:
-            candidate,reply=receive(candidate,self.definitions,packet,action_spec=l2_actions,
-                max_bytes=self._state['execution_limits']['input_bytes_per_player_per_round'],
-                shape_limits=self._state['execution_limits'].get('input_shape_limits'),_share_unmodified=True,
-                _roster_order=order)
-            replies.append(public_receipt(reply))
+        limits = self._state['execution_limits']
+        max_bytes = limits['input_bytes_per_player_per_round']
+        shape = limits.get('input_shape_limits')
+        staged = None
+        if self._validation_cache.boundary and self._validation_cache.json_state is candidate:
+            staged = receive_flat_batch(candidate,packets,max_bytes=max_bytes,shape_limits=shape,roster_order=order)
+        if staged is None:
+            for packet in packets:
+                candidate,reply=receive(candidate,self.definitions,packet,action_spec=l2_actions,
+                    max_bytes=max_bytes,shape_limits=shape,_share_unmodified=True,_roster_order=order)
+                replies.append(public_receipt(reply))
+        else:
+            candidate, replies = staged
+            # Fresh accepted results contain only detached scalar fields and
+            # a public reason. The internal action ID is the only private key.
+            for reply in replies:
+                for result in reply['request_results']:
+                    del result['action_id']
         if candidate is not self._state: self._publish_input(candidate)
         return replies
 

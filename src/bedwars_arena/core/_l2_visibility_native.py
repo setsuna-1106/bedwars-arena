@@ -77,6 +77,9 @@ def _load_library(path):
     pickup_pairs = library.bedwars_l2_pickup_pairs
     pickup_pairs.argtypes = [doubles, size, doubles, size, ctypes.POINTER(ctypes.c_uint16)]
     pickup_pairs.restype = size
+    los = library.bedwars_l2_los_blocker
+    los.argtypes = [ints,size,*([ctypes.c_double] * 4),ctypes.c_ssize_t]
+    los.restype = size
     return library
 
 
@@ -382,3 +385,34 @@ def main():
 
 if __name__ == '__main__':
     main()
+
+
+
+def prepare_line_of_sight(obstacles):
+    """Return the first ordered blocker without constructing a swept vector."""
+    if len(obstacles) < 3:
+        return None
+    library = _configured_library()
+    if library is None:
+        return None
+    geometry = _int_buffer((key[0],key[1]) for key,_ in obstacles)
+    if geometry is None:
+        return None
+    ranks = {key:rank for rank,(key,_) in enumerate(obstacles)}
+    scan = library.bedwars_l2_los_blocker
+    count = len(obstacles)
+
+    def apply(start, end, ignore):
+        if max(abs(start.x),abs(start.z),abs(end.x),abs(end.z)) > 2**28:
+            return None
+        if ignore is None:
+            skip = -1
+        elif (type(ignore) is tuple and len(ignore) == 4 and type(ignore[0]) is int and
+              type(ignore[1]) is int and type(ignore[2]) is str and type(ignore[3]) is str):
+            skip = ranks.get(ignore,-1)
+        else:
+            return None
+        blocker = scan(geometry,count,start.x,start.z,end.x-start.x,end.z-start.z,skip)
+        return (False,blocker) if blocker else (True,count)
+
+    return apply

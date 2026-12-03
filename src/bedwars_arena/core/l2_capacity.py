@@ -172,6 +172,8 @@ def _chunked_json_size(value,limit=None):
 
 def _captured_json_size(value,limit):
     """Measure an already captured JSON record using the bounded native encoder."""
+    size=json_utf8_size(value,limit=limit)
+    if size is not None:return size
     status=json_preflight(value,limit)
     if status is JsonPreflight.ENCODE:return _bytes(value)
     if status is JsonPreflight.OVERSIZE:return limit+1

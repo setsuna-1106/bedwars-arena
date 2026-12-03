@@ -6,7 +6,7 @@ from threading import Lock
 
 from bedwars_arena.core._l2_data_native import (JsonPreflight, json_preflight, json_utf8_size,
                                               owned_json_object_changes)
-from bedwars_arena.core.geometry_work import charge_visits, counted
+from bedwars_arena.core.geometry_work import charge_visits, counted, geometry_budget_allows
 from bedwars_arena.core.scheduler import _json
 from bedwars_arena.core.time import MAX_SAFE_INTEGER, identifier, integer
 
@@ -247,12 +247,96 @@ def _validate_round_history(history, previous):
         integer(tick,'round tick')
 
 
+_EXECUTION_REQUEST_FIELDS = ('round','round_history','request_records','pending_requests',
+                             'action_outcomes','packet_errors')
+
+
+def _reuse_request_checks(execution, tick, budget, previous):
+    old, accepted = previous
+    for key in _EXECUTION_REQUEST_FIELDS:
+        if execution[key] is not old[key]:
+            return None
+    current = execution['round']
+    if current is not None and current['observed_tick'] > tick:
+        return None
+
+    # Geometry accounting and checks whose inputs can change independently
+    # of these ledgers still run in their original order.
+    charge_visits('request_round_history_checks',len(execution['round_history']),since=3)
+    total = sum(map(len, execution['request_records'].values()))
+    charge_visits('request_record_checks',total,since=3)
+    if len(execution['seen_messages']) + total > budget['seen_messages_and_requests']:
+        raise ValueError('Message/request ledger budget exceeded')
+    pending = execution['pending_requests']
+    if pending:
+        cursor = execution['cursor']
+        target = cursor['tick'],cursor['phase']
+        for visits,item in enumerate(pending,1):
+            if (item['tick'],item['phase']) < target:
+                charge_visits('pending_request_checks',visits,since=3)
+                raise ValueError('Pending request is behind phase cursor')
+        charge_visits('pending_request_checks',len(pending),since=3)
+    charge_visits('accepted_request_checks',total,since=3)
+    return accepted
+
+
+def _validate_request_record(rid, entry, pid, match, shape, action_spec):
+    identifier(rid,'request id')
+    if not isinstance(entry,dict) or set(entry) != {'fingerprint','result'} or not isinstance(entry['fingerprint'],str):
+        raise ValueError('Invalid request record')
+    value=entry['result']
+    if not isinstance(value,dict) or set(value) != {'request_id','decision_round_id','status','reason','processed_tick','action_id'}:
+        raise ValueError('Invalid request result')
+    if value['request_id'] != rid or value['status'] not in ('accepted','rejected','applied','failed'):
+        raise ValueError('Request identity/status mismatch')
+    identifier(value['decision_round_id'],'round id');identifier(value['reason'],'reason')
+    if value['processed_tick'] is not None:
+        integer(value['processed_tick'],'processed_tick')
+    if value['action_id'] is not None:
+        identifier(value['action_id'],'action_id')
+    if value['status'] in ('accepted','rejected') and value['processed_tick'] is not None:
+        raise ValueError('Unprocessed request has a tick')
+    if value['status'] in ('applied','failed') and value['processed_tick'] is None:
+        raise ValueError('Processed request is missing its tick')
+    player_id,match_id,round_id,request_id,_,_=_inspect_request_fingerprint(entry['fingerprint'])
+    if (player_id != pid or match_id != match or request_id != rid or
+            round_id != value['decision_round_id']):
+        raise ValueError('Invalid request fingerprint')
+    if shape is not None and value['status']!='rejected' and (
+            action_spec is None or action_spec.accepted_shape_error(entry['fingerprint'],shape)):
+        raise ValueError('Accepted request exceeds L2 input shape limits')
+    return value['status']=='accepted'
+
+
+def _changed_request_records(by_id, old_rows, old_ready, pid, match, shape, action_spec):
+    compare = owned_json_object_changes()
+    if compare is None:
+        return None
+    changes = compare(by_id, old_rows)
+    if changes is None:
+        return None
+    # Prior accepted IDs with replaced rows must be proved again. Membership
+    # in this tuple is private to the pending consistency verification.
+    ready = [rid for rid in old_ready if rid not in changes]
+    try:
+        for rid,entry in changes.items():
+            if _validate_request_record(rid,entry,pid,match,shape,action_spec):
+                ready.append(rid)
+    except (ValueError, TypeError, KeyError):
+        return None
+    return tuple(ready)
+
+
 def validate_execution_requests(execution, state, profile, *, action_spec=None, budget=None, _previous=None):
     """Check the recoverable external ledger and pending input, not policy visibility."""
+    budget = profile['budget'] if budget is None else budget
+    if _previous is not None:
+        reused = _reuse_request_checks(execution,state['tick'],budget,_previous)
+        if reused is not None:
+            return reused
     request_check = request_error if action_spec is None else action_spec.request_error
     request_group = group if action_spec is None else action_spec.group
     phases = PHASE if action_spec is None else action_spec.PHASE
-    budget = profile['budget'] if budget is None else budget
     players=state['players']
     records=execution['request_records']
     pending=execution['pending_requests']
@@ -288,36 +372,19 @@ def validate_execution_requests(execution, state, profile, *, action_spec=None, 
             charge_visits('request_record_checks',len(by_id),since=3)
             accepted[pid]=old_accepted[pid]
             continue
+        if len(old_rows) >= 16 and len(by_id) >= len(old_rows) and geometry_budget_allows(len(by_id),since=3):
+            changed = _changed_request_records(by_id,old_rows,old_accepted[pid],pid,state['match_id'],shape,action_spec)
+            if changed is not None:
+                charge_visits('request_record_checks',len(by_id),since=3)
+                accepted[pid]=changed
+                continue
         ready=[]
         for rid,entry in counted(by_id.items(),'request_record_checks',since=3):
             if rid in old_rows and entry is old_rows[rid]:
                 if entry['result']['status']=='accepted':ready.append(rid)
                 continue
-            identifier(rid,'request id')
-            if not isinstance(entry,dict) or set(entry) != {'fingerprint','result'} or not isinstance(entry['fingerprint'],str):
-                raise ValueError('Invalid request record')
-            value=entry['result']
-            if not isinstance(value,dict) or set(value) != {'request_id','decision_round_id','status','reason','processed_tick','action_id'}:
-                raise ValueError('Invalid request result')
-            if value['request_id'] != rid or value['status'] not in ('accepted','rejected','applied','failed'):
-                raise ValueError('Request identity/status mismatch')
-            identifier(value['decision_round_id'],'round id');identifier(value['reason'],'reason')
-            if value['processed_tick'] is not None:
-                integer(value['processed_tick'],'processed_tick')
-            if value['action_id'] is not None:
-                identifier(value['action_id'],'action_id')
-            if value['status'] in ('accepted','rejected') and value['processed_tick'] is not None:
-                raise ValueError('Unprocessed request has a tick')
-            if value['status'] in ('applied','failed') and value['processed_tick'] is None:
-                raise ValueError('Processed request is missing its tick')
-            player_id,match_id,round_id,request_id,_,_=_inspect_request_fingerprint(entry['fingerprint'])
-            if (player_id != pid or match_id != state['match_id'] or request_id != rid or
-                    round_id != value['decision_round_id']):
-                raise ValueError('Invalid request fingerprint')
-            if shape is not None and value['status']!='rejected' and (
-                    action_spec is None or action_spec.accepted_shape_error(entry['fingerprint'],shape)):
-                raise ValueError('Accepted request exceeds L2 input shape limits')
-            if value['status']=='accepted':ready.append(rid)
+            if _validate_request_record(rid,entry,pid,state['match_id'],shape,action_spec):
+                ready.append(rid)
         accepted[pid]=tuple(ready)
     if len(execution['seen_messages']) + total > budget['seen_messages_and_requests']:
         raise ValueError('Message/request ledger budget exceeded')

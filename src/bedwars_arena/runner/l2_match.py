@@ -16,7 +16,8 @@ import time
 from bedwars_arena.agents.l2_scripts import _stock_observation_reader
 from bedwars_arena.core._l2_data_native import (JsonPreflight, copy_l2_json, copy_l2_projection,
                                               encode_projection_cells, json_preflight,
-                                              owned_json_object_changes, owned_visible_object_encoder)
+                                              owned_json_object_changes, owned_snapshot_encoder,
+                                              owned_visible_object_encoder)
 from bedwars_arena.core.time import MAX_SAFE_INTEGER, identifier, integer
 from bedwars_arena.core.l2_capacity import _captured_json_size, _chunked_json_size, _json_exceeds_limit
 from bedwars_arena.core.l2_match_engine import L2MatchEngine
@@ -257,6 +258,7 @@ class _SnapshotEncoding:
         self._fields={}
         self._ledgers={}
         self._queues={}
+        self._native=owned_snapshot_encoder()
         self.size=None
 
     def record(self,match):
@@ -265,7 +267,9 @@ class _SnapshotEncoding:
         if view is not None:
             validation=getattr(match._world,'_validation_cache',None)
             plain=validation is not None and validation.json_state is view['world']['state']
-            result=self._encode(view,owned_json_object_changes() if plain else None)
+            raw=self._native(view,_SNAPSHOT_ENCODING_LIMIT) if plain and self._native is not None else None
+            result=((len(raw),sha256(raw).hexdigest()) if raw is not None else
+                    self._encode(view,owned_json_object_changes() if plain else None))
             if result is not None:
                 size,digest=result
                 limit=view['world']['state']['execution_limits'].get('match_snapshot_utf8_bytes')
@@ -769,7 +773,7 @@ class L2MatchRunner:
         except WorldFault:
             self._retain_failed_round(entry,'batch',state['execution_limits'])
             raise
-        entry['receipts']=deepcopy(receipts)
+        entry['receipts']=copy_l2_json(receipts)
         submitted=set(self.match._published_state()['execution']['round']['submitted'])
         for packet,receipt in zip(packets,receipts):
             pid=packet['player_id']
@@ -789,7 +793,7 @@ class L2MatchRunner:
                 except WorldFault:
                     self._retain_failed_round(entry,'replacement',state['execution_limits'])
                     raise
-                attempt['receipt']=deepcopy(replacement_receipt)
+                attempt['receipt']=copy_l2_json(replacement_receipt)
         try:
             self.match.seal_round()
         except WorldFault:
