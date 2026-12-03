@@ -356,3 +356,43 @@ def owned_visible_object_encoder():
     """Bind canonical encoding for the engine's private visible object list."""
     path = os.environ.get(_LIBRARY_ENV)
     return _load_visible_object_encoder(path) if path else None
+
+
+class _PickupKeys(ctypes.Structure):
+    _fields_ = [(name, ctypes.py_object) for name in
+                ('kind','life','spatial','ready','expires','x','y','z')]
+
+
+_PICKUP_KEYS = ctypes.byref(_PickupKeys(
+    'kind','life','spatial','pickup_ready_at','expires_at','x','y','z'))
+
+
+@lru_cache(maxsize=1)
+def _load_pickup_rows(path):
+    loaded = _load_python_library(path)
+    if loaded is None:
+        return None
+    library,api = loaded
+    scan = library.bedwars_l2_pickup_rows
+    scan.argtypes = [ctypes.POINTER(_PythonAPI),ctypes.POINTER(_PickupKeys),ctypes.c_int64,
+                     ctypes.py_object,ctypes.py_object,ctypes.py_object,
+                     ctypes.POINTER(ctypes.c_double),ctypes.POINTER(ctypes.c_uint16)]
+    scan.restype = ctypes.c_ssize_t
+    return scan,api
+
+
+def scan_pickup_rows(players, roster, entities, tick, physics, ground):
+    """Select ready ground rows inside alive players' exact pickup boxes."""
+    capacity = len(roster)*len(entities)
+    path = os.environ.get(_LIBRARY_ENV)
+    loaded = _load_pickup_rows(path) if path and 0 < capacity <= 65_536 else None
+    if loaded is None:
+        return None
+    scan,api = loaded
+    height = ground['pickup_vertical_expansion']
+    geometry = (ctypes.c_double * 5)(physics['player_width']/2,physics['player_depth']/2,
+                                    ground['pickup_horizontal_expansion'],
+                                    -height,physics['player_height']+height)
+    output = (ctypes.c_uint16 * capacity)()
+    count = scan(api,_PICKUP_KEYS,tick,players,roster,entities,geometry,output)
+    return None if count < 0 else memoryview(output).cast('B').cast('H')[:count]

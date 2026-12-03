@@ -1196,3 +1196,147 @@ pub unsafe extern "C" fn bedwars_l2_encode_visible_objects(
     };
     i32::from(unsafe { (api.list_set)(output, 0, value.into_ptr()) } == 0)
 }
+
+#[repr(C)]
+pub struct PickupKeys {
+    kind: Object,
+    life: Object,
+    spatial: Object,
+    ready: Object,
+    expires: Object,
+    x: Object,
+    y: Object,
+    z: Object,
+}
+
+fn pickup_number(api: &PythonApi, value: Object) -> Option<f64> {
+    match api.kind(value)? {
+        Kind::Int => pickup_integer(api, value).map(|value| value as f64),
+        Kind::Float => {
+            let value = unsafe { (api.float_value)(value) };
+            value.is_finite().then_some(value)
+        }
+        _ => None,
+    }
+}
+
+fn pickup_tick(api: &PythonApi, value: Object) -> Option<i64> {
+    if !matches!(api.kind(value), Some(Kind::Int)) {
+        return None;
+    }
+    pickup_integer(api, value)
+}
+
+fn pickup_integer(api: &PythonApi, value: Object) -> Option<i64> {
+    let mut overflow = 0;
+    let value = unsafe { (api.long_value)(value, &mut overflow) };
+    (overflow == 0 && (-MAX_SAFE_INTEGER..=MAX_SAFE_INTEGER).contains(&value)).then_some(value)
+}
+
+fn pickup_field(api: &PythonApi, row: Object, key: Object) -> Option<Object> {
+    if !matches!(api.kind(row), Some(Kind::Dict)) {
+        return None;
+    }
+    NonNull::new(unsafe { (api.dict_get)(row, key) }).map(NonNull::as_ptr)
+}
+
+fn pickup_pairs(
+    api: &PythonApi,
+    keys: &PickupKeys,
+    tick: i64,
+    players: Object,
+    roster: Object,
+    entities: Object,
+    geometry: &[f64; 5],
+    output: *mut u16,
+) -> Option<usize> {
+    if !matches!(api.kind(players), Some(Kind::Dict))
+        || !matches!(api.kind(roster), Some(Kind::List))
+        || !matches!(api.kind(entities), Some(Kind::List))
+    {
+        return None;
+    }
+    let (rows, cols) = unsafe { ((api.list_size)(roster), (api.list_size)(entities)) };
+    let pairs = (rows as usize).saturating_mul(cols as usize);
+    if pairs > 65_536 {
+        return None;
+    }
+    let [half_x, half_z, margin, low_y, high_y] = *geometry;
+    if half_x <= 0.0 || half_z <= 0.0 || margin < 0.0 || !geometry.iter().all(|v| v.is_finite()) {
+        return None;
+    }
+    let mut items = Vec::with_capacity(cols as usize);
+    for col in 0..cols {
+        let entity = unsafe { (api.list_get)(entities, col) };
+        let ready = pickup_tick(api, pickup_field(api, entity, keys.ready)?)?;
+        let expires = pickup_tick(api, unsafe { (api.dict_get)(entity, keys.expires) })?;
+        if tick < ready || tick >= expires {
+            continue;
+        }
+        let position = unsafe { (api.dict_get)(entity, keys.spatial) };
+        let y = pickup_number(api, pickup_field(api, position, keys.y)?)?;
+        if low_y <= y && y <= high_y {
+            let x = pickup_number(api, unsafe { (api.dict_get)(position, keys.x) })?;
+            let z = pickup_number(api, unsafe { (api.dict_get)(position, keys.z) })?;
+            items.push((col, x, z));
+        }
+    }
+    if items.is_empty() {
+        return Some(0);
+    }
+
+    let mut length = 0;
+    for row in 0..rows {
+        let pid = unsafe { (api.list_get)(roster, row) };
+        let player = unsafe { (api.dict_get)(players, pid) };
+        let life = pickup_field(api, player, keys.life)?;
+        let kind = pickup_field(api, life, keys.kind)?;
+        if !matches!(api.kind(kind), Some(Kind::Str)) {
+            return None;
+        }
+        if unsafe { api.utf8(kind) }? != b"alive" {
+            continue;
+        }
+        let position = unsafe { (api.dict_get)(life, keys.spatial) };
+        let x = pickup_number(api, pickup_field(api, position, keys.x)?)?;
+        let z = pickup_number(api, unsafe { (api.dict_get)(position, keys.z) })?;
+        let (min_x, max_x) = (x - half_x, x + half_x);
+        let (min_z, max_z) = (z - half_z, z + half_z);
+        if min_x >= max_x || min_z >= max_z {
+            return None;
+        }
+        let (min_x, max_x) = (min_x - margin, max_x + margin);
+        let (min_z, max_z) = (min_z - margin, max_z + margin);
+        if ![min_x, max_x, min_z, max_z].iter().all(|v| v.is_finite()) {
+            return None;
+        }
+        for &(col, x, z) in &items {
+            if min_x <= x && x <= max_x && min_z <= z && z <= max_z {
+                unsafe { output.add(length).write((row * cols + col) as u16) };
+                length += 1;
+            }
+        }
+    }
+    Some(length)
+}
+
+/// Compute candidate pickup pairs from validated, ordered engine-owned rows.
+/// Results preserve the original roster and entity offsets.
+/// # Safety
+/// The GIL is held and all input objects and pointers are valid. Output is
+/// writable for one u16 per Cartesian pair and disjoint from all inputs.
+#[no_mangle]
+pub unsafe extern "C" fn bedwars_l2_pickup_rows(
+    api: *const PythonApi,
+    keys: *const PickupKeys,
+    tick: i64,
+    players: Object,
+    roster: Object,
+    entities: Object,
+    geometry: *const [f64; 5],
+    output: *mut u16,
+) -> isize {
+    let (api, keys, geometry) = unsafe { (&*api, &*keys, &*geometry) };
+    pickup_pairs(api, keys, tick, players, roster, entities, geometry, output)
+        .map_or(-1, |count| count as isize)
+}

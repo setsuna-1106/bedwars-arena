@@ -781,6 +781,7 @@ class _ValidatedEntities:
     ground_proofs: dict
     ground_batches: dict
     work: object
+    changes: tuple | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1087,7 +1088,7 @@ def _reuse_entity_rows(state, profile, bounds, obstacles, generator_defs, entrie
         return None
     instances.update(ids)
     return _ValidatedEntities(entities, obstacles, valid_through, ids, prior.source_lives,
-                              proofs, batches, work)
+                              proofs, batches, work, (prior.source, changes))
 
 
 def _validate_entities(state, profile, bounds, obstacles, regions, generator_defs, entries,
@@ -1483,7 +1484,9 @@ def validate_l2_state(state, definitions, *, boundary=False, _cache=None, _ledge
     active_sizes=None
     if limits['schema_version']>=3:
         if _cache is not None and plain_json:
-            active_sizes=cached_active_sizes(state,limits['active_limits'],limits['ground_units'],_cache.active_sizes)
+            entity_changes = None if scene is None else scene.entities.changes
+            active_sizes=cached_active_sizes(state,limits['active_limits'],limits['ground_units'],
+                                            _cache.active_sizes,_entity_changes=entity_changes)
         if active_sizes is None:
             enforce_active_limits(state,limits['active_limits'],limits['ground_units'])
     for pid, outcomes in execution['action_outcomes'].items():
@@ -1776,31 +1779,47 @@ def reuse_l2_boundary_validation(state,cache):
             replay_geometry(cache.validation_work,allow_new_scope=True))
 
 
-def reuse_l2_seal_validation(candidate,cache):
-    """Validate sealing an already validated input boundary by its exact changes."""
-    if cache is None or not cache.boundary or cache.json_state is None:return False
-    previous=cache.json_state
-    if type(candidate) is not dict or candidate.keys()!=previous.keys():return False
-    execution=candidate['execution'];old=previous['execution']
-    if type(execution) is not dict or execution.keys()!=old.keys():return False
-    before=old['round'];after=execution['round']
-    if before is None or type(after) is not dict or before['sealed'] or after.get('sealed') is not True:
+def reuse_l2_round_update(candidate, cache):
+    """Check a round-only submission or seal on an already validated boundary."""
+    if cache is None or not cache.boundary or cache.json_state is None:
         return False
-    if any(candidate[key] is not value for key,value in previous.items() if key!='execution'):
+    previous = cache.json_state
+    if type(candidate) is not dict or candidate.keys() != previous.keys():
         return False
-    revision=execution['revision']
-    if (type(revision) is not int or revision!=old['revision']+1 or revision>MAX_SAFE_INTEGER or
-            any(execution[key] is not value for key,value in old.items() if key not in ('revision','round'))):
+    execution, earlier = candidate['execution'], previous['execution']
+    if type(execution) is not dict or execution.keys() != earlier.keys():
         return False
-    if (after.keys()!=before.keys() or
-            any(after[key] is not value for key,value in before.items() if key!='sealed')):
+    before, after = earlier['round'], execution['round']
+    if (before is None or before['sealed'] or type(after) is not dict or after.keys() != before.keys()
+            or after['id'] is not before['id'] or after['observed_tick'] is not before['observed_tick']):
         return False
-    required={pid for pid,player in candidate['players'].items() if player['life']['kind']=='alive'}
-    if not required.issubset(after['submitted']) or not replay_geometry(cache.validation_work,allow_new_scope=True):
+    revision = execution['revision']
+    if (type(revision) is not int or revision != earlier['revision'] + 1 or revision > MAX_SAFE_INTEGER
+            or any(candidate[key] is not value for key,value in previous.items() if key != 'execution')
+            or any(execution[key] is not value for key,value in earlier.items() if key not in ('revision','round'))):
         return False
-    # The only changed sized field is the active round: JSON true is one byte
-    # shorter than false. Everything else was checked at the same cursor.
-    cache.json_state=candidate
+    submitted = after['submitted']
+    if after['sealed'] is True:
+        if submitted is not before['submitted']:
+            return False
+        required = {pid for pid,player in candidate['players'].items() if player['life']['kind'] == 'alive'}
+        if not required.issubset(submitted) or not replay_geometry(cache.validation_work,allow_new_scope=True):
+            return False
+        # Sealing makes the current round one byte smaller.
+    else:
+        if after['sealed'] is not False or type(submitted) is not list or geometry_snapshot() is not None:
+            return False
+        players = candidate['players']
+        if (len(submitted) > len(players) or any(type(pid) is not str or pid not in players for pid in submitted)
+                or len(set(submitted)) != len(submitted)):
+            return False
+        limits = candidate['execution_limits']
+        if limits['schema_version'] >= 3:
+            active = cached_active_sizes(candidate,limits['active_limits'],limits['ground_units'],cache.active_sizes)
+            if active is None:
+                return False
+            cache.active_sizes = active
+    cache.json_state = candidate
     return True
 
 
@@ -1821,8 +1840,14 @@ def reuse_l2_finalization(candidate, cache):
             or type(cursor['tick']) is not int or type(cursor['phase']) is not int
             or earlier['cursor']['tick'] != tick):
         return False
-    if (any(candidate[key] is not value for key,value in previous.items() if key not in ('tick','execution'))
-            or any(execution[key] is not value for key,value in earlier.items() if key != 'cursor')):
+    # Entering each remaining phase advances revision even when there was no
+    # work to commit. All other execution values must still be the same.
+    revision = execution['revision']
+    remaining_phases = len(PHASES) - 1 - PHASES.index(earlier['cursor']['phase'])
+    if (type(revision) is not int or revision != earlier['revision'] + remaining_phases
+            or revision > MAX_SAFE_INTEGER
+            or any(candidate[key] is not value for key,value in previous.items() if key not in ('tick','execution'))
+            or any(execution[key] is not value for key,value in earlier.items() if key not in ('cursor','revision'))):
         return False
 
     at = (tick,90)
@@ -1880,7 +1905,8 @@ def reuse_l2_round_open(candidate, cache):
     identifier(round_id,'round id')
     limits = previous['execution_limits']
     if limits['schema_version'] >= 2:
-        enforce_history_limits(execution,limits['history_limits'],_previous=earlier)
+        enforce_history_limits(execution,limits['history_limits'],_previous=earlier,
+                               _sizes=cache.history_sizes,_append_round=(old_history,round_id))
     if limits['schema_version'] >= 3:
         active = cached_active_sizes(candidate,limits['active_limits'],limits['ground_units'],cache.active_sizes)
         if active is None:
@@ -1888,6 +1914,7 @@ def reuse_l2_round_open(candidate, cache):
         if _EMPTY_FEEDBACK_SIZE > limits['pending_feedback_bytes_per_player']:
             raise ValueError('L2 feedback utf8_bytes budget exceeded')
         cache.active_sizes = active
+    cache.feedback.append_round(history,old_history,round_id,current['observed_tick'])
     cache.json_state = candidate
     cache.validation_work = None
     return True

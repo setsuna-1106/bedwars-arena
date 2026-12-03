@@ -1,9 +1,14 @@
 """Movement/void/speed integration for the guarded S3 phase fixture."""
 from copy import deepcopy
 import unittest
+from unittest.mock import patch
 
+from bedwars_arena.core import l2_motion
+from bedwars_arena.core._l2_visibility_native import _configured_library
+from bedwars_arena.core.geometry_work import geometry_work
 from bedwars_arena.core.l2_definitions import load_l2_definitions
 from bedwars_arena.core.l2_state import L2Boundary
+from bedwars_arena.core.physics import _first_support_loss
 from bedwars_arena.core.transactions import ChangeSet
 from l2_s3_fixture import step, submit
 from test_l2_life import LIMITS
@@ -70,6 +75,35 @@ class L2S3MotionTests(unittest.TestCase):
                 state,_=step(state,self.defs)
                 self.assertEqual(state['players']['red_1']['life']['kind'],'alive')
                 self.assertAlmostEqual(state['players']['red_1']['life']['spatial'][axis],expected)
+
+    def test_knockback_sweep_preserves_motion_and_work(self):
+        state=self.create({'players':{'red_1':{'x':0,'z':0}}}).state
+        state['execution']['cursor']={'tick':1,'phase':30}
+        life=state['players']['red_1']['life']
+        life['spatial'].update(knockback_x=0.35,knockback_z=0.2)
+        life['movement']={'params':{'x':-1,'z':0.5}}
+        with patch.object(l2_motion,'prepare_clear_motion',return_value=None), patch.object(
+                l2_motion,'prepare_path_support',return_value=_first_support_loss):
+            with geometry_work(100_000,revision=3) as reference:
+                expected=l2_motion.process_motion(state,self.defs,1,_borrow_state=True)
+        with patch.object(l2_motion,'move_player',wraps=l2_motion.move_player) as fallback:
+            with geometry_work(100_000,revision=3) as optimized:
+                actual=l2_motion.process_motion(state,self.defs,1,_borrow_state=True)
+        self.assertEqual(actual,expected)
+        self.assertEqual(optimized.report(),reference.report())
+        if _configured_library() is not None:
+            fallback.assert_not_called()
+
+        limit=reference.total-reference.counts['support_interval_candidates']
+        fault_work=[]
+        for disable_native in (False,True):
+            with patch.object(l2_motion,'prepare_clear_motion',
+                              wraps=(lambda *_: None) if disable_native else l2_motion.prepare_clear_motion):
+                with geometry_work(limit,revision=3) as meter:
+                    with self.assertRaisesRegex(ValueError,'geometry work budget exceeded'):
+                        l2_motion.process_motion(state,self.defs,1,_borrow_state=True)
+                fault_work.append(meter.report())
+        self.assertEqual(*fault_work)
 
     def test_support_loss_becomes_same_tick_void_death(self):
         preset={'players':{'red_1':{'x':9.15,'z':0,'facing_x':1,'facing_z':0,'protection_ticks':40,

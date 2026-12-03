@@ -2,9 +2,10 @@
 from copy import deepcopy
 import unittest
 
+from bedwars_arena.core._l2_data_native import scan_pickup_rows
 from bedwars_arena.core.l2_definitions import load_l2_definitions
 from bedwars_arena.core.l2_generators import expire_ground, generator_attempt
-from bedwars_arena.core.l2_items import create_ground, merge_ground
+from bedwars_arena.core.l2_items import create_ground, merge_ground, pickup_candidates
 from bedwars_arena.core.l2_s2_building_engine import L2S2BuildingEngine
 from bedwars_arena.core.l2_state import validate_l2_state
 from bedwars_arena.core.messages import ScheduledTask
@@ -115,6 +116,33 @@ class L2GroundTests(unittest.TestCase):
         picks=[fact['payload'] for fact in world.last_facts if fact['kind']=='item_picked_up']
         self.assertEqual([(pick['player_id'],pick['item'],pick['quantity']) for pick in picks],
                          [('red_1','gold',1)])
+
+    def test_pickup_scan_keeps_offsets_after_filtering(self):
+        profile=self.defs.profile.data
+        physics,ground=profile['physics'],profile['ground_items']
+        x=physics['player_width']/2+ground['pickup_horizontal_expansion']
+        y=physics['player_height']+ground['pickup_vertical_expansion']
+        players={
+            'red_1':{'life':{'kind':'respawning'}},
+            'red_2':{'life':{'kind':'alive','spatial':{'x':0,'z':0}}},
+        }
+        quantities=[
+            {'entity_id':'future','pickup_ready_at':2,'expires_at':8,
+             'spatial':{'x':0,'y':0,'z':0}},
+            {'entity_id':'expired','pickup_ready_at':0,'expires_at':1,
+             'spatial':{'x':0,'y':0,'z':0}},
+            {'entity_id':'high','pickup_ready_at':1,'expires_at':8,
+             'spatial':{'x':0,'y':y+1,'z':0}},
+            {'entity_id':'edge','pickup_ready_at':1,'expires_at':8,
+             'spatial':{'x':x,'y':y,'z':0}},
+        ]
+        args=({'players':players},profile,1,list(players),quantities)
+        expected=[(8,'red_2','edge')]
+        self.assertEqual(list(pickup_candidates(*args)),expected)
+        self.assertEqual(list(pickup_candidates(*args,_borrow_state=True)),expected)
+        native=scan_pickup_rows(players,list(players),quantities,1,physics,ground)
+        if native is not None:
+            self.assertEqual(list(native),[7])
 
     def test_all_thirteen_streams_have_independent_sources_and_deadlines(self):
         profile=self.defs.profile.data

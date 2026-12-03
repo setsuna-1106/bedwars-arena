@@ -15,7 +15,7 @@ from .l2_items import _GroundPhaseIndex, _pickup_order, pickup, pickup_candidate
 from .l2_life import complete_consumption, expire_effect, natural_regeneration, respawn
 from .l2_motion import process_motion
 from .l2_state import (L2Boundary, _L2ValidationCache, create_l2_state, reuse_l2_finalization,
-                       reuse_l2_round_open, reuse_l2_seal_validation, validate_arrow_position_update,
+                       reuse_l2_round_open, reuse_l2_round_update, validate_arrow_position_update,
                        validate_l2_state)
 from .l2_upgrades import buy_upgrade
 from .outcome import team_eliminations
@@ -56,7 +56,7 @@ class L2S3Engine(WorldEngine, L2Boundary):
 
     def _validate_boundary(self,value):
         if not (reuse_l2_finalization(value,self._validation_cache) or
-                reuse_l2_seal_validation(value,self._validation_cache) or
+                reuse_l2_round_update(value,self._validation_cache) or
                 reuse_l2_round_open(value,self._validation_cache)):
             validate_l2_state(value,self.definitions,boundary=True,_cache=self._validation_cache)
 
@@ -254,7 +254,8 @@ class L2S3Engine(WorldEngine, L2Boundary):
             profile=self.definitions.profile._data_view()
             # Pickups can change inventory, quantity and entity existence, but
             # leave the frozen positions and pickup windows valid for this phase.
-            for index,pid,eid in pickup_candidates(state,profile,tick,roster,entities):
+            for index,pid,eid in pickup_candidates(state,profile,tick,roster,entities,
+                                                   _borrow_state=ground_index is not None):
                 if work+index>budget: raise ValueError('Work budget exceeded')
                 plan=pickup(self._state,self.definitions,tick,pid,eid,profile)
                 if plan is not None:self._commit(plan)

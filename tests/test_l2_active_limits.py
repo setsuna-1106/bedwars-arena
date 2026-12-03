@@ -4,7 +4,8 @@ import json
 import unittest
 from unittest.mock import patch
 
-from bedwars_arena.core.l2_capacity import (ACTIVE_FIELDS, _bytes, execution_active_usage,
+from bedwars_arena.core.geometry_work import geometry_work
+from bedwars_arena.core.l2_capacity import (ACTIVE_FIELDS, _bytes, cached_active_sizes, execution_active_usage,
                                             pending_feedback_utf8_sizes)
 from bedwars_arena.core.l2_definitions import load_l2_definitions
 from bedwars_arena.core.l2_match_engine import L2MatchEngine
@@ -92,6 +93,24 @@ class L2ActiveLimitTests(unittest.TestCase):
                     L2MatchEngine.restore(tampered,self.definitions)
         tampered=deepcopy(exact);tampered['state']['execution_limits']['ground_units']-=1
         with self.assertRaisesRegex(ValueError,'ground_units'):L2MatchEngine.restore(tampered,self.definitions)
+
+    def test_sparse_active_sizes_keep_entity_bytes_and_ground_units(self):
+        state = self.world(preset={'ground_items':[{'item_key':'iron','quantity':1,'x':1,'z':1}]*16}).state
+        limits = state['execution_limits']['active_limits']
+        previous = cached_active_sizes(state,limits,100,None)
+        entities = state['entities']
+        old_id, old = next(iter(entities.items()))
+        new_id = 'i000000000000ffff'
+        changed = {old_id:{**old,'quantity':31},new_id:{**old,'entity_id':new_id,'quantity':13}}
+        candidate = {**state,'entities':{**entities,**changed}}
+        with geometry_work(100_000,revision=3) as cold:
+            complete = cached_active_sizes(candidate,limits,100,None)
+        with geometry_work(100_000,revision=3) as warm:
+            sparse = cached_active_sizes(candidate,limits,100,previous,_entity_changes=(entities,changed))
+        self.assertEqual(sparse,complete)
+        self.assertEqual(warm.report(),cold.report())
+        with self.assertRaisesRegex(ValueError,'ground_units'):
+            cached_active_sizes(candidate,limits,58,previous,_entity_changes=(entities,changed))
 
     def test_pending_intent_limit_rejects_transaction_without_partial_changes(self):
         state=enter_phase(self.world().state,1,20)

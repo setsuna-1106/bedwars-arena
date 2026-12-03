@@ -8,7 +8,7 @@ from .geometry import AABB, Vec2
 from .geometry_work import charge
 from .l2_life import _require_phase, effective_physics
 from .messages import Intent
-from .physics import move_player
+from .physics import combined_velocity, move_player
 from .terrain import Terrain
 from .transactions import ChangeSet
 
@@ -38,6 +38,9 @@ class _BoundedTerrain(Terrain):
         return ordered
 
 
+_IDLE_DIRECTION = Vec2(0,0)
+
+
 def _motion_player(player, borrow):
     if borrow:
         life = player['life']
@@ -61,8 +64,8 @@ def process_motion(state, definitions, tick, *, _borrow_state=False):
         pid=row['player_id']; player=state['players'][pid]
         if player['life']['kind']!='alive': continue
         life=player['life']; spatial=life['spatial']; action=life['movement']
-        direction=Vec2(0,0) if action is None else Vec2(action['params']['x'],action['params']['z'])
-        length=direction.length()
+        direction=_IDLE_DIRECTION if action is None else Vec2(action['params']['x'],action['params']['z'])
+        length=0.0 if action is None else direction.length()
         impulse=spatial['knockback_x'] or spatial['knockback_z']
         if not length and not impulse:
             if spatial['velocity_x'] or spatial['velocity_z']:
@@ -79,14 +82,29 @@ def process_motion(state, definitions, tick, *, _borrow_state=False):
         else:
             physics=effective_physics(profile,player)
         cleared=None
-        if clear_motion is not None and not impulse and 0 < length < math.inf:
-            speed=physics['speed_blocks_per_tick']
-            cleared=clear_motion(spatial['x'],spatial['z'],direction.x/length*speed,direction.z/length*speed)
+        knockback=None
+        if clear_motion is not None:
+            if impulse:
+                knockback=Vec2(spatial['knockback_x'],spatial['knockback_z'])
+                stop=physics['knockback_stop_below']
+                effective=knockback if knockback.length() >= stop else Vec2(0,0)
+                try:
+                    velocity=combined_velocity(direction,effective,physics)
+                except (ArithmeticError,ValueError):
+                    # Unusual numeric profiles can fail during normalization.
+                    # Let the original solver charge its earlier terrain checks.
+                    pass
+                else:
+                    cleared=clear_motion(spatial['x'],spatial['z'],velocity.x,velocity.z)
+            elif 0 < length < math.inf:
+                speed=physics['speed_blocks_per_tick']
+                cleared=clear_motion(spatial['x'],spatial['z'],direction.x/length*speed,direction.z/length*speed)
         if cleared is None:
             if path_support is None:
                 path_support=prepare_path_support(terrain)
             motion=move_player(position=Vec2(spatial['x'],spatial['z']),direction=direction,
-                knockback=Vec2(spatial['knockback_x'],spatial['knockback_z']),terrain=terrain,
+                knockback=knockback if knockback is not None else Vec2(spatial['knockback_x'],spatial['knockback_z']),
+                terrain=terrain,
                 physics=physics,_path_support=path_support)
             x,z=motion.position.x,motion.position.z
             knock_x,knock_z=motion.knockback.x,motion.knockback.z
@@ -94,6 +112,12 @@ def process_motion(state, definitions, tick, *, _borrow_state=False):
         else:
             x,z,void=cleared
             knock_x=knock_z=0.0
+            # Resolve impulse normalization and decay with the same CPython
+            # float operations as move_player. Rust proves only the sweep.
+            if knockback is not None:
+                decayed=effective*physics['knockback_decay']
+                if decayed.length() >= stop:
+                    knock_x,knock_z=decayed.x,decayed.z
             contacts,iteration_limit=(),False
         updated=_motion_player(player,_borrow_state)
         dest=updated['life']['spatial']

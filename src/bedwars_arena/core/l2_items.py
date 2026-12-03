@@ -1,4 +1,5 @@
 """L2 capacity and atomic ground-item creation shared by phase processors."""
+from ._l2_data_native import scan_pickup_rows
 from ._l2_visibility_native import scan_pickup_pairs
 from .geometry import AABB, Vec2
 from .geometry_work import charge, charge_visits, counted
@@ -161,9 +162,16 @@ def _pickup_box(position,physics,ground):
         expansion,expansion)
 
 
-def pickup_candidates(state,profile,tick,roster,entities):
+def pickup_candidates(state,profile,tick,roster,entities,*,_borrow_state=False):
     """Yield possible transfers with their original player-major work index."""
     physics,ground=profile['physics'],profile['ground_items']
+    if _borrow_state:
+        pairs=scan_pickup_rows(state['players'],roster,entities,tick,physics,ground)
+        if pairs is not None:
+            for pair in pairs:
+                row,col=divmod(pair,len(entities))
+                yield pair+1,roster[row],entities[col]['entity_id']
+            return
     height=ground['pickup_vertical_expansion']
     items=[(index,row['entity_id'],Vec2(row['spatial']['x'],row['spatial']['z']))
            for index,row in enumerate(entities) if row['pickup_ready_at']<=tick<row['expires_at']

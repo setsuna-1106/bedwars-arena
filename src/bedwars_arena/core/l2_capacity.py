@@ -308,6 +308,7 @@ class _HistorySizes:
 
     def __init__(self):
         self._messages=None
+        self._rounds=None
         self._requests={}
 
     def messages(self,rows,parent):
@@ -320,6 +321,18 @@ class _HistorySizes:
             size+=added+max(0,len(rows)-1)-max(0,old_count-1)
         else:size=_bytes(rows)
         self._messages=(rows,size)
+        return size
+
+    def rounds(self, rows, appended):
+        previous = self._rounds
+        if previous is not None and rows is previous[0]:
+            return previous[1]
+        if previous is not None and appended is not None and appended[0] is previous[0]:
+            round_id = appended[1]
+            size = previous[1] + _bytes(round_id) + 1 + _bytes(rows[round_id]) + bool(previous[0])
+        else:
+            size = _bytes(rows)
+        self._rounds = rows,size
         return size
 
     def requests(self,rows):
@@ -343,7 +356,7 @@ class _HistorySizes:
         return _object_size(len(rows),total)
 
 
-def enforce_history_limits(execution,limits,*,_previous=None,_sizes=None,_ledger_parent=None):
+def enforce_history_limits(execution,limits,*,_previous=None,_sizes=None,_ledger_parent=None,_append_round=None):
     """Reject a candidate that exceeds any separately configured history limit."""
     for name in HISTORY_FIELDS:
         value=_history_value(execution,name)
@@ -351,7 +364,9 @@ def enforce_history_limits(execution,limits,*,_previous=None,_sizes=None,_ledger
             continue
         if _history_count(name,value)>limits[name]['count']:
             raise ValueError(f'L2 {name} history count budget exceeded')
-        if _sizes is not None and name in ('seen_messages','request_records'):
+        if _sizes is not None and name == 'round_history':
+            size = _sizes.rounds(value,_append_round)
+        elif _sizes is not None and name in ('seen_messages','request_records'):
             try:
                 size=(_sizes.messages(value,_ledger_parent) if name=='seen_messages' else _sizes.requests(value))
             except UnicodeError:
@@ -391,7 +406,8 @@ def _active_size_check(name,count,size,limits):
         raise ValueError(f'L2 {name} active utf8_bytes budget exceeded')
 
 
-def cached_active_sizes(state,limits,ground_units,previous,*,_account=True,_moved_arrow=None):
+def cached_active_sizes(state,limits,ground_units,previous,*,_account=True,_moved_arrow=None,
+                        _entity_changes=None):
     """Check live limits on validated, engine-owned copy-on-write JSON."""
     execution=state['execution']; entities=state['entities']
     if _account and not geometry_budget_allows(3*len(entities),since=3):return None
@@ -439,6 +455,32 @@ def cached_active_sizes(state,limits,ground_units,previous,*,_account=True,_move
         totals['arrow']=(count,previous_size+size-old_rows[_moved_arrow][1])
         rows[_moved_arrow]=(row,size)
         units=old_units
+    elif (_entity_changes is not None and old_entities is _entity_changes[0]
+          and len(_entity_changes[1])*2 <= len(entities)):
+        # Scene validation has identified all replacements and appends. The
+        # capacity proof must belong to that same parent collection.
+        rows = old_rows.copy()
+        totals = {kind:list(total) for kind,total in old_totals.items()}
+        units = old_units
+        for key,row in _entity_changes[1].items():
+            kind = row['kind']
+            try:
+                size = _bytes(key)+1+_bytes(row)
+            except (TypeError,ValueError,OverflowError):
+                return None
+            old = rows.get(key)
+            if old is not None:
+                old_row, old_size = old
+                old_kind = old_row['kind']
+                totals[old_kind][0] -= 1
+                totals[old_kind][1] -= old_size
+                if old_kind == 'ground_item':
+                    units -= old_row['quantity']
+            rows[key] = row,size
+            totals[kind][0] += 1
+            totals[kind][1] += size
+            if kind == 'ground_item':
+                units += row['quantity']
     else:
         rows={}; totals={kind:[0,0] for kind in _ENTITY_KINDS.values()}; units=0
         for key,row in entities.items():

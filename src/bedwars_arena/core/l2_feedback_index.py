@@ -31,6 +31,19 @@ class _FeedbackIndex:
             old=self._rounds=(history,_TickIndex((tick,name) for name,tick in history.items()))
         return old[1]
 
+    def append_round(self, history, parent, round_id, tick):
+        old = self._rounds
+        if old is None or old[0] is not parent:
+            return
+        index = old[1]
+        if index.ticks and tick < index.ticks[-1]:
+            return
+        if tick not in index.groups:
+            index.ticks.append(tick)
+            index.groups[tick] = []
+        index.groups[tick].append(round_id)
+        self._rounds = history,index
+
     def previous(self,history,now,exclude=None):
         rounds=self._round_index(history)
         index=bisect_left(rounds.ticks,now)-1
