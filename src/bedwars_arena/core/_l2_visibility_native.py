@@ -222,11 +222,13 @@ def scan_visible_rectangles(scan,rectangles,observers,terrain,radius,*,_packed=N
     return tuple(zip(coords,coords)),work
 
 
-def scan_visible_points(points,observers,terrain,radius,*,_packed=None):
+def scan_visible_points(points,observers,terrain,radius,*,_packed=None,
+                        _candidate_kind='visibility_entity_candidates',_candidate_count=None):
     """Return a native visibility mask, with a no-work Python fallback."""
     library=_configured_library()
     if library is None or not points or len(observers)>3:return None
-    inputs=_scan_inputs(len(points),observers,terrain,radius,_packed=_packed,_entities=True)
+    visits=len(points) if _candidate_count is None else _candidate_count
+    inputs=_scan_inputs(visits,observers,terrain,radius,_packed=_packed,_entities=True)
     if inputs is None:return None
     observers_buffer,observations,obstacles,length,_,squared=inputs
     count=len(points)
@@ -235,7 +237,7 @@ def scan_visible_points(points,observers,terrain,radius,*,_packed=None):
     if not library.bedwars_l2_visible_points(targets,count,observers_buffer,observations,
                                                obstacles,length,squared,mask,ctypes.byref(work)):
         return None
-    charge_visits('visibility_entity_candidates',count)
+    charge_visits(_candidate_kind,visits)
     _charge_scan(terrain,work)
     return mask,work
 

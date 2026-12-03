@@ -16,15 +16,19 @@ class GeometryWork:
         if self.revision not in (1,2,3):raise ValueError('Unsupported geometry accounting revision')
         self.shareable=shareable
         self.extra_limit=None if extra_limit is None else integer(extra_limit,'reconstruction work limit')
-        self.total=0;self.budgeted_total=0;self.extra_total=0;self.counts=Counter()
+        self.budgeted_total=0;self.extra_total=0;self.counts=Counter()
         self.zero_charges=Counter()
 
+    @property
+    def total(self):
+        return self.budgeted_total+self.extra_total
+
     def add(self,kind,count=1):
-        self.total+=count;self.budgeted_total+=count;self.counts[kind]+=count
+        self.budgeted_total+=count;self.counts[kind]+=count
         if self.budgeted_total>self.limit:raise ValueError('L2 geometry work budget exceeded')
 
     def add_extra(self,kind,count=1):
-        self.total+=count;self.extra_total+=count;self.counts[kind]+=count
+        self.extra_total+=count;self.counts[kind]+=count
         if self.extra_total>self.extra_limit:raise ValueError('L2 reconstruction history work budget exceeded')
 
     def report(self):
@@ -70,10 +74,10 @@ def charge_visits(kind,count,*,since=1):
     if meter is not None and count and meter.revision>=since:
         if meter.extra_limit is not None and since>=3:
             remaining=meter.extra_limit-meter.extra_total
-            meter.add_extra(kind,min(count,max(1,remaining+1)))
+            meter.add_extra(kind,count if count<=remaining else min(count,max(1,remaining+1)))
         else:
             remaining=meter.limit-meter.budgeted_total
-            meter.add(kind,min(count,max(1,remaining+1)))
+            meter.add(kind,count if count<=remaining else min(count,max(1,remaining+1)))
 
 
 def geometry_budget_allows(count,*,since=1):
@@ -96,9 +100,14 @@ def geometry_delta(snapshot,*,omit=()):
     extra=meter.extra_total-before_extra
     # The total alone cannot assign omitted counts to either budget.
     if extra and omit:return None
-    return meter,{key:value-before.get(key,0) for key,value in meter.counts.items()
-                  if key not in omit and (key not in before or before[key]!=value or
-                                          meter.zero_charges.get(key,0)!=zeros.get(key,0))},extra
+    zero_changes={key for key,value in meter.zero_charges.items() if value!=zeros.get(key,0)}
+    counts={}
+    prior=before.get
+    for key,value in meter.counts.items():
+        old=prior(key)
+        if (old!=value or key in zero_changes) and key not in omit:
+            counts[key]=value if old is None else value-old
+    return meter,counts,extra
 
 
 def replay_geometry(delta,*,allow_new_scope=False):
@@ -114,7 +123,7 @@ def replay_geometry(delta,*,allow_new_scope=False):
     geometry=total-extra
     if geometry>meter.limit-meter.budgeted_total:return False
     if extra and (meter.extra_limit is None or extra>meter.extra_limit-meter.extra_total):return False
-    meter.total+=total;meter.budgeted_total+=geometry;meter.extra_total+=extra;meter.counts.update(counts)
+    meter.budgeted_total+=geometry;meter.extra_total+=extra;meter.counts.update(counts)
     for key,value in counts.items():
         if value==0:meter.zero_charges[key]+=1
     return True

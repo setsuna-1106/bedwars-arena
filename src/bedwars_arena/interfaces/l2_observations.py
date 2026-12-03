@@ -2,6 +2,7 @@
 from bisect import bisect_left
 from contextlib import nullcontext
 from copy import deepcopy
+from itertools import compress
 import json
 import math
 
@@ -192,6 +193,7 @@ class L2ObservationFrame:
         self._prior_cells=_prior_cells if _borrow_published else None
         self._break_block_scans={}
         self._players_and_objects_by_team={}
+        self._player_candidates=None
         self._own_team_by_id={}
         self._teams=[]
         for team in self._visibility.map['teams']:
@@ -371,6 +373,54 @@ class L2ObservationFrame:
             cells.append(cell)
         return cells,first
 
+    def _native_player_views(self,team_id):
+        visibility=self._visibility
+        if self._feedback_index is None or visibility._native_scan is None:
+            return None
+        if self._player_candidates is None:
+            candidates=[]
+            for row in self._roster:
+                player=self._state['players'][row['player_id']]
+                life=player['life']
+                point=None
+                if life['kind']=='alive' and not any(e['effect_type']=='invisibility' for e in life['effects']):
+                    spatial=life['spatial']
+                    point=(spatial['x'],spatial['z'])
+                candidates.append((player,point))
+            self._player_candidates=candidates
+        teammates=[]; enemies=[]; points=[]
+        for player,point in self._player_candidates:
+            if player['team_id']==team_id:
+                teammates.append(player)
+            elif point is not None:
+                enemies.append(player)
+                points.append(point)
+        if points:
+            mask=visibility._enemy_mask(team_id,points,len(self._player_candidates))
+            if mask is None:
+                return None
+            enemies=[_visible_enemy(player) for player in compress(enemies,mask)]
+        else:
+            charge_visits('observation_player_candidates',len(self._player_candidates))
+        return [_team_member(player) for player in teammates],enemies
+
+    def _player_views(self,team_id):
+        native=self._native_player_views(team_id)
+        if native is not None:
+            return native
+        visibility=self._visibility
+        own=[]; enemies=[]
+        for row in counted(self._roster,'observation_player_candidates'):
+            player=self._state['players'][row['player_id']]; life=player['life']
+            if player['team_id']==team_id:
+                own.append(_team_member(player)); continue
+            if life['kind'] != 'alive' or any(effect['effect_type']=='invisibility' for effect in life['effects']):
+                continue
+            spatial=life['spatial']
+            if visibility.visible(team_id,(spatial['x'],spatial['z']),_reuse_sight=True):
+                enemies.append(_visible_enemy(player))
+        return own,enemies
+
     def _players_and_objects(self,team_id):
         cached=self._players_and_objects_by_team.get(team_id)
         if cached is not None and replay_geometry(cached[1]):return cached[0]
@@ -386,16 +436,7 @@ class L2ObservationFrame:
                 value['velocity']={'x':entity['spatial']['velocity_x'],'z':entity['spatial']['velocity_z']}
             objects.append(value)
         objects.sort(key=lambda value:value['reference'])
-        own=[]; enemies=[]
-        for row in counted(self._roster,'observation_player_candidates'):
-            player=self._state['players'][row['player_id']]; life=player['life']
-            if player['team_id']==team_id:
-                own.append(_team_member(player)); continue
-            if life['kind'] != 'alive' or any(effect['effect_type']=='invisibility' for effect in life['effects']):
-                continue
-            spatial=life['spatial']
-            if visibility.visible(team_id,(spatial['x'],spatial['z']),_reuse_sight=True):
-                enemies.append(_visible_enemy(player))
+        own,enemies=self._player_views(team_id)
         result=(own,enemies,objects)
         self._players_and_objects_by_team[team_id]=(result,geometry_delta(start,omit=('obstacle_build','obstacle_sort')))
         return result

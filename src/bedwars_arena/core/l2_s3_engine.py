@@ -37,6 +37,8 @@ class L2S3Engine(WorldEngine, L2Boundary):
         self._validation_cache = None
         self._terrain_cache = _TerrainCache()
         self._ground_index = _GroundPhaseIndex()
+        self._interaction_roster = None
+        self._no_active_interactions = False
         super().__init__(definitions,state,initial_facts=initial_facts)
         self._validation_cache = _L2ValidationCache()
         self._terrain_cache.validation = self._validation_cache
@@ -273,9 +275,35 @@ class L2S3Engine(WorldEngine, L2Boundary):
             return self._ground_index
         return None
 
+    def _idle_interaction_roster(self, tick, phase):
+        """Lend a quiet roster to the interaction handlers for this phase."""
+        players=self._state['players']
+        previous=self._validation_cache.json_state
+        if previous is None or players is not previous['players']:
+            return False
+        cursor=self._state['execution']['cursor']
+        if cursor['tick']!=tick or cursor['phase']!=phase:
+            return False
+        if players is not self._interaction_roster:
+            self._interaction_roster=players
+            self._no_active_interactions=all(player['life']['kind']!='alive'
+                                             or player['life']['interaction'] is None
+                                             for player in players.values())
+        return self._no_active_interactions
+
+    @staticmethod
+    def _account_idle_interactions(work,budget,count):
+        work+=count
+        if work>budget: raise ValueError('Work budget exceeded')
+        return work
+
     def _process_gameplay_phase(self,tick,phase,work,budget):
         if phase not in (32,35,40,45,50): return work
-        state=self._state; roster=[row['player_id'] for row in self.definitions.scenario._data_view()['players']]
+        state=self._state
+        idle=phase in (35,45,50) and self._idle_interaction_roster(tick,phase)
+        if idle and phase!=45:
+            return self._account_idle_interactions(work,budget,len(state['players']))
+        roster=[row['player_id'] for row in self.definitions.scenario._data_view()['players']]
         order={pid:i for i,pid in enumerate(roster)}
         candidates=[]
         if phase==32:
@@ -306,10 +334,11 @@ class L2S3Engine(WorldEngine, L2Boundary):
             candidates=[('purchase',r,None)
                         for r in sorted(due,key=lambda r:(order[r['player_id']],r['request_id']))]
         elif phase==45:
-            candidates=[('consume',pid,None) for pid in roster]
+            if not idle: candidates=[('consume',pid,None) for pid in roster]
             due=[r for r in counted(state['execution']['pending_requests'],'instant_request_scans',since=3)
                  if r['tick']==tick and r['phase']==45]
             candidates.extend(('unavailable',r,None) for r in sorted(due,key=lambda r:(order[r['player_id']],r['request_id'])))
+            if idle: work=self._account_idle_interactions(work,budget,len(roster))
         else:
             candidates=[('bed_complete',pid,None) for pid in roster]
         for kind,first,second in candidates:

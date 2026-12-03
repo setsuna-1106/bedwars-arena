@@ -49,6 +49,8 @@ class L2S2BuildingEngine(L2S2EconomyEngine):
             if plan is not None: self._commit(plan)
         handler={35:check_building,45:complete_placement,50:complete_break}.get(phase)
         if handler is not None:
+            if self._idle_interaction_roster(tick,phase):
+                return self._account_idle_interactions(work,budget,len(self._state['players']))
             for row in self.definitions.scenario._data_view()['players']:
                 work+=1
                 if work>budget: raise ValueError('Work budget exceeded')

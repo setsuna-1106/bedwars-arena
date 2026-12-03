@@ -37,6 +37,8 @@ class L2S2EconomyEngine(L2S5Engine):
     def _process_gameplay_phase(self,tick,phase,work,budget):
         work=super()._process_gameplay_phase(tick,phase,work,budget)
         if phase==45:
+            if self._idle_interaction_roster(tick,phase):
+                return self._account_idle_interactions(work,budget,len(self._state['players']))
             for row in self.definitions.scenario._data_view()['players']:
                 work+=1
                 if work>budget: raise ValueError('Work budget exceeded')

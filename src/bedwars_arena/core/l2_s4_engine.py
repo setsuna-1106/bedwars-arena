@@ -2,7 +2,7 @@
 from functools import partial
 
 from .l2_arrow import _ArrowTerrain, check_shoot, complete_shoot, expire_arrow, move_arrow
-from .geometry_work import counted
+from .geometry_work import charge_visits, counted
 from .l2_controls import process_controls
 from .l2_s3_engine import L2S3Engine
 from .l2_state import commit_quiet_arrow_moves
@@ -42,7 +42,11 @@ class L2S4Engine(L2S3Engine):
 
     def _process_gameplay_phase(self,tick,phase,work,budget):
         work=super()._process_gameplay_phase(tick,phase,work,budget)
-        if phase==30:
+        idle=phase in (35,45) and self._idle_interaction_roster(tick,phase)
+        if idle:
+            work=self._account_idle_interactions(work,budget,2*len(self._state['players']))
+            candidates=()
+        elif phase==30:
             entities=sorted((e for e in counted(self._state['entities'].values(),'arrow_entity_scans',since=3)
                              if e['kind']=='arrow'),
                             key=lambda e:(e['created_at'],e['entity_id']))
@@ -79,7 +83,7 @@ class L2S4Engine(L2S3Engine):
             if work>budget: raise ValueError('Work budget exceeded')
             plan=handler(self._state,self.definitions,tick,key)
             if plan is not None: self._commit(plan)
-        if phase in (35,45):
+        if phase in (35,45) and not idle:
             handler=check_placement if phase==35 else complete_placement
             for row in self.definitions.scenario._data_view()['players']:
                 work+=1
@@ -87,9 +91,17 @@ class L2S4Engine(L2S3Engine):
                 plan=handler(self._state,self.definitions,tick,row['player_id'])
                 if plan is not None: self._commit(plan)
         if phase==45:
-            due=[ScheduledTask.from_dict(raw) for raw in counted(self._state['execution']['pending_tasks'],
-                                                                  'tnt_task_scans',since=3)
-                 if raw['kind']=='explode_tnt' and raw['execute_at']==tick and raw['phase']==45]
+            tasks=self._state['execution']['pending_tasks']
+            previous=self._validation_cache.json_state
+            if previous is not None and tasks is previous['execution']['pending_tasks']:
+                charge_visits('tnt_task_scans',len(tasks),since=3)
+                due=[]
+                for _,task in self._validation_cache.tasks:
+                    if (task.execute_at,task.phase)>(tick,45):break
+                    if task.kind=='explode_tnt' and (task.execute_at,task.phase)==(tick,45):due.append(task)
+            else:
+                due=[ScheduledTask.from_dict(raw) for raw in counted(tasks,'tnt_task_scans',since=3)
+                     if raw['kind']=='explode_tnt' and raw['execute_at']==tick and raw['phase']==45]
             def explosion_order(task):
                 entity=self._state['entities'].get(task.payload['entity_id'])
                 created=entity['created_at'] if entity is not None and entity['kind']=='tnt' else task.created_at

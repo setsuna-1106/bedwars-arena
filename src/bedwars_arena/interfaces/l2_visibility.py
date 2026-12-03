@@ -61,6 +61,14 @@ class L2Visibility:
                    self.terrain.line_of_sight(observer,target,ignore=ignore,_cache=cache)
                    for observer in counted(self.observers[team_id],'visibility_observers'))
 
+    def _enemy_mask(self,team_id,points,roster_size):
+        if self._native_scan is None:
+            return None
+        result=scan_visible_points(points,self.observers[team_id],self.terrain,self.radius,
+                                   _packed=self._packed_obstacles,
+                                   _candidate_kind='observation_player_candidates',_candidate_count=roster_size)
+        return None if result is None else result[0]
+
     def cell_ignore(self,x,z):
         if (x,z) in self.terrain.walls: return (x,z,'wall','')
         bed = self._beds_by_cell.get((x,z))
