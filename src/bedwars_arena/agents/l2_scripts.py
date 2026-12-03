@@ -7,6 +7,7 @@ from collections import deque
 from copy import deepcopy
 import math
 
+from bedwars_arena.core._l2_data_native import visible_route
 from bedwars_arena.core.geometry import AABB, Vec2, distance_to_aabb, segment_enters_interior
 
 
@@ -29,7 +30,10 @@ def _walkable(cell):
 
 def _visible_route(observation,position,target):
     """Return one reachable visible cell, or None; never infer unknown terrain."""
-    known=_cells(observation); start=(math.floor(position['x']),math.floor(position['z']))
+    start=(math.floor(position['x']),math.floor(position['z']))
+    handled,step=visible_route(observation['visible_cells'],start,target)
+    if handled:return step
+    known=_cells(observation)
     if not _walkable(known.get(start)): return None
     queue=deque([start]); parent={start:None}; depth={start:0}
     while queue:

@@ -94,7 +94,7 @@ def _swept_contact(start: Vec2, delta: Vec2, obstacle: AABB,
 
 
 def move_player(*, position: Vec2, direction: Vec2, knockback: Vec2,
-                terrain: Terrain, physics: dict) -> MotionResult:
+                terrain: Terrain, physics: dict, _path_support=_first_support_loss) -> MotionResult:
     """Sweep and slide on static walls/beds, stopping at first loss of support.
 
     No player is passed as an obstacle. Collision removes only inward knockback
@@ -128,7 +128,7 @@ def move_player(*, position: Vec2, direction: Vec2, knockback: Vec2,
             if hit is not None:
                 hits.append((hit[0],key,hit[1],hit[2]))
         if not hits:
-            loss=_first_support_loss(location,remaining,terrain,half_x,half_z)
+            loss=_path_support(location,remaining,terrain,half_x,half_z)
             if loss is None:
                 location=location+remaining
             else:
@@ -138,7 +138,7 @@ def move_player(*, position: Vec2, direction: Vec2, knockback: Vec2,
             break
         earliest=min(hit[0] for hit in hits)
         segment=remaining*earliest
-        loss=_first_support_loss(location,segment,terrain,half_x,half_z)
+        loss=_path_support(location,segment,terrain,half_x,half_z)
         if loss is not None:
             location=location+segment*loss
             void=True

@@ -13,6 +13,7 @@ from bedwars_arena.core.l2_capacity import TRANSACTION_FIELDS, measure_l2_capaci
 from bedwars_arena.core.l2_definitions import load_l2_definitions
 from bedwars_arena.core.l2_match_engine import L2MatchEngine
 from bedwars_arena.core.terrain import Terrain
+from bedwars_arena.interfaces import l2_visibility
 from bedwars_arena.interfaces.l2_observations import L2MatchBoundary
 from bedwars_arena.interfaces.l2_visibility import L2Visibility
 from bedwars_arena.runner.l2_match import L2MatchRunner
@@ -181,10 +182,11 @@ class GeometryMeter:
     def attach(self,world,match):
         if GeometryMeter._active: raise ValueError('Geometry meter is already active')
         GeometryMeter._active=True
-        self._original=(Terrain.obstacles,Terrain.supported,Terrain.line_of_sight,L2Visibility.visible)
+        self._original=(Terrain.obstacles,Terrain.supported,Terrain.line_of_sight,
+                        L2Visibility.visible,l2_visibility.scan_visible_rectangles,l2_visibility.scan_visible_points)
         self._instances=[(obj,name,obj.__dict__.get(name,self._missing))
                          for obj,name in ((match,'open_round'),(match,'observe'),(world,'step'))]
-        obstacles,supported,line_of_sight,visible=self._original
+        obstacles,supported,line_of_sight,visible,native_scan,native_points=self._original
         def counted_obstacles(terrain):
             result=obstacles(terrain)
             if self.mode: self.current[self.mode]['obstacle_candidates']+=len(result)
@@ -202,8 +204,26 @@ class GeometryMeter:
                 self.current[self.mode]['visibility_queries']+=1
                 self.current[self.mode]['observer_checks_upper']+=len(visibility.observers.get(team_id,()))
             return visible(visibility,team_id,*args,**kwargs)
+        def account_native(result,observers,terrain):
+            if self.mode and result is not None:
+                _,work=result
+                counts=self.current[self.mode]
+                counts['visibility_queries']+=work.queries
+                counts['observer_checks_upper']+=work.queries*len(observers)
+                counts['line_of_sight_calls']+=work.rays
+                if work.rays:
+                    # The native scan requests the Python obstacle view once
+                    # for accounting. Include the remaining logical rays.
+                    counts['obstacle_candidates']+=(work.rays-1)*(len(terrain.walls)+len(terrain.beds))
+            return result
+        def counted_native_scan(scan,rectangles,observers,terrain,radius,**options):
+            return account_native(native_scan(scan,rectangles,observers,terrain,radius,**options),observers,terrain)
+        def counted_native_points(points,observers,terrain,radius,**options):
+            return account_native(native_points(points,observers,terrain,radius,**options),observers,terrain)
         Terrain.obstacles=counted_obstacles;Terrain.supported=counted_supported
         Terrain.line_of_sight=counted_sight;L2Visibility.visible=counted_visible
+        l2_visibility.scan_visible_rectangles=counted_native_scan
+        l2_visibility.scan_visible_points=counted_native_points
         def wrap(fn,mode,*,step=False):
             def call(*args,**kwargs):
                 previous=self.mode;self.mode=mode
@@ -223,7 +243,8 @@ class GeometryMeter:
 
     def close(self):
         if self._original is not None:
-            Terrain.obstacles,Terrain.supported,Terrain.line_of_sight,L2Visibility.visible=self._original
+            (Terrain.obstacles,Terrain.supported,Terrain.line_of_sight,
+             L2Visibility.visible,l2_visibility.scan_visible_rectangles,l2_visibility.scan_visible_points)=self._original
             for obj,name,original in self._instances:
                 if original is self._missing: delattr(obj,name)
                 else: setattr(obj,name,original)
@@ -262,9 +283,11 @@ def make_runner(definitions,scenario,*,instrumented,episode_limit=20000,limits=L
     timings=Timings(); policies=make_l2_script_policies(definitions)
     if instrumented:
         policies={pid:TimedPolicy(policy,timings) for pid,policy in policies.items()}
-        for obj,name in ((world,'step'),(match,'open_round'),(match,'observe'),(match,'snapshot')):
-            setattr(obj,name,timings.wrap(getattr(obj,name),name))
     runner=L2MatchRunner(match,policies,soft_timeout_ms=10000,snapshot_interval_ticks=250)
+    if instrumented:
+        for obj,name,label in ((world,'_step_for_match','step'),(match,'open_round','open_round'),
+                               (runner,'_round_observations','observe'),(runner._snapshot_encoding,'record','snapshot')):
+            setattr(obj,name,timings.wrap(getattr(obj,name),label))
     return runner,timings
 
 

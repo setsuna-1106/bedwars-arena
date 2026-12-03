@@ -1,4 +1,5 @@
 """L2 capacity and atomic ground-item creation shared by phase processors."""
+from ._l2_visibility_native import scan_pickup_pairs
 from .geometry import AABB, Vec2
 from .geometry_work import charge, counted
 from .messages import ScheduledTask
@@ -77,6 +78,9 @@ def merge_ground(state,definitions,tick,*,budget):
         groups.setdefault(key,[]).append(entity)
     plan=ChangeSet.from_state(state); limit=definitions.profile.data['ground_items']['entity_limit']; removed=[]
     for key,entries in sorted(groups.items()):
+        if len(entries)==1:
+            account()
+            continue
         entries=sorted(entries,key=lambda entry:(entry['created_at'],entry['entity_id']))
         remaining=[deepcopy(entry) for entry in entries]
         for index,receiver in enumerate(remaining):
@@ -102,7 +106,32 @@ def merge_ground(state,definitions,tick,*,budget):
     return (plan if plan.entities else None),work
 
 
-def pickup(state,definitions,tick,player_id,entity_id):
+def _pickup_box(position,physics,ground):
+    expansion=ground['pickup_horizontal_expansion']
+    return AABB.centered(Vec2(position['x'],position['z']),physics['player_width'],physics['player_depth']).expanded(
+        expansion,expansion)
+
+
+def pickup_candidates(state,profile,tick,roster,entities):
+    """Yield possible transfers with their original player-major work index."""
+    physics,ground=profile['physics'],profile['ground_items']
+    height=ground['pickup_vertical_expansion']
+    items=[(index,row['entity_id'],Vec2(row['spatial']['x'],row['spatial']['z']))
+           for index,row in enumerate(entities) if row['pickup_ready_at']<=tick<row['expires_at']
+           and -height<=row['spatial']['y']<=physics['player_height']+height]
+    if not items:return
+    players=[(index,pid,_pickup_box(life['spatial'],physics,ground)) for index,pid in enumerate(roster)
+             if (life:=state['players'][pid]['life'])['kind']=='alive']
+    masks=scan_pickup_pairs([(box.min_x,box.max_x,box.min_z,box.max_z) for _,_,box in players],
+                            [(point.x,point.z) for _,_,point in items])
+    for row,(player_index,pid,box) in enumerate(players):
+        start=player_index*len(entities)+1
+        for col,(entity_index,eid,point) in enumerate(items):
+            if (box.contains_closed(point) if masks is None else masks[row*len(items)+col]):
+                yield start+entity_index,pid,eid
+
+
+def pickup(state,definitions,tick,player_id,entity_id,_profile=None):
     """Attempt one ordinary ground transfer; the caller fixes traversal order."""
     from .l2_life import _require_phase
     from .legality import _pending_void
@@ -112,10 +141,10 @@ def pickup(state,definitions,tick,player_id,entity_id):
         return None
     if not entity['pickup_ready_at']<=tick<entity['expires_at']:
         return None
-    profile=definitions.profile.data; physics=profile['physics']; ground=profile['ground_items']
+    profile=definitions.profile.data if _profile is None else _profile
+    physics=profile['physics']; ground=profile['ground_items']
     position=player['life']['spatial']; item_pos=entity['spatial']
-    box=AABB.centered(Vec2(position['x'],position['z']),physics['player_width'],physics['player_depth']).expanded(
-        ground['pickup_horizontal_expansion'],ground['pickup_horizontal_expansion'])
+    box=_pickup_box(position,physics,ground)
     if (not box.contains_closed(Vec2(item_pos['x'],item_pos['z'])) or
             not -ground['pickup_vertical_expansion']<=item_pos['y']<=physics['player_height']+ground['pickup_vertical_expansion']):
         return None

@@ -1,9 +1,11 @@
 """L2 arrow charging, swept collision and lifetime transactions."""
 from copy import deepcopy
+import math
 
+from ._l2_visibility_native import prepare_projectile_sweep
 from .controls import _outcome
 from .geometry import AABB, Vec2
-from .geometry_work import counted
+from .geometry_work import charge, charge_visits, counted, geometry_budget_allows
 from .l2_life import _require_phase
 from .legality import _pending_void
 from .messages import Intent, ScheduledTask
@@ -86,18 +88,46 @@ def _exit_time(start,delta,bounds):
     return min(times) if times else None
 
 
-def move_arrow(state,definitions,tick,entity_id):
+class _ArrowTerrain:
+    """Prepare one terrain view for the arrows in phase 30."""
+    def __init__(self,map_data):
+        self._map=map_data
+        self._terrain=None
+        self._sweep=None
+
+    def hit(self,state,start,delta):
+        terrain=Terrain.from_world(state,self._map,_reuse=self._terrain)
+        obstacles=terrain.obstacles()
+        if terrain is self._terrain:
+            charge_visits('obstacle_build',len(obstacles))
+            charge('obstacle_sort',len(obstacles))
+        else:
+            self._sweep=prepare_projectile_sweep(obstacles)
+            self._terrain=terrain
+        if self._sweep is not None and geometry_budget_allows(len(obstacles)):
+            at=self._sweep(start,delta)
+            if not math.isnan(at):
+                charge_visits('obstacle_candidates',len(obstacles))
+                return (None if math.isinf(at) else at),terrain.bounds
+        at=min((time for _,box in counted(obstacles,'obstacle_candidates')
+                if (time:=_point_entry(start,delta,box)) is not None),default=None)
+        return at,terrain.bounds
+
+
+def move_arrow(state,definitions,tick,entity_id,*,_terrain=None,_profile=None,_roster=None):
     """Sweep after player motion; walls/beds win ties over player AABBs."""
     _require_phase(state,tick,30)
     entity=state['entities'].get(entity_id)
     if entity is None or entity['kind']!='arrow' or entity['created_at']>=tick: return None
-    profile=definitions.profile.data; spatial=entity['spatial']; start=Vec2(spatial['x'],spatial['z'])
-    delta=Vec2(spatial['velocity_x'],spatial['velocity_z']); terrain=Terrain.from_world(state,definitions.map.data)
-    hits=[]
-    for key,box in terrain.iter_obstacles():
-        at=_point_entry(start,delta,box)
-        if at is not None: hits.append((at,0,key,None))
-    for index,row in enumerate(counted(definitions.scenario.data['players'],'projectile_player_candidates')):
+    profile=definitions.profile.data if _profile is None else _profile
+    roster=definitions.scenario.data['players'] if _roster is None else _roster
+    spatial=entity['spatial']; start=Vec2(spatial['x'],spatial['z'])
+    delta=Vec2(spatial['velocity_x'],spatial['velocity_z'])
+    if _terrain is None:
+        _terrain=_ArrowTerrain(definitions.map.data)
+    terrain_hit,bounds=_terrain.hit(state,start,delta)
+    hits=[] if terrain_hit is None else [(terrain_hit,0,0,None)]
+    for index,row in enumerate(counted(roster,'projectile_player_candidates')):
         player=state['players'][row['player_id']]
         if (player['life']['kind']!='alive' or player['team_id']==entity['source']['team_id'] or
                 _pending_void(state,player)):
@@ -106,7 +136,7 @@ def move_arrow(state,definitions,tick,entity_id):
             profile['physics']['player_width'],profile['physics']['player_depth'])
         at=_point_entry(start,delta,box)
         if at is not None: hits.append((at,1,index,player['player_id']))
-    outside=_exit_time(start,delta,terrain.bounds)
+    outside=_exit_time(start,delta,bounds)
     if outside is not None: hits.append((outside,2,0,None))
     plan=ChangeSet.from_state(state)
     if not hits:

@@ -1,9 +1,10 @@
 """Internal deterministic counts for L2 capacity monitoring and validation."""
 from collections import Counter
-from itertools import chain
+from itertools import chain, islice
 import json
 
-from .geometry_work import counted
+from ._l2_data_native import JsonPreflight, json_preflight, json_utf8_size
+from .geometry_work import charge_visits, counted, geometry_budget_allows
 
 HISTORY_FIELDS=('seen_messages','request_records','round_history','action_outcomes',
                 'packet_errors','cancelled_tasks','diagnostics')
@@ -14,23 +15,40 @@ TRANSACTION_FIELDS=('allocated_ids','facts','facts_utf8_bytes','plan_utf8_bytes'
 _ENTITY_KINDS={'ground_items':'ground_item','arrows':'arrow','tnt':'tnt'}
 
 
-def pending_feedback_base(state,now):
+def pending_feedback_base(state,now,*,_index=None):
     """Return the start of the undelivered window and per-player non-event counts."""
     execution=state['execution']; current=execution['round']; history=execution['round_history']
-    since=(max((tick for tick in counted(history.values(),'capacity_round_scans',since=3) if tick<now),default=now) if current is None
-           else current['observed_tick'])
-    previous_ids={name for name,tick in counted(history.items(),'capacity_round_scans',since=3) if tick==since}
+    if _index is None:
+        since=(max((tick for tick in counted(history.values(),'capacity_round_scans',since=3) if tick<now),default=now)
+               if current is None else current['observed_tick'])
+        previous_ids={name for name,tick in counted(history.items(),'capacity_round_scans',since=3) if tick==since}
+    else:
+        if current is None:
+            charge_visits('capacity_round_scans',len(history),since=3)
+            since=_index.previous(history,now)
+        else:since=current['observed_tick']
+        charge_visits('capacity_round_scans',len(history),since=3)
+        previous_ids=set(_index.round_ids(history,since))
     counts={pid:0 for pid in state['players']}
     for pid in counts:
-        counts[pid]+=sum(value['result']['processed_tick'] is not None and
-                         since<value['result']['processed_tick']<=now
-                         for value in counted(execution['request_records'].get(pid,{}).values(),
-                                              'capacity_feedback_request_scans',since=3))
+        requests=execution['request_records'].get(pid,{})
+        outcomes=execution['action_outcomes'].get(pid,[])
+        if _index is None:
+            counts[pid]+=sum(value['result']['processed_tick'] is not None and
+                             since<value['result']['processed_tick']<=now
+                             for value in counted(requests.values(),'capacity_feedback_request_scans',since=3))
+        else:
+            charge_visits('capacity_feedback_request_scans',len(requests),since=3)
+            counts[pid]+=len(_index.requests(pid,requests,since,now))
         counts[pid]+=sum(isinstance(error,dict) and error.get('decision_round_id') in previous_ids and
                          isinstance(error.get('reason'),str)
                          for error in counted(execution['packet_errors'].get(pid,[]),'capacity_feedback_error_scans',since=3))
-        counts[pid]+=sum(since<outcome['at_tick']<=now
-                         for outcome in counted(execution['action_outcomes'].get(pid,[]),'capacity_feedback_outcome_scans',since=3))
+        if _index is None:
+            counts[pid]+=sum(since<outcome['at_tick']<=now
+                             for outcome in counted(outcomes,'capacity_feedback_outcome_scans',since=3))
+        else:
+            charge_visits('capacity_feedback_outcome_scans',len(outcomes),since=3)
+            counts[pid]+=len(_index.outcomes(pid,outcomes,since,now))
     return since,counts
 
 
@@ -57,6 +75,9 @@ def pending_feedback_counts(state,*,now=None):
 
 
 def _bytes(value):
+    size = json_utf8_size(value)
+    if size is not None:
+        return size
     # Trace records can include diagnostic integers outside the engine's safe
     # state range; use the recorder's JSON encoding instead of state validation.
     return len(json.dumps(value,ensure_ascii=False,sort_keys=True,separators=(',',':'),
@@ -69,6 +90,10 @@ def _json_exceeds_limit(value,limit):
     A lower bound rejects oversized built-in containers and strings before JSON
     encoding. Circular containers are invalid rather than traversed forever.
     """
+    preflight=json_preflight(value,limit)
+    if preflight is JsonPreflight.OVERSIZE:return True
+    if preflight is JsonPreflight.ENCODE:return _bytes(value)>limit
+    if preflight is JsonPreflight.STREAM:return _chunked_json_exceeds(value,limit)
     remaining=limit;fast_remaining=2*1024*1024;simple=True;active=set();stack=[(iter((value,)),None)]
     while stack:
         iterator,container_id=stack[-1]
@@ -144,6 +169,14 @@ def _chunked_json_size(value,limit=None):
     return size
 
 
+def _captured_json_size(value,limit):
+    """Measure an already captured JSON record using the bounded native encoder."""
+    status=json_preflight(value,limit)
+    if status is JsonPreflight.ENCODE:return _bytes(value)
+    if status is JsonPreflight.OVERSIZE:return limit+1
+    return _chunked_json_size(value,limit)
+
+
 def _validate_transaction_messages(plan):
     from .messages import FactEvent, Intent, ScheduledTask
     if (not isinstance(plan.add_tasks,list) or not all(isinstance(value,ScheduledTask) for value in plan.add_tasks) or
@@ -214,13 +247,66 @@ def execution_history_usage(execution):
             for name,value in values.items()}
 
 
-def enforce_history_limits(execution,limits):
+def _object_size(count,contents):
+    return contents+2+max(0,count-1)
+
+
+class _HistorySizes:
+    """Keep exact JSON lengths for the owned, copy-on-write ledgers."""
+
+    def __init__(self):
+        self._messages=None
+        self._requests={}
+
+    def messages(self,rows,parent):
+        previous=self._messages
+        if previous is not None and rows is previous[0]:return previous[1]
+        if previous is not None and parent is previous[0]:
+            size,old_count=previous[1],len(parent)
+            added=sum(_bytes(key)+1+_bytes(text)
+                      for key,text in islice(rows.items(),old_count,None))
+            size+=added+max(0,len(rows)-1)-max(0,old_count-1)
+        else:size=_bytes(rows)
+        self._messages=(rows,size)
+        return size
+
+    def requests(self,rows):
+        latest={};total=0
+        for pid,records in rows.items():
+            before=self._requests.get(pid)
+            if before is not None and records is before[0]:
+                latest[pid]=before
+                total+=before[1]
+                continue
+            if len(records)<=16:
+                sizes={};size=_bytes(pid)+1+_bytes(records)
+            else:
+                old_rows,_,old_sizes=before if before is not None else ({},0,{})
+                sizes={key:(old_sizes[key] if record is old_rows.get(key) and key in old_sizes else
+                            _bytes(key)+1+_bytes(record)) for key,record in records.items()}
+                size=_bytes(pid)+1+_object_size(len(records),sum(sizes.values()))
+            latest[pid]=(records,size,sizes)
+            total+=size
+        self._requests=latest
+        return _object_size(len(rows),total)
+
+
+def enforce_history_limits(execution,limits,*,_previous=None,_sizes=None,_ledger_parent=None):
     """Reject a candidate that exceeds any separately configured history limit."""
     for name in HISTORY_FIELDS:
         value=_history_value(execution,name)
+        if _previous is not None and value is _history_value(_previous,name):
+            continue
         if _history_count(name,value)>limits[name]['count']:
             raise ValueError(f'L2 {name} history count budget exceeded')
-        if _bytes(value)>limits[name]['utf8_bytes']:
+        if _sizes is not None and name in ('seen_messages','request_records'):
+            try:
+                size=(_sizes.messages(value,_ledger_parent) if name=='seen_messages' else _sizes.requests(value))
+            except UnicodeError:
+                # Preserve the original encoder's position for a malformed string.
+                size=_bytes(value)
+        else:size=_bytes(value)
+        if size>limits[name]['utf8_bytes']:
             raise ValueError(f'L2 {name} history utf8_bytes budget exceeded')
 
 
@@ -246,6 +332,50 @@ def execution_active_usage(state):
     return usage
 
 
+def _active_size_check(name,count,size,limits):
+    if count>limits[name]['count']:
+        raise ValueError(f'L2 {name} active count budget exceeded')
+    if size>limits[name]['utf8_bytes']:
+        raise ValueError(f'L2 {name} active utf8_bytes budget exceeded')
+
+
+def cached_active_sizes(state,limits,ground_units,previous,*,_account=True):
+    """Check live limits on validated, engine-owned copy-on-write JSON."""
+    execution=state['execution']; entities=state['entities']
+    if _account and not geometry_budget_allows(3*len(entities),since=3):return None
+    old_sizes,old_entities,old_rows,old_totals,old_units=({},None,{},None,0) if previous is None else previous
+    sizes={}
+    for name in ('pending_tasks','pending_intents','pending_requests','round'):
+        value=execution[name]
+        count=_active_count(name,value)
+        old=old_sizes.get(name)
+        # Keep the count check before encoding an over-capacity value.
+        _active_size_check(name,count,0,limits)
+        size=old[1] if old is not None and old[0] is value else _bytes(value)
+        _active_size_check(name,count,size,limits)
+        sizes[name]=(value,size)
+    if entities is old_entities:
+        rows,totals,units=old_rows,old_totals,old_units
+    else:
+        rows={}; totals={kind:[0,0] for kind in _ENTITY_KINDS.values()}; units=0
+        for key,row in entities.items():
+            old=old_rows.get(key)
+            try:size=old[1] if old is not None and old[0] is row else _bytes(key)+1+_bytes(row)
+            except (TypeError,ValueError,OverflowError):return None
+            rows[key]=(row,size)
+            total=totals[row['kind']]; total[0]+=1;total[1]+=size
+            if row['kind']=='ground_item':units+=row['quantity']
+    for name,kind in _ENTITY_KINDS.items():
+        if _account:charge_visits('capacity_entity_scans',len(entities),since=3)
+        count,size=totals[kind]
+        _active_size_check(name,count,size+2+max(0,count-1),limits)
+    count=len(entities)
+    _active_size_check('entities',count,sum(value[1] for value in totals.values())+2+max(0,count-1),limits)
+    if units>ground_units:
+        raise ValueError('L2 ground_units active count budget exceeded')
+    return sizes,entities,rows,totals,units
+
+
 def enforce_active_limits(state,limits,ground_units):
     """Reject a candidate exceeding any independent live-state capacity."""
     ground_count=0
@@ -260,13 +390,15 @@ def enforce_active_limits(state,limits,ground_units):
         raise ValueError('L2 ground_units active count budget exceeded')
 
 
-def _pending_feedback_payloads(state,counts):
+def _pending_feedback_payloads(state,counts,*,_events=None,_index=None):
     """Reconstruct the next publishable feedback for byte accounting only."""
     from bedwars_arena.interfaces.l2_feedback import public_reason
     from bedwars_arena.interfaces.l2_observations import _feedback, _feedback_context
     execution=state['execution'];current=execution['round'];tick=state['tick']
     if current is not None and current['observed_tick']==tick:
-        round_ids={name for name,at in execution['round_history'].items() if at==tick}
+        history=execution['round_history']
+        round_ids=({name for name,at in history.items() if at==tick} if _index is None else
+                   set(_index.round_ids(history,tick)))
         payloads={pid:{'request_results':[],
             'packet_errors':[{'reason':public_reason(error['reason']),'decision_round_id':error.get('decision_round_id')}
                 for error in execution['packet_errors'].get(pid,[]) if isinstance(error,dict) and
@@ -275,21 +407,22 @@ def _pending_feedback_payloads(state,counts):
     else:
         name='capacity-audit'
         while name in execution['round_history']: name+='-x'
-        context=_feedback_context(state,name)
-        payloads={pid:_feedback(state,pid,name,context=context,_enforce_budget=False) for pid in state['players']}
+        context=_feedback_context(state,name,_events=_events,_index=_index)
+        payloads={pid:_feedback(state,pid,name,context=context,_enforce_budget=False,_index=_index)
+                  for pid in state['players']}
     if any(sum(map(len,payload.values()))!=counts[pid] for pid,payload in payloads.items()):
         raise ValueError('Pending feedback accounting does not match the observation window')
     return payloads
 
 
-def pending_feedback_utf8_sizes(state,*,now=None,counts=None):
+def pending_feedback_utf8_sizes(state,*,now=None,counts=None,_events=None,_index=None):
     """Measure the public feedback due at the current transactional cursor."""
     if now is None: now=state['execution']['cursor']['tick']
     if counts is None: counts=pending_feedback_counts(state,now=now)
     # A transaction may already be processing t+1 while state.tick remains t.
     # Project only its tick for the observation window; never mutate the state.
     projected=state if state['tick']==now else {**state,'tick':now}
-    payloads=_pending_feedback_payloads(projected,counts)
+    payloads=_pending_feedback_payloads(projected,counts,_events=_events,_index=_index)
     return {pid:_bytes(payload) for pid,payload in payloads.items()}
 
 

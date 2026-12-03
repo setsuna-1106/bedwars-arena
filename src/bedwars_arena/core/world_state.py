@@ -46,7 +46,7 @@ def definition_ref(definitions: L1Definitions) -> dict:
 def _package_code_hash() -> str:
     root=Path(__file__).resolve().parent.parent
     digest=sha256()
-    files=sorted(path for path in root.rglob('*') if path.is_file() and path.suffix in ('.py','.json'))
+    files=sorted(path for path in root.rglob('*') if path.is_file() and path.suffix in ('.py','.json','.rs'))
     for path in files:
         name=path.relative_to(root).as_posix().encode('utf-8')
         content=path.read_bytes()

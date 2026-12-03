@@ -1,0 +1,835 @@
+//! CPython object kernels. Python supplies stable C-API function pointers and
+//! holds the GIL throughout each call. No Python object layout is assumed.
+
+use std::collections::HashMap;
+use std::ffi::c_void;
+use std::io::Write;
+use std::ptr::{null_mut, NonNull};
+
+type Object = *mut c_void;
+
+#[repr(C)]
+pub struct PythonApi {
+    object_type: unsafe extern "C" fn(Object) -> Object,
+    inc_ref: unsafe extern "C" fn(Object),
+    dec_ref: unsafe extern "C" fn(Object),
+    dict_copy: unsafe extern "C" fn(Object) -> Object,
+    dict_next: unsafe extern "C" fn(Object, *mut isize, *mut Object, *mut Object) -> i32,
+    dict_set: unsafe extern "C" fn(Object, Object, Object) -> i32,
+    dict_size: unsafe extern "C" fn(Object) -> isize,
+    list_slice: unsafe extern "C" fn(Object, isize, isize) -> Object,
+    list_size: unsafe extern "C" fn(Object) -> isize,
+    list_get: unsafe extern "C" fn(Object, isize) -> Object,
+    list_set: unsafe extern "C" fn(Object, isize, Object) -> i32,
+    str_len: unsafe extern "C" fn(Object) -> isize,
+    long_value: unsafe extern "C" fn(Object, *mut i32) -> i64,
+    dict_get: unsafe extern "C" fn(Object, Object) -> Object,
+    bytes_new: unsafe extern "C" fn(*const u8, isize) -> Object,
+    float_value: unsafe extern "C" fn(Object) -> f64,
+    str_utf8: unsafe extern "C" fn(Object, *mut isize) -> *const u8,
+    clear_error: unsafe extern "C" fn(),
+    object_repr: unsafe extern "C" fn(Object) -> Object,
+    set_add: unsafe extern "C" fn(Object, Object) -> i32,
+    dict_type: Object,
+    list_type: Object,
+    str_type: Object,
+    int_type: Object,
+    float_type: Object,
+    bool_type: Object,
+    none: Object,
+}
+
+// Own a newly returned or explicitly retained reference, including across
+// recursive calls. Incomplete output is discarded when a kernel declines.
+struct Owned<'a> {
+    api: &'a PythonApi,
+    ptr: NonNull<c_void>,
+}
+
+impl<'a> Owned<'a> {
+    fn new(api: &'a PythonApi, pointer: Object) -> Option<Self> {
+        Some(Self {
+            api,
+            ptr: NonNull::new(pointer)?,
+        })
+    }
+
+    fn retain(api: &'a PythonApi, pointer: Object) -> Option<Self> {
+        let owned = Self::new(api, pointer)?;
+        unsafe { (api.inc_ref)(pointer) };
+        Some(owned)
+    }
+
+    fn as_ptr(&self) -> Object {
+        self.ptr.as_ptr()
+    }
+
+    fn into_ptr(self) -> Object {
+        let pointer = self.as_ptr();
+        std::mem::forget(self);
+        pointer
+    }
+}
+
+impl Drop for Owned<'_> {
+    fn drop(&mut self) {
+        unsafe { (self.api.dec_ref)(self.as_ptr()) };
+    }
+}
+
+enum Kind {
+    Dict,
+    List,
+    Str,
+    Int,
+    Float,
+    Singleton,
+}
+
+impl PythonApi {
+    // The caller keeps the exact string alive for the lifetime of the view.
+    unsafe fn utf8(&self, value: Object) -> Option<&[u8]> {
+        let mut size = 0;
+        let bytes = unsafe { (self.str_utf8)(value, &mut size) };
+        if bytes.is_null() {
+            // A lone surrogate cannot be exposed as UTF-8. Leave canonical
+            // encoding and its original error ordering to the Python caller.
+            unsafe { (self.clear_error)() };
+            return None;
+        }
+        Some(unsafe { std::slice::from_raw_parts(bytes, size as usize) })
+    }
+
+    fn kind(&self, value: Object) -> Option<Kind> {
+        if value.is_null() {
+            return None;
+        }
+        if value == self.none {
+            return Some(Kind::Singleton);
+        }
+        let ty = Owned::new(self, unsafe { (self.object_type)(value) })?;
+        let ptr = ty.as_ptr();
+        if ptr == self.dict_type {
+            Some(Kind::Dict)
+        } else if ptr == self.list_type {
+            Some(Kind::List)
+        } else if ptr == self.str_type {
+            Some(Kind::Str)
+        } else if ptr == self.int_type {
+            Some(Kind::Int)
+        } else if ptr == self.float_type {
+            Some(Kind::Float)
+        } else if ptr == self.bool_type {
+            Some(Kind::Singleton)
+        } else {
+            None
+        }
+    }
+}
+
+const MAX_DEPTH: usize = 128;
+const MAX_SAFE_INTEGER: i64 = (1 << 53) - 1;
+
+fn plain_state_json(api: &PythonApi, value: Object, previous: Object, depth: usize) -> bool {
+    if value == previous {
+        return true;
+    }
+    match api.kind(value) {
+        Some(Kind::Str | Kind::Singleton) => true,
+        Some(Kind::Int) => {
+            let mut overflow = 0;
+            let number = unsafe { (api.long_value)(value, &mut overflow) };
+            overflow == 0 && (-MAX_SAFE_INTEGER..=MAX_SAFE_INTEGER).contains(&number)
+        }
+        Some(Kind::Float) => unsafe { (api.float_value)(value) }.is_finite(),
+        Some(Kind::List) if depth < MAX_DEPTH => {
+            let len = unsafe { (api.list_size)(value) };
+            (0..len).all(|index| {
+                let child = unsafe { (api.list_get)(value, index) };
+                plain_state_json(api, child, null_mut(), depth + 1)
+            })
+        }
+        Some(Kind::Dict) if depth < MAX_DEPTH => {
+            let compare = matches!(api.kind(previous), Some(Kind::Dict));
+            let (mut pos, mut key, mut child) = (0, null_mut(), null_mut());
+            while unsafe { (api.dict_next)(value, &mut pos, &mut key, &mut child) } != 0 {
+                if !matches!(api.kind(key), Some(Kind::Str)) {
+                    return false;
+                }
+                let prior = if compare {
+                    unsafe { (api.dict_get)(previous, key) }
+                } else {
+                    null_mut()
+                };
+                if !plain_state_json(api, child, prior, depth + 1) {
+                    return false;
+                }
+            }
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Recognize exact JSON scalars and containers within the state validator's
+/// safe range. False leaves canonical validation and error reporting to Python.
+///
+/// # Safety
+/// The GIL is held, the API and object pointers are valid, and a non-None
+/// previous tree is validated, engine-owned plain JSON at the same depth.
+#[no_mangle]
+pub unsafe extern "C" fn bedwars_l2_plain_state_json(
+    api: *const PythonApi,
+    value: Object,
+    previous: Object,
+) -> i32 {
+    let api = unsafe { &*api };
+    i32::from(plain_state_json(api, value, previous, 0))
+}
+
+#[repr(C)]
+pub struct CellKeys {
+    cells: Object,
+    x: Object,
+    z: Object,
+    ground: Object,
+    wall: Object,
+    bed: Object,
+    material: Object,
+    original: Object,
+    bed_codes: Object,
+}
+
+fn copy_value<'a>(
+    api: &'a PythonApi,
+    value: Object,
+    depth: usize,
+    memo: &mut HashMap<Object, Option<Owned<'a>>>,
+    fast_cells: Option<(Object, &CellKeys)>,
+) -> Option<Owned<'a>> {
+    let kind = api.kind(value)?;
+    if !matches!(kind, Kind::Dict | Kind::List) {
+        return Owned::retain(api, value);
+    }
+    if let Some(previous) = memo.get(&value) {
+        // An unfinished node signals a cycle. Python handles deepcopy's
+        // cycle semantics. Completed nodes preserve repeated references.
+        return Owned::retain(api, previous.as_ref()?.as_ptr());
+    }
+    if depth >= MAX_DEPTH {
+        return None;
+    }
+    memo.try_reserve(1).ok()?;
+    memo.insert(value, None);
+    let result = if let Some((pointer, keys)) = fast_cells.filter(|(pointer, _)| *pointer == value)
+    {
+        clone_cells(api, keys, pointer)?
+    } else if matches!(kind, Kind::Dict) {
+        let copy = Owned::new(api, unsafe { (api.dict_copy)(value) })?;
+        let (mut pos, mut key, mut child) = (0, null_mut(), null_mut());
+        // Walk a private shallow copy. Updating its values preserves the key
+        // set and keeps untouched children alive while allocations take place.
+        while unsafe { (api.dict_next)(copy.as_ptr(), &mut pos, &mut key, &mut child) } != 0 {
+            if !matches!(api.kind(key), Some(Kind::Str)) {
+                return None;
+            }
+            let cloned = copy_value(api, child, depth + 1, memo, fast_cells)?;
+            if cloned.as_ptr() != child
+                && unsafe { (api.dict_set)(copy.as_ptr(), key, cloned.as_ptr()) } != 0
+            {
+                return None;
+            }
+        }
+        copy
+    } else {
+        let len = unsafe { (api.list_size)(value) };
+        let copy = Owned::new(api, unsafe { (api.list_slice)(value, 0, len) })?;
+        for index in 0..len {
+            let child = unsafe { (api.list_get)(copy.as_ptr(), index) };
+            let cloned = copy_value(api, child, depth + 1, memo, fast_cells)?;
+            if cloned.as_ptr() != child
+                && unsafe { (api.list_set)(copy.as_ptr(), index, cloned.into_ptr()) } != 0
+            {
+                return None;
+            }
+        }
+        copy
+    };
+    memo.insert(value, Owned::retain(api, result.as_ptr()));
+    Some(result)
+}
+
+/// Copy an exact dict/list/scalar graph into output[0]. Return 0 for the
+/// Python deepcopy fallback, or 1 when the copy is complete.
+///
+/// # Safety
+/// The caller holds the GIL and supplies a valid API table, a live object and
+/// a private one-element exact list. The input graph is stable for this call.
+#[no_mangle]
+pub unsafe extern "C" fn bedwars_l2_copy_json(
+    api: *const PythonApi,
+    value: Object,
+    output: Object,
+) -> i32 {
+    let api = unsafe { &*api };
+    let Some(copy) = copy_value(api, value, 0, &mut HashMap::new(), None) else {
+        return 0;
+    };
+    // PyList_SetItem takes ownership of the new reference.
+    i32::from(unsafe { (api.list_set)(output, 0, copy.into_ptr()) } == 0)
+}
+
+fn clone_cells<'a>(api: &'a PythonApi, keys: &CellKeys, cells: Object) -> Option<Owned<'a>> {
+    let len = unsafe { (api.list_size)(cells) };
+    let output = Owned::new(api, unsafe { (api.list_slice)(cells, 0, len) })?;
+    for index in 0..len {
+        let cell = unsafe { (api.list_get)(output.as_ptr(), index) };
+        let copy = Owned::new(api, unsafe { (api.dict_copy)(cell) })?;
+        for key in [keys.ground, keys.wall] {
+            let block = unsafe { (api.dict_get)(copy.as_ptr(), key) };
+            if block.is_null() {
+                return None;
+            }
+            if block != api.none {
+                let block = Owned::new(api, unsafe { (api.dict_copy)(block) })?;
+                if unsafe { (api.dict_set)(copy.as_ptr(), key, block.as_ptr()) } != 0 {
+                    return None;
+                }
+            }
+        }
+        if unsafe { (api.list_set)(output.as_ptr(), index, copy.into_ptr()) } != 0 {
+            return None;
+        }
+    }
+    Some(output)
+}
+
+/// Detach an engine-authored projection. The visible cell, wall and ground
+/// objects are distinct and contain only the fixed shape of the L2 protocol.
+/// # Safety
+/// The GIL is held, object/API pointers are valid, `value` is a live L2 frame
+/// projection and `output` is a private one-element exact list.
+#[no_mangle]
+pub unsafe extern "C" fn bedwars_l2_copy_projection(
+    api: *const PythonApi,
+    keys: *const CellKeys,
+    value: Object,
+    output: Object,
+) -> i32 {
+    let (api, keys) = unsafe { (&*api, &*keys) };
+    let cells = unsafe { (api.dict_get)(value, keys.cells) };
+    let Some(copy) = copy_value(api, value, 0, &mut HashMap::new(), Some((cells, keys))) else {
+        return 0;
+    };
+    i32::from(unsafe { (api.list_set)(output, 0, copy.into_ptr()) } == 0)
+}
+
+const CELL_LIMIT: i32 = 120;
+const SIDE: usize = 2 * CELL_LIMIT as usize + 1;
+
+fn grid_coordinate(api: &PythonApi, value: Object) -> Option<i32> {
+    if !matches!(api.kind(value), Some(Kind::Int)) {
+        return None;
+    }
+    let mut overflow = 0;
+    let value = unsafe { (api.long_value)(value, &mut overflow) };
+    (overflow == 0 && (-(CELL_LIMIT as i64)..=CELL_LIMIT as i64).contains(&value))
+        .then_some(value as i32)
+}
+
+fn cell_list_length(api: &PythonApi, cells: Object) -> Option<isize> {
+    if !matches!(api.kind(cells), Some(Kind::List)) {
+        return None;
+    }
+    let length = unsafe { (api.list_size)(cells) };
+    (0..=14_400).contains(&length).then_some(length)
+}
+
+fn read_cell(api: &PythonApi, keys: &CellKeys, cell: Object) -> Option<([i32; 2], [Object; 3])> {
+    if !matches!(api.kind(cell), Some(Kind::Dict)) {
+        return None;
+    }
+    let get = |key| unsafe { (api.dict_get)(cell, key) };
+    let x = grid_coordinate(api, get(keys.x))?;
+    let z = grid_coordinate(api, get(keys.z))?;
+    let content = [get(keys.ground), get(keys.wall), get(keys.bed)];
+    content
+        .iter()
+        .all(|value| !value.is_null())
+        .then_some(([x, z], content))
+}
+
+fn encode_static_cells(api: &PythonApi, keys: &CellKeys, cells: Object) -> Option<Vec<u8>> {
+    let len = cell_list_length(api, cells)?;
+    let mut output = Vec::with_capacity(64 * len as usize + 2);
+    output.push(b'[');
+    for index in 0..len {
+        let cell = unsafe { (api.list_get)(cells, index) };
+        let ([x, z], [ground, wall, bed]) = read_cell(api, keys, cell)?;
+        if wall != api.none || unsafe { (api.dict_size)(cell) } != 5 {
+            return None;
+        }
+        let ground = if ground == api.none {
+            "null"
+        } else {
+            if !matches!(api.kind(ground), Some(Kind::Dict))
+                || unsafe { (api.dict_size)(ground) } != 1
+                || unsafe { (api.dict_get)(ground, keys.material) } != keys.original
+            {
+                return None;
+            }
+            r#"{"material":"original"}"#
+        };
+        let bed = if bed == api.none {
+            "null"
+        } else {
+            if !matches!(api.kind(bed), Some(Kind::Str)) {
+                return None;
+            }
+            let code = unsafe { (api.dict_get)(keys.bed_codes, bed) };
+            match grid_coordinate(api, code)? {
+                1 => r#""red""#,
+                2 => r#""blue""#,
+                3 => r#""green""#,
+                4 => r#""yellow""#,
+                _ => return None,
+            }
+        };
+        if index != 0 {
+            output.push(b',');
+        }
+        write!(
+            &mut output,
+            r#"{{"bed":{bed},"ground":{ground},"wall":null,"x":{x},"z":{z}}}"#
+        )
+        .ok()?;
+    }
+    output.push(b']');
+    Some(output)
+}
+
+/// Encode validated, static cell records in canonical JSON field order.
+/// # Safety
+/// The GIL is held, all pointers are valid and `output` is a private
+/// one-element exact list.
+#[no_mangle]
+pub unsafe extern "C" fn bedwars_l2_encode_static_cells(
+    api: *const PythonApi,
+    keys: *const CellKeys,
+    cells: Object,
+    output: Object,
+) -> i32 {
+    let (api, keys) = unsafe { (&*api, &*keys) };
+    let Some(bytes) = encode_static_cells(api, keys, cells) else {
+        return 0;
+    };
+    let Some(value) = Owned::new(api, unsafe {
+        (api.bytes_new)(bytes.as_ptr(), bytes.len() as isize)
+    }) else {
+        return 0;
+    };
+    i32::from(unsafe { (api.list_set)(output, 0, value.into_ptr()) } == 0)
+}
+
+fn cell_index([x, z]: [i32; 2]) -> Option<usize> {
+    let range = -CELL_LIMIT..=CELL_LIMIT;
+    if !range.contains(&x) || !range.contains(&z) {
+        return None;
+    }
+    Some((x + CELL_LIMIT) as usize * SIDE + (z + CELL_LIMIT) as usize)
+}
+
+fn route_step(mut walkable: Vec<bool>, start: [i32; 2], [x, z]: [f64; 2]) -> Option<[i32; 2]> {
+    let index = cell_index(start)?;
+    if !walkable[index] {
+        return None;
+    }
+    walkable[index] = false;
+    let mut queue = vec![(start, start, 0)];
+    let mut best = (f64::INFINITY, 0, start);
+    let mut direction = start;
+    let mut index = 0;
+    while index < queue.len() {
+        let ([cx, cz], first, depth) = queue[index];
+        index += 1;
+        let dx = f64::from(cx) + 0.5 - x;
+        let dz = f64::from(cz) + 0.5 - z;
+        let rank = (dx * dx + dz * dz, depth, [cx, cz]);
+        if rank < best {
+            best = rank;
+            direction = first;
+        }
+        for neighbor in [[cx, cz - 1], [cx + 1, cz], [cx, cz + 1], [cx - 1, cz]] {
+            let Some(index) = cell_index(neighbor) else {
+                continue;
+            };
+            if walkable[index] {
+                walkable[index] = false;
+                queue.push((
+                    neighbor,
+                    if depth == 0 { neighbor } else { first },
+                    depth + 1,
+                ));
+            }
+        }
+    }
+    Some(direction)
+}
+
+/// Find the first visible route step with the same breadth-first and ranking
+/// order as the Python script. Half-cell targets have exact squared distances.
+/// # Safety
+/// The GIL is held, all pointers are valid and `output` is writable for one
+/// 2-D point. The two target coordinates are bounded multiples of one half.
+#[no_mangle]
+pub unsafe extern "C" fn bedwars_l2_visible_route(
+    api: *const PythonApi,
+    keys: *const CellKeys,
+    cells: Object,
+    sx: i32,
+    sz: i32,
+    x: f64,
+    z: f64,
+    output: *mut [i32; 2],
+) -> i32 {
+    let (api, keys) = unsafe { (&*api, &*keys) };
+    let Some(len) = cell_list_length(api, cells) else {
+        return 0;
+    };
+    let mut walkable = vec![false; SIDE * SIDE];
+    for index in 0..len {
+        let cell = unsafe { (api.list_get)(cells, index) };
+        let Some((point, [ground, wall, bed])) = read_cell(api, keys, cell) else {
+            return 0;
+        };
+        let Some(index) = cell_index(point) else {
+            return 0;
+        };
+        walkable[index] = ground != api.none && wall == api.none && bed == api.none;
+    }
+    let Some(step) = route_step(walkable, [sx, sz], [x, z]) else {
+        return 1;
+    };
+    unsafe { output.write(step) };
+    2
+}
+
+#[repr(C)]
+pub struct TerrainKeys {
+    instance_id: Object,
+    kind: Object,
+}
+
+fn terrain_axis(text: &str) -> Option<i32> {
+    let digits = text.strip_prefix('-').unwrap_or(text).as_bytes();
+    if digits.first() == Some(&b'0') && text != "0" {
+        return None;
+    }
+    if !digits.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    text.parse().ok()
+}
+
+fn terrain_cell(bytes: &[u8], [left, right, bottom, top]: [i32; 4]) -> Option<bool> {
+    let mut parts = std::str::from_utf8(bytes).ok()?.split(',');
+    let x = terrain_axis(parts.next()?)?;
+    let ground = match parts.next()? {
+        "-1" => true,
+        "0" => false,
+        _ => return None,
+    };
+    let z = terrain_axis(parts.next()?)?;
+    (parts.next().is_none() && left <= x && x < right && bottom <= z && z < top)
+        .then_some(ground)
+}
+
+fn terrain_id(bytes: &[u8], next_id: u64) -> bool {
+    let [b'i', digits @ ..] = bytes else {
+        return false;
+    };
+    if digits.len() != 16 {
+        return false;
+    }
+    let mut value = 0;
+    for digit in digits {
+        let nibble = match digit {
+            b'0'..=b'9' => digit - b'0',
+            b'a'..=b'f' => digit - b'a' + 10,
+            _ => return false,
+        };
+        value = (value << 4) | u64::from(nibble);
+    }
+    value < next_id
+}
+
+/// Collect valid original and placed blocks. Python handles declined inputs
+/// to retain per-cell diagnostics and charges the original visits on success.
+///
+/// # Safety
+/// The caller holds the GIL, supplies valid pointers, and has checked that
+/// terrain is an exact dict tree of plain JSON. The output set and list are
+/// fresh, exact built-in containers and originals is an exact dict.
+#[no_mangle]
+pub unsafe extern "C" fn bedwars_l2_scan_terrain(
+    api: *const PythonApi,
+    keys: *const TerrainKeys,
+    terrain: Object,
+    originals: Object,
+    bounds: *const [i32; 4],
+    next_id: u64,
+    ids: Object,
+    placed: Object,
+) -> i32 {
+    let (api, keys, bounds) = unsafe { (&*api, &*keys, *bounds) };
+    let mut original_count = 0;
+    let mut placed_count = 0;
+    let placed_size = unsafe { (api.list_size)(placed) };
+    let (mut pos, mut key, mut block) = (0, null_mut(), null_mut());
+    while unsafe { (api.dict_next)(terrain, &mut pos, &mut key, &mut block) } != 0 {
+        let Some(ground) = (unsafe { api.utf8(key) }).and_then(|bytes| terrain_cell(bytes, bounds))
+        else {
+            return 0;
+        };
+        if !matches!(api.kind(block), Some(Kind::Dict)) || unsafe { (api.dict_size)(block) } != 2 {
+            return 0;
+        }
+        let (id, material) = unsafe {
+            ((api.dict_get)(block, keys.instance_id), (api.dict_get)(block, keys.kind))
+        };
+        if !matches!(api.kind(id), Some(Kind::Str))
+            || !matches!(api.kind(material), Some(Kind::Str))
+            || !unsafe { api.utf8(id) }.is_some_and(|bytes| terrain_id(bytes, next_id))
+        {
+            return 0;
+        }
+        match unsafe { api.utf8(material) } {
+            Some(b"original") if ground && !unsafe { (api.dict_get)(originals, key) }.is_null() => {
+                original_count += 1;
+            }
+            Some(b"wool" | b"wood" | b"end_stone") if placed_count < placed_size => {
+                unsafe { (api.inc_ref)(key) };
+                if unsafe { (api.list_set)(placed, placed_count, key) } != 0 {
+                    return 0;
+                }
+                placed_count += 1;
+            }
+            _ => return 0,
+        }
+        if unsafe { (api.set_add)(ids, id) } != 0 {
+            return 0;
+        }
+    }
+    i32::from(original_count == unsafe { (api.dict_size)(originals) } && placed_count == placed_size)
+}
+
+#[repr(i32)]
+enum Preflight {
+    Fallback = 0,
+    Oversize = 1,
+    Encode = 2,
+    Stream = 3,
+}
+
+struct ByteBounds {
+    remaining: i64,
+    fast_remaining: i64,
+}
+
+impl ByteBounds {
+    fn visit(
+        &mut self,
+        api: &PythonApi,
+        value: Object,
+        parents: &mut Vec<Object>,
+    ) -> Result<(), Preflight> {
+        let kind = api.kind(value).ok_or(Preflight::Fallback)?;
+        match kind {
+            Kind::Dict | Kind::List => {
+                let dict = matches!(kind, Kind::Dict);
+                let size = if dict {
+                    unsafe { (api.dict_size)(value) }
+                } else {
+                    unsafe { (api.list_size)(value) }
+                } as i64;
+                self.remaining -= 2;
+                if self.remaining < size.saturating_mul(if dict { 2 } else { 1 }) {
+                    return Err(Preflight::Oversize);
+                }
+                self.fast_remaining = self.fast_remaining.saturating_sub(
+                    size.saturating_mul(if dict { 3 } else { 1 })
+                        .saturating_add(2),
+                );
+                if parents.len() >= MAX_DEPTH || parents.contains(&value) {
+                    return Err(Preflight::Fallback);
+                }
+                parents.push(value);
+                if dict {
+                    let (mut pos, mut key, mut child) = (0, null_mut(), null_mut());
+                    while unsafe { (api.dict_next)(value, &mut pos, &mut key, &mut child) } != 0 {
+                        if !matches!(api.kind(key), Some(Kind::Str)) {
+                            return Err(Preflight::Fallback);
+                        }
+                        self.string(api, key)?;
+                        self.visit(api, child, parents)?;
+                    }
+                } else {
+                    for index in 0..size as isize {
+                        let child = unsafe { (api.list_get)(value, index) };
+                        self.visit(api, child, parents)?;
+                    }
+                }
+                parents.pop();
+            }
+            Kind::Str => self.string(api, value)?,
+            Kind::Int | Kind::Float | Kind::Singleton => {
+                let upper = match kind {
+                    Kind::Int => {
+                        let mut overflow = 0;
+                        let integer = unsafe { (api.long_value)(value, &mut overflow) };
+                        if overflow != 0 {
+                            return Err(Preflight::Fallback);
+                        }
+                        let bits = i64::from(64 - integer.unsigned_abs().leading_zeros());
+                        bits * 30103 / 100000 + 2
+                    }
+                    Kind::Float => 32,
+                    _ => 5,
+                };
+                self.remaining -= 1;
+                self.fast_remaining = self.fast_remaining.saturating_sub(upper);
+                if self.remaining < 0 {
+                    return Err(Preflight::Oversize);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn string(&mut self, api: &PythonApi, value: Object) -> Result<(), Preflight> {
+        let len = unsafe { (api.str_len)(value) } as i64;
+        self.remaining = self.remaining.saturating_sub(len.saturating_add(2));
+        self.fast_remaining = self
+            .fast_remaining
+            .saturating_sub(len.saturating_mul(6).saturating_add(2));
+        if self.remaining < 0 {
+            return Err(Preflight::Oversize);
+        }
+        Ok(())
+    }
+}
+
+/// Compute the same preflight bounds as Python. Actual encoding and errors
+/// involving unusual values stay with the original encoder.
+///
+/// # Safety
+/// The caller holds the GIL and supplies a valid API table and a live object.
+#[no_mangle]
+pub unsafe extern "C" fn bedwars_l2_json_preflight(
+    api: *const PythonApi,
+    value: Object,
+    limit: i64,
+) -> i32 {
+    if limit < 0 {
+        return Preflight::Fallback as i32;
+    }
+    let api = unsafe { &*api };
+    let mut bounds = ByteBounds {
+        remaining: limit,
+        fast_remaining: 2 * 1024 * 1024,
+    };
+    match bounds.visit(api, value, &mut Vec::new()) {
+        Err(result) => result as i32,
+        Ok(()) if bounds.fast_remaining >= 0 => Preflight::Encode as i32,
+        Ok(()) => Preflight::Stream as i32,
+    }
+}
+
+fn json_string_size(api: &PythonApi, value: Object) -> Option<usize> {
+    // CPython can retain a second copy of non-ASCII text as a UTF-8 cache.
+    // Let Python handle unusually large strings without growing that cache.
+    if unsafe { (api.str_len)(value) } > 32768 {
+        return None;
+    }
+    let utf8 = unsafe { api.utf8(value) }?;
+    let escaping: usize = utf8
+        .iter()
+        .map(|byte| match byte {
+            b'"' | b'\\' | 8 | 9 | 10 | 12 | 13 => 1,
+            0..=31 => 5,
+            _ => 0,
+        })
+        .sum();
+    utf8.len().checked_add(escaping)?.checked_add(2)
+}
+
+fn json_utf8_size(api: &PythonApi, value: Object, depth: usize) -> Option<usize> {
+    match api.kind(value)? {
+        Kind::Dict if depth < MAX_DEPTH => {
+            let len = unsafe { (api.dict_size)(value) } as usize;
+            let mut size = len.checked_add(len.saturating_sub(1))?.checked_add(2)?;
+            let (mut pos, mut key, mut child) = (0, null_mut(), null_mut());
+            while unsafe { (api.dict_next)(value, &mut pos, &mut key, &mut child) } != 0 {
+                if !matches!(api.kind(key), Some(Kind::Str)) {
+                    return None;
+                }
+                size = size.checked_add(json_string_size(api, key)?)?;
+                size = size.checked_add(json_utf8_size(api, child, depth + 1)?)?;
+            }
+            Some(size)
+        }
+        Kind::List if depth < MAX_DEPTH => {
+            let len = unsafe { (api.list_size)(value) };
+            let mut size = (len as usize).saturating_sub(1).checked_add(2)?;
+            for index in 0..len {
+                let child = unsafe { (api.list_get)(value, index) };
+                size = size.checked_add(json_utf8_size(api, child, depth + 1)?)?;
+            }
+            Some(size)
+        }
+        Kind::Str => json_string_size(api, value),
+        Kind::Int => {
+            let mut overflow = 0;
+            let integer = unsafe { (api.long_value)(value, &mut overflow) };
+            let digits = integer.unsigned_abs().checked_ilog10().unwrap_or(0) as usize + 1;
+            (overflow == 0).then_some(digits + usize::from(integer < 0))
+        }
+        Kind::Float => {
+            if !unsafe { (api.float_value)(value) }.is_finite() {
+                return None;
+            }
+            // The stdlib JSON encoder formats finite floats using the same
+            // CPython repr, including decimal points on integer-valued floats.
+            let repr = unsafe { (api.object_repr)(value) };
+            let Some(repr) = Owned::new(api, repr) else {
+                unsafe { (api.clear_error)() };
+                return None;
+            };
+            Some(unsafe { (api.str_len)(repr.as_ptr()) } as usize)
+        }
+        Kind::Singleton => {
+            if value == api.none {
+                return Some(4);
+            }
+            let mut overflow = 0;
+            let is_true = unsafe { (api.long_value)(value, &mut overflow) } == 1;
+            Some(if is_true { 4 } else { 5 })
+        }
+        Kind::Dict | Kind::List => None,
+    }
+}
+
+/// Count compact JSON bytes with non-ASCII text written as UTF-8.
+/// The length is independent of object-key order for exact string keys.
+///
+/// # Safety
+/// The caller holds the GIL and supplies a valid API table and a live object.
+#[no_mangle]
+pub unsafe extern "C" fn bedwars_l2_json_utf8_size(
+    api: *const PythonApi,
+    value: Object,
+) -> isize {
+    json_utf8_size(unsafe { &*api }, value, 0)
+        .and_then(|size| isize::try_from(size).ok())
+        .unwrap_or(-1)
+}

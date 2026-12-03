@@ -103,11 +103,16 @@ def _open_axis_interval(start: float, delta: float, low: float, high: float):
 
 def segment_enters_interior(start: Vec2, end: Vec2, box: AABB) -> bool:
     """Endpoints and edges alone do not occlude; any interior segment does."""
-    delta=end-start
+    return _segment_enters_interior(start,end-start,box)
+
+
+def _segment_enters_interior(start: Vec2, delta: Vec2, box: AABB) -> bool:
     ix=_open_axis_interval(start.x,delta.x,box.min_x,box.max_x)
-    iz=_open_axis_interval(start.z,delta.z,box.min_z,box.max_z)
-    if ix is None or iz is None:
+    if ix is None:
         return False
-    enter=max(0.0,ix[0],iz[0])
-    exit=min(1.0,ix[1],iz[1])
-    return enter < exit
+    enter=max(0.0,ix[0])
+    exit=min(1.0,ix[1])
+    if enter >= exit:
+        return False
+    iz=_open_axis_interval(start.z,delta.z,box.min_z,box.max_z)
+    return iz is not None and max(enter,iz[0]) < min(exit,iz[1])

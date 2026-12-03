@@ -1,8 +1,10 @@
 """Internal transaction plans: all state, queue, ID and fact changes commit together."""
+from bisect import insort
 from copy import deepcopy
 from dataclasses import dataclass, field
 
-from .geometry_work import charge, counted
+from ._l2_data_native import copy_l2_json
+from .geometry_work import charge, charge_visits, counted
 from .messages import FactEvent, Intent, ScheduledTask
 from .scheduler import _json
 from .time import integer
@@ -55,12 +57,17 @@ class ChangeSet:
         return fact
 
 
-def schedule(state: dict, task: ScheduledTask, budget: dict) -> bool:
+def _task_order(item):
+    return item['execute_at'],item['phase'],item['source_order'],item['id']
+
+
+def schedule(state: dict, task: ScheduledTask, budget: dict, *, _validated_queue=False) -> bool:
     """Idempotent same-content retry; check closed phase even when the queue is empty."""
     if not isinstance(task, ScheduledTask):
         raise ValueError('Expected ScheduledTask')
     execution = state['execution']
-    encoded = _json(task.to_dict())
+    raw=task.to_dict()
+    encoded = _json(raw)
     previous = execution['seen_messages'].get(task.task_id)
     if previous is not None:
         if previous != encoded:
@@ -74,8 +81,11 @@ def schedule(state: dict, task: ScheduledTask, budget: dict) -> bool:
     if len(execution['seen_messages']) >= budget['seen_messages_and_requests']:
         raise ValueError('Message ledger budget exceeded')
     execution['seen_messages'][task.task_id] = encoded
-    execution['pending_tasks'].append(task.to_dict())
-    execution['pending_tasks'].sort(key=lambda item: ScheduledTask.from_dict(item).key)
+    if _validated_queue:
+        insort(execution['pending_tasks'],raw,key=_task_order)
+    else:
+        execution['pending_tasks'].append(raw)
+        execution['pending_tasks'].sort(key=lambda item: ScheduledTask.from_dict(item).key)
     return True
 
 
@@ -95,19 +105,34 @@ def _fork_internal_candidate(state, plan):
     # containers. Pending tasks and intents are rebuilt below before use.
     if plan.add_tasks or plan.add_intents or plan.facts:
         execution['seen_messages'] = execution['seen_messages'].copy()
-    for key in ('cancelled','pending_deaths','diagnostics'):
-        execution[key] = list(execution[key])
+    for key,changes in (('cancelled',plan.cancel_tasks),('pending_deaths',plan.pending_deaths),
+                        ('diagnostics',plan.diagnostics)):
+        if changes:execution[key]=list(execution[key])
     return candidate
 
 
+def _detach_request_records(old,value):
+    """Detach changed records, retaining rows already owned by the engine."""
+    if type(value) is not dict or any(type(records) is not dict for records in value.values()):
+        return copy_l2_json(value)
+    detached={}
+    for player,records in value.items():
+        prior=old.get(player,{})
+        detached[player]=(records if records is prior else
+                          {key:(entry if entry is prior.get(key) else copy_l2_json(entry))
+                           for key,entry in records.items()})
+    return detached
+
+
 def apply_plan(state: dict, plan: ChangeSet, *, budget: dict, validate,
-               _share_unmodified: bool = False) -> tuple[dict, tuple[FactEvent, ...]]:
+               _share_unmodified: bool = False, _validation_cache=None) -> tuple[dict, tuple[FactEvent, ...]]:
     """Build a candidate, validate it completely, then return it with committed facts.
 
     `state` is never modified, including when validation raises. The caller owns
     publishing the returned candidate and must never expose intermediate ticks.
     The private sharing mode requires engine-owned state that is never mutated
     in place after publication; it must not be exposed as a detached result.
+    Its validation cache can lend results for identical, untouched containers.
     """
     if (not isinstance(plan, ChangeSet) or state['execution']['next_id'] != plan.base_next_id
             or state['execution']['revision'] != plan.base_revision):
@@ -132,11 +157,15 @@ def apply_plan(state: dict, plan: ChangeSet, *, budget: dict, validate,
             raise ValueError('Fact or commit ID was not allocated by this plan')
     candidate = _fork_internal_candidate(state, plan) if _share_unmodified else deepcopy(state)
     execution = candidate['execution']
+    detach=copy_l2_json if _share_unmodified else deepcopy
     allowed_execution = {'pending_requests','request_records','round','round_history','action_outcomes','packet_errors','attributed_beds','pending_deaths'}
     if not isinstance(plan.execution_updates,dict) or plan.execution_updates.keys() - allowed_execution:
         raise ValueError('Invalid execution updates')
     for key,value in plan.execution_updates.items():
-        execution[key] = deepcopy(value)
+        if key=='request_records' and _share_unmodified:
+            execution[key]=_detach_request_records(execution[key],value)
+        else:
+            execution[key]=detach(value)
     for field_name in ('players','teams','generators','containers','entities'):
         updates = getattr(plan, field_name)
         if not isinstance(updates, dict):
@@ -145,24 +174,34 @@ def apply_plan(state: dict, plan: ChangeSet, *, budget: dict, validate,
             if value is None:
                 candidate[field_name].pop(key, None)
             else:
-                candidate[field_name][key] = deepcopy(value)
+                candidate[field_name][key] = detach(value)
     for key, value in plan.terrain.items():
         if value is None:
             candidate['terrain'].pop(key, None)
         else:
             candidate['terrain'][key] = deepcopy(value)
-    pending = {item['id']: item for item in counted(execution['pending_tasks'],'transaction_task_scans',since=3)}
-    if len(set(plan.consume_tasks)) != len(plan.consume_tasks):
-        raise ValueError('Duplicate task consumption')
-    for task_id in plan.consume_tasks:
-        if task_id not in pending:
-            raise ValueError('Cannot consume absent task')
-        item = ScheduledTask.from_dict(pending.pop(task_id))
-        cursor = execution['cursor']
-        if (item.execute_at, item.phase) != (cursor['tick'], cursor['phase']):
-            raise ValueError('Cannot consume task outside its phase')
-    charge('transaction_task_sort_items',len(pending),since=3)
-    execution['pending_tasks'] = sorted(pending.values(), key=lambda item: ScheduledTask.from_dict(item).key)
+    cache = _validation_cache if _share_unmodified else None
+    previous = None if cache is None else cache.json_state
+    tasks = execution['pending_tasks']
+    proven_order=previous is not None and tasks is previous['execution']['pending_tasks']
+    if proven_order and not plan.consume_tasks and not plan.add_tasks:
+        # A validated queue is already ordered and this plan cannot edit it.
+        charge_visits('transaction_task_scans',len(tasks),since=3)
+        charge('transaction_task_sort_items',len(tasks),since=3)
+    else:
+        pending = {item['id']: item for item in counted(tasks,'transaction_task_scans',since=3)}
+        if len(set(plan.consume_tasks)) != len(plan.consume_tasks):
+            raise ValueError('Duplicate task consumption')
+        for task_id in plan.consume_tasks:
+            if task_id not in pending:
+                raise ValueError('Cannot consume absent task')
+            item = ScheduledTask.from_dict(pending.pop(task_id))
+            cursor = execution['cursor']
+            if (item.execute_at, item.phase) != (cursor['tick'], cursor['phase']):
+                raise ValueError('Cannot consume task outside its phase')
+        charge('transaction_task_sort_items',len(pending),since=3)
+        execution['pending_tasks'] = (list(pending.values()) if proven_order else
+                                      sorted(pending.values(),key=lambda item:ScheduledTask.from_dict(item).key))
     for task_id in plan.cancel_tasks:
         if task_id not in execution['seen_messages']:
             raise ValueError('Cannot cancel an unknown task')
@@ -171,40 +210,50 @@ def apply_plan(state: dict, plan: ChangeSet, *, budget: dict, validate,
             raise ValueError('Only tasks may be cancelled')
         if task_id not in execution['cancelled']:
             execution['cancelled'].append(task_id)
-    execution['cancelled'].sort()
+    if plan.cancel_tasks or not _share_unmodified:
+        execution['cancelled'].sort()
+    elif execution['cancelled'] and (previous is None or not cache.cancelled_ordered or
+                                     execution['cancelled'] is not previous['execution']['cancelled']):
+        execution['cancelled']=sorted(execution['cancelled'])
     for task in plan.add_tasks:
-        schedule(candidate, task, budget)
-    intents = {item['id']: item for item in counted(execution['pending_intents'],'transaction_intent_scans',since=3)}
-    if len(set(plan.consume_intents)) != len(plan.consume_intents):
-        raise ValueError('Duplicate intent consumption')
-    for intent_id in plan.consume_intents:
-        if intent_id not in intents:
-            raise ValueError('Cannot consume absent intent')
-        item = intents[intent_id]
-        cursor = execution['cursor']
-        if (item['created_at'], item['target_phase']) != (cursor['tick'], cursor['phase']):
-            raise ValueError('Cannot consume intent outside its target phase')
-        del intents[intent_id]
-    for intent in plan.add_intents:
-        if not isinstance(intent, Intent):
-            raise ValueError('Expected Intent')
-        raw = intent.to_dict()
-        cursor = execution['cursor']
-        fingerprint = _json(raw)
-        previous = execution['seen_messages'].get(intent.intent_id)
-        if previous is not None:
-            if previous != fingerprint:
-                raise ValueError('Message ID reused with different content')
-            continue
-        if raw['created_at'] != cursor['tick'] or raw['target_phase'] <= cursor['phase']:
-            raise ValueError('Intent must target a later phase of this tick')
-        execution['seen_messages'][intent.intent_id] = fingerprint
-        intents[intent.intent_id] = raw
-    charge('transaction_intent_sort_items',len(intents),since=3)
-    execution['pending_intents'] = sorted(intents.values(), key=lambda x: (x['target_phase'], x['id']))
-    if len(intents) > budget['pending_intents']:
+        schedule(candidate,task,budget,_validated_queue=proven_order)
+    raw_intents=execution['pending_intents']
+    if (previous is not None and cache.intents_ordered and raw_intents is previous['execution']['pending_intents'] and
+            not plan.consume_intents and not plan.add_intents):
+        charge_visits('transaction_intent_scans',len(raw_intents),since=3)
+        charge('transaction_intent_sort_items',len(raw_intents),since=3)
+    else:
+        intents = {item['id']: item for item in counted(raw_intents,'transaction_intent_scans',since=3)}
+        if len(set(plan.consume_intents)) != len(plan.consume_intents):
+            raise ValueError('Duplicate intent consumption')
+        for intent_id in plan.consume_intents:
+            if intent_id not in intents:
+                raise ValueError('Cannot consume absent intent')
+            item = intents[intent_id]
+            cursor = execution['cursor']
+            if (item['created_at'], item['target_phase']) != (cursor['tick'], cursor['phase']):
+                raise ValueError('Cannot consume intent outside its target phase')
+            del intents[intent_id]
+        for intent in plan.add_intents:
+            if not isinstance(intent, Intent):
+                raise ValueError('Expected Intent')
+            raw = intent.to_dict()
+            cursor = execution['cursor']
+            fingerprint = _json(raw)
+            prior_fingerprint = execution['seen_messages'].get(intent.intent_id)
+            if prior_fingerprint is not None:
+                if prior_fingerprint != fingerprint:
+                    raise ValueError('Message ID reused with different content')
+                continue
+            if raw['created_at'] != cursor['tick'] or raw['target_phase'] <= cursor['phase']:
+                raise ValueError('Intent must target a later phase of this tick')
+            execution['seen_messages'][intent.intent_id] = fingerprint
+            intents[intent.intent_id] = raw
+        charge('transaction_intent_sort_items',len(intents),since=3)
+        execution['pending_intents'] = sorted(intents.values(), key=lambda x: (x['target_phase'], x['id']))
+    if len(execution['pending_intents']) > budget['pending_intents']:
         raise ValueError('Pending intent budget exceeded')
-    execution['pending_deaths'].extend(deepcopy(plan.pending_deaths))
+    if plan.pending_deaths:execution['pending_deaths'].extend(deepcopy(plan.pending_deaths))
     if plan.result is not None:
         if candidate['result'] is not None:
             raise ValueError('World result is already fixed')
@@ -222,13 +271,21 @@ def apply_plan(state: dict, plan: ChangeSet, *, budget: dict, validate,
     if plan.facts and len({f.commit_id for f in plan.facts}) != 1:
         raise ValueError('Facts in a plan must share a commit ID')
     execution['log_cursor'] += len(plan.facts)
-    execution['diagnostics'].extend(deepcopy(plan.diagnostics))
+    if plan.diagnostics:execution['diagnostics'].extend(deepcopy(plan.diagnostics))
     execution['next_id'] = plan.next_id
     execution['revision'] += 1
     if len(execution['seen_messages']) > budget['seen_messages_and_requests']:
         raise ValueError('Message ledger budget exceeded')
+    terrain = None if cache is None else cache.terrain
+    shared_ids = (terrain.ids if terrain is not None and terrain.source is state['terrain'] is candidate['terrain']
+                  else None)
+
     def instance_ids(value):
-        ids = {block['instance_id'] for block in counted(value['terrain'].values(),'transaction_terrain_id_scans',since=3)}
+        if shared_ids is None:
+            ids = {block['instance_id'] for block in counted(value['terrain'].values(),'transaction_terrain_id_scans',since=3)}
+        else:
+            charge_visits('transaction_terrain_id_scans',len(value['terrain']),since=3)
+            ids = set()
         ids.update(gen['schedule_id'] for gen in value['generators'].values())
         charge('transaction_entity_id_scans',len(value['entities']),since=3)
         ids.update(value['entities'].keys())
@@ -242,10 +299,21 @@ def apply_plan(state: dict, plan: ChangeSet, *, budget: dict, validate,
                 if 'regeneration' in life:
                     ids.add(life['regeneration']['schedule_id'])
         return ids
-    old_ids, new_ids = instance_ids(state), instance_ids(candidate)
-    if not new_ids - old_ids <= allocated:
-        raise ValueError('New instance ID was not allocated by this plan')
-    if plan.facts and (plan.facts[0].commit_id in new_ids or plan.facts[0].commit_id in execution['seen_messages']):
-        raise ValueError('Commit ID collides with another instance or message')
+    if (shared_ids is not None and not (plan.players or plan.teams or plan.generators or plan.facts) and
+            plan.entities.keys()<=state['entities'].keys()):
+        # Existing entity keys can only be retained or removed in this plan.
+        for value in (state,candidate):
+            charge_visits('transaction_terrain_id_scans',len(value['terrain']),since=3)
+            charge('transaction_entity_id_scans',len(value['entities']),since=3)
+    else:
+        old_ids, new_ids = instance_ids(state), instance_ids(candidate)
+        added = new_ids - old_ids
+        if shared_ids is not None:added.difference_update(shared_ids)
+        if not added <= allocated:
+            raise ValueError('New instance ID was not allocated by this plan')
+        if plan.facts:
+            commit_id = plan.facts[0].commit_id
+            if commit_id in new_ids or (shared_ids is not None and commit_id in shared_ids) or commit_id in execution['seen_messages']:
+                raise ValueError('Commit ID collides with another instance or message')
     validate(candidate)
     return candidate, tuple(plan.facts)

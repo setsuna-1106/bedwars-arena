@@ -1,11 +1,17 @@
 """S4 arrow phase and actual restricted-engine integration."""
 from copy import deepcopy
 import unittest
+from unittest.mock import patch
 
+from bedwars_arena.core import l2_s3_engine
+from bedwars_arena.core.geometry import Vec2
+from bedwars_arena.core.geometry_work import geometry_work
+from bedwars_arena.core.l2_arrow import _ArrowTerrain
 from bedwars_arena.core.l2_definitions import load_l2_definitions
 from bedwars_arena.core.l2_s4_engine import L2S4Engine
 from bedwars_arena.core.messages import ScheduledTask
 from bedwars_arena.core.transactions import ChangeSet
+from bedwars_arena.core.world import WorldFault
 from test_l2_life import LIMITS
 from test_l2_s3_engine import send, req
 
@@ -116,6 +122,60 @@ class L2S4ArrowTests(unittest.TestCase):
         world=self.world(preset); world.step()
         self.assertEqual(world.state['players']['blue_1']['life']['vitality']['health'],16)
         self.assertEqual(world.state['players']['green_1']['life']['vitality']['health'],20)
+
+    def test_reused_arrow_terrain_preserves_budget_fault_location(self):
+        map_data={'bounds':{'min_x':-3,'max_x':3,'min_z':-3,'max_z':3},
+                  'teams':[{'team_id':'red','bed':{'x':1,'z':0}},
+                           {'team_id':'blue','bed':{'x':2,'z':0}}]}
+        state={'terrain':dict.fromkeys(('-1,-1,0','0,-1,0','0,0,0','1,-1,0'),{}),
+               'teams':{'red':{'bed_state':{'status':'present'}},
+                        'blue':{'bed_state':{'status':'destroyed'}}}}
+        start,delta=Vec2(-1,0.5),Vec2(2,0)
+        shared=_ArrowTerrain(map_data)
+        self.assertEqual(shared.hit(state,start,delta),(0.5,(-3,3,-3,3)))
+
+        def measure(view,limit):
+            with geometry_work(limit) as meter:
+                try:
+                    result=view.hit(state,start,delta)
+                except ValueError as error:
+                    self.assertEqual(str(error),'L2 geometry work budget exceeded')
+                    result=None
+            return result,meter.report()
+
+        _,successful=measure(_ArrowTerrain(map_data),100)
+        for limit in range(successful['total']+1):
+            with self.subTest(limit=limit):
+                self.assertEqual(measure(_ArrowTerrain(map_data),limit),measure(shared,limit))
+
+    def test_position_proof_matches_full_validation_at_budget_boundary(self):
+        preset={'entities':[{'kind':'arrow','player_id':'red_1','x':0,'z':z,
+                             'direction_x':1,'direction_z':0} for z in (8,9,10)]}
+        validate=l2_s3_engine.validate_arrow_position_update
+
+        def run(limit,reuse):
+            world=self.world(preset)
+            ranges=[];failure=None
+            with geometry_work(limit,revision=3) as meter:
+                def check(*args):
+                    before=meter.total
+                    used=reuse and validate(*args)
+                    if used:ranges.append((before,meter.total))
+                    return used
+                with patch.object(l2_s3_engine,'validate_arrow_position_update',check):
+                    try:world.step()
+                    except WorldFault as error:failure=str(error)
+            return (world.snapshot(),world.last_facts,meter.report(),failure),ranges
+
+        complete,ranges=run(1_000_000,True)
+        self.assertTrue(ranges)
+        self.assertEqual(complete,run(1_000_000,False)[0])
+        start,end=ranges[0]
+        for limit in (start,(start+end)//2,end-1):
+            with self.subTest(limit=limit):
+                actual=run(limit,True)[0]
+                self.assertIn('L2 geometry work budget exceeded',actual[3])
+                self.assertEqual(actual,run(limit,False)[0])
 
     def test_source_eliminated_before_projectile_hit_keeps_credit(self):
         preset={'players':{'blue_1':{'x':2,'z':5,'health':3,'protection_ticks':0,

@@ -12,18 +12,18 @@ class L2S2EconomyEngine(L2S5Engine):
     supported_interactions=frozenset({'attack','consume','break_bed','shoot','place_tnt','chest_transfer'})
     controls_enabled=frozenset({'arrow','tnt','economy'})
 
-    def step(self):
+    def step(self,*,_return_state=True):
         if self._fault is not None: raise WorldFault('Faulted world cannot advance; restore a complete snapshot')
         for player in self._state['players'].values():
             life=player['life']
             if life['kind']=='alive' and life['interaction'] is not None and life['interaction']['kind'] not in self.supported_interactions:
                 raise WorldFault('Interaction is not supported by the S2 economy engine')
-        return self._run_geometry_limited(lambda:WorldEngine.step(self))
+        return self._run_geometry_limited(lambda:WorldEngine.step(self,_return_state=_return_state))
 
     def _phase_plan(self,tick,phase):
         if phase==20:
             return process_controls(self._state,self.definitions,tick,enabled=self.controls_enabled,
-                                    resolve_block=getattr(self,'_resolve_block_reference',None))
+                                    resolve_block=getattr(self,'_resolve_block_reference',None),_borrow_state=True)
         return super()._phase_plan(tick,phase)
 
     def _purchase_plan(self,tick,request):
@@ -37,7 +37,7 @@ class L2S2EconomyEngine(L2S5Engine):
     def _process_gameplay_phase(self,tick,phase,work,budget):
         work=super()._process_gameplay_phase(tick,phase,work,budget)
         if phase==45:
-            for row in self.definitions.scenario.data['players']:
+            for row in self.definitions.scenario._data_view()['players']:
                 work+=1
                 if work>budget: raise ValueError('Work budget exceeded')
                 plan=complete_chest_transfer(self._state,self.definitions,tick,row['player_id'])

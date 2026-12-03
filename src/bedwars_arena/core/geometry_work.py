@@ -17,6 +17,7 @@ class GeometryWork:
         self.shareable=shareable
         self.extra_limit=None if extra_limit is None else integer(extra_limit,'reconstruction work limit')
         self.total=0;self.budgeted_total=0;self.extra_total=0;self.counts=Counter()
+        self.zero_charges=Counter()
 
     def add(self,kind,count=1):
         self.total+=count;self.budgeted_total+=count;self.counts[kind]+=count
@@ -50,7 +51,59 @@ def geometry_work(limit,*,revision=1,shareable=False,join_current=False,extra_li
 def charge(kind,count=1,*,since=1):
     meter=_current.get()
     if meter is not None and meter.revision>=since:
+        if count==0:meter.zero_charges[kind]+=1
         (meter.add_extra if meter.extra_limit is not None and since>=3 else meter.add)(kind,count)
+
+
+def charge_visits(kind,count,*,since=1):
+    """Account for cached unit visits up to the same first over-budget item."""
+    meter=_current.get()
+    if meter is not None and count and meter.revision>=since:
+        if meter.extra_limit is not None and since>=3:
+            remaining=meter.extra_limit-meter.extra_total
+            meter.add_extra(kind,min(count,max(1,remaining+1)))
+        else:
+            remaining=meter.limit-meter.budgeted_total
+            meter.add(kind,min(count,max(1,remaining+1)))
+
+
+def geometry_budget_allows(count,*,since=1):
+    """Check whether a bounded batch would fit before running it."""
+    meter=_current.get()
+    if meter is None or meter.revision<since:return True
+    if meter.extra_limit is not None and since>=3:return count<=meter.extra_limit-meter.extra_total
+    return count<=meter.limit-meter.budgeted_total
+
+
+def geometry_snapshot():
+    """Mark the start of repeatable work charged to the geometry pool."""
+    meter=_current.get()
+    return None if meter is None else (meter,meter.counts.copy(),meter.zero_charges.copy())
+
+
+def geometry_delta(snapshot,*,omit=()):
+    if snapshot is None:return None
+    meter,before,zeros=snapshot
+    return meter,{key:value-before.get(key,0) for key,value in meter.counts.items()
+                  if key not in omit and (key not in before or before[key]!=value or
+                                          meter.zero_charges[key]!=zeros[key])}
+
+
+def replay_geometry(delta,*,allow_new_scope=False):
+    """Account for cached work in its original scope, or let the caller repeat it."""
+    meter=_current.get()
+    if meter is None:return True
+    if delta is None:return False
+    source,counts=delta
+    if source is not meter and (not allow_new_scope or source.revision!=meter.revision or
+                                source.extra_limit is not None or meter.extra_limit is not None):
+        return False
+    total=sum(counts.values())
+    if total>meter.limit-meter.budgeted_total:return False
+    meter.total+=total;meter.budgeted_total+=total;meter.counts.update(counts)
+    for key,value in counts.items():
+        if value==0:meter.zero_charges[key]+=1
+    return True
 
 
 def counted(values,kind,*,since=1):

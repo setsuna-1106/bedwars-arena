@@ -1,6 +1,7 @@
 """L2 phase-30 movement, speed effects, map boundaries and void candidates."""
 from copy import deepcopy
 
+from ._l2_visibility_native import prepare_path_support
 from .geometry import AABB, Vec2
 from .geometry_work import charge
 from .l2_life import _require_phase, effective_physics
@@ -12,7 +13,13 @@ from .transactions import ChangeSet
 
 class _BoundedTerrain(Terrain):
     """Add the four map edges to the shared swept collision solver."""
+
+    _bounded_obstacles=None
+
     def obstacles(self):
+        if self._bounded_obstacles is not None:
+            charge('boundary_obstacle_sort',len(self._bounded_obstacles))
+            return self._bounded_obstacles
         x0,x1,z0,z1=self.bounds
         edges=(( (x0-1,z0-1,'boundary','west'), AABB(x0-1,x0,z0-1,z1+1)),
                ( (x1,z0-1,'boundary','east'), AABB(x1,x1+1,z0-1,z1+1)),
@@ -20,16 +27,20 @@ class _BoundedTerrain(Terrain):
                ( (x0-1,z1,'boundary','south'), AABB(x0-1,x1+1,z1,z1+1)))
         values=super().obstacles()+edges
         charge('boundary_obstacle_sort',len(values))
-        return tuple(sorted(values,key=lambda pair:pair[0]))
+        ordered=tuple(sorted(values,key=lambda pair:pair[0]))
+        object.__setattr__(self,'_bounded_obstacles',ordered)
+        return ordered
 
 
 def process_motion(state, definitions, tick):
     """Compute one tick from the shared complete boundary and current actions."""
     _require_phase(state,tick,30)
-    source=Terrain.from_world(state,definitions.map.data)
-    terrain=_BoundedTerrain(source.ground,source.walls,source.beds,source.bounds)
+    source=Terrain.from_world(state,definitions.map._data_view())
+    terrain=_BoundedTerrain._from_validated(source)
+    path_support=prepare_path_support(terrain)
     plan=ChangeSet.from_state(state)
-    for row in definitions.scenario.data['players']:
+    profile=definitions.profile._data_view()
+    for row in definitions.scenario._data_view()['players']:
         pid=row['player_id']; player=state['players'][pid]
         if player['life']['kind']!='alive': continue
         life=player['life']; spatial=life['spatial']; action=life['movement']
@@ -42,7 +53,7 @@ def process_motion(state, definitions, tick):
             continue
         motion=move_player(position=Vec2(spatial['x'],spatial['z']),direction=direction,
             knockback=Vec2(spatial['knockback_x'],spatial['knockback_z']),terrain=terrain,
-            physics=effective_physics(definitions.profile.data,player))
+            physics=effective_physics(profile,player),_path_support=path_support)
         updated=deepcopy(player); dest=updated['life']['spatial']
         dest.update(x=motion.position.x,z=motion.position.z,
                     velocity_x=motion.position.x-spatial['x'],velocity_z=motion.position.z-spatial['z'],

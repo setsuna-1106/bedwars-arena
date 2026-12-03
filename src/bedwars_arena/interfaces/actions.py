@@ -5,7 +5,7 @@ from itertools import chain
 from threading import Lock
 
 from bedwars_arena.core.scheduler import _json
-from bedwars_arena.core.geometry_work import counted
+from bedwars_arena.core.geometry_work import charge_visits, counted
 from bedwars_arena.core.time import MAX_SAFE_INTEGER, identifier, integer
 
 FIELDS = {'protocol_version','match_id','player_id','decision_round_id','observed_tick','life_index','requests'}
@@ -190,7 +190,7 @@ def validate_envelope(packet, *, match_id, players, max_bytes, max_requests=None
     return None
 
 
-def validate_execution_requests(execution, state, profile, *, action_spec=None, budget=None):
+def validate_execution_requests(execution, state, profile, *, action_spec=None, budget=None, _previous=None):
     """Check the recoverable external ledger and pending input, not policy visibility."""
     request_check = request_error if action_spec is None else action_spec.request_error
     request_group = group if action_spec is None else action_spec.group
@@ -206,8 +206,12 @@ def validate_execution_requests(execution, state, profile, *, action_spec=None, 
         raise ValueError('Invalid request ledgers')
     if any(k not in players for k in records.keys() | outcomes.keys() | errors.keys()):
         raise ValueError('Unknown player in request ledgers')
-    for round_id,tick in counted(history.items(),'request_round_history_checks',since=3):
-        identifier(round_id,'round id');integer(tick,'round tick')
+    old,old_accepted=({}, {}) if _previous is None else _previous
+    if history is old.get('round_history'):
+        charge_visits('request_round_history_checks',len(history),since=3)
+    else:
+        for round_id,tick in counted(history.items(),'request_round_history_checks',since=3):
+            identifier(round_id,'round id');integer(tick,'round tick')
     current=execution['round']
     if current is not None:
         if not isinstance(current,dict) or set(current) != {'id','observed_tick','sealed','submitted'}:
@@ -219,12 +223,24 @@ def validate_execution_requests(execution, state, profile, *, action_spec=None, 
             raise ValueError('Round history mismatch')
         if len(set(current['submitted'])) != len(current['submitted']) or any(p not in players for p in current['submitted']):
             raise ValueError('Invalid round participants')
-    total=0
+    total=0; accepted={}
+    shape=budget.get('input_shape_limits')
+    old_records=old.get('request_records',{})
     for pid,by_id in records.items():
         if not isinstance(by_id,dict):
             raise ValueError('Invalid request records')
+        old_rows=old_records.get(pid,{})
+        total+=len(by_id)
+        if by_id is old_rows:
+            charge_visits('request_record_checks',len(by_id),since=3)
+            accepted[pid]=old_accepted[pid]
+            continue
+        ready=[]
         for rid,entry in counted(by_id.items(),'request_record_checks',since=3):
-            total+=1;identifier(rid,'request id')
+            if rid in old_rows and entry is old_rows[rid]:
+                if entry['result']['status']=='accepted':ready.append(rid)
+                continue
+            identifier(rid,'request id')
             if not isinstance(entry,dict) or set(entry) != {'fingerprint','result'} or not isinstance(entry['fingerprint'],str):
                 raise ValueError('Invalid request record')
             value=entry['result']
@@ -245,10 +261,11 @@ def validate_execution_requests(execution, state, profile, *, action_spec=None, 
             if (player_id != pid or match_id != state['match_id'] or request_id != rid or
                     round_id != value['decision_round_id']):
                 raise ValueError('Invalid request fingerprint')
-            shape=budget.get('input_shape_limits')
             if shape is not None and value['status']!='rejected' and (
                     action_spec is None or action_spec.accepted_shape_error(entry['fingerprint'],shape)):
                 raise ValueError('Accepted request exceeds L2 input shape limits')
+            if value['status']=='accepted':ready.append(rid)
+        accepted[pid]=tuple(ready)
     if len(execution['seen_messages']) + total > budget['seen_messages_and_requests']:
         raise ValueError('Message/request ledger budget exceeded')
     pending_keys=set()
@@ -274,9 +291,13 @@ def validate_execution_requests(execution, state, profile, *, action_spec=None, 
         if (item['tick'],item['phase']) < (cursor['tick'],cursor['phase']):
             raise ValueError('Pending request is behind phase cursor')
     for pid,by_id in records.items():
+        if _previous is not None and all((pid,rid) in pending_keys for rid in accepted[pid]):
+            charge_visits('accepted_request_checks',len(by_id),since=3)
+            continue
         for rid,entry in counted(by_id.items(),'accepted_request_checks',since=3):
             if entry['result']['status']=='accepted' and (pid,rid) not in pending_keys:
                 raise ValueError('Accepted request is missing from pending queue')
     for mapping in (outcomes,errors):
         if any(not isinstance(v,list) for v in mapping.values()):
             raise ValueError('Invalid feedback arrays')
+    return accepted

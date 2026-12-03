@@ -16,7 +16,7 @@ class L2S5Engine(L2S4Engine):
     def _process_gameplay_phase(self,tick,phase,work,budget):
         work=super()._process_gameplay_phase(tick,phase,work,budget)
         if phase!=80: return work
-        for team in self.definitions.map.data['teams']:
+        for team in self.definitions.map._data_view()['teams']:
             work+=len(self._state['players'])+1
             if work>budget: raise ValueError('Work budget exceeded')
             plan=trigger_trap(self._state,self.definitions,tick,team['team_id'])

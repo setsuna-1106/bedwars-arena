@@ -23,12 +23,12 @@ def melee_target(state, definitions, player_id, *, excluded=()):
     """Nearest true enemy AABB in aim and line of sight; hidden enemies count."""
     attacker=state['players'][player_id]
     if attacker['life']['kind']!='alive': return None
-    profile=definitions.profile.data; combat=profile['combat']; held=attacker['life']['held_item']
+    profile=definitions.profile._data_view(); combat=profile['combat']; held=attacker['life']['held_item']
     if held is not None and profile['inventory']['items'][held]['melee_damage'] is None: return None
-    terrain=Terrain.from_world(state,definitions.map.data); source=_center(attacker)
+    terrain=Terrain.from_world(state,definitions.map._data_view()); source=_center(attacker)
     spatial=attacker['life']['spatial']; candidates=[]; excluded=set(excluded)
     threshold=math.cos(math.radians(combat['facing_half_angle_degrees']))
-    for order,row in enumerate(counted(definitions.scenario.data['players'],'melee_target_checks',since=3)):
+    for order,row in enumerate(counted(definitions.scenario._data_view()['players'],'melee_target_checks',since=3)):
         target=state['players'][row['player_id']]
         if (target['team_id']==attacker['team_id'] or target['life']['kind']!='alive' or
                 (target['player_id'],target['life_index']) in excluded):
@@ -74,7 +74,7 @@ def _phase_intents(state, tick):
 def resolve_melee_and_deaths(state, definitions, tick):
     """Freeze eligibility; settle melee, arrow, TNT, then all deaths together."""
     _require_phase(state,tick,60)
-    profile=definitions.profile.data; combat=profile['combat']; order=[r['player_id'] for r in definitions.scenario.data['players']]
+    profile=definitions.profile._data_view(); combat=profile['combat']; order=[r['player_id'] for r in definitions.scenario._data_view()['players']]
     due_intents,intents,damage_intents=_phase_intents(state,tick)
     voids={(i['payload']['player_id'],i['payload']['life_index']):i for i in intents}
     eligible=[]

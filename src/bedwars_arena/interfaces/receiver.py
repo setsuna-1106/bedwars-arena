@@ -6,12 +6,13 @@ from .actions import ORDER, PHASE, fingerprint, group, packet_error, request_err
 from bedwars_arena.core.time import identifier
 
 
-def _copy_execution_for_player(execution,pid):
+def _copy_execution_for_player(execution,pid,*,has_requests):
     """Copy fields this receiver can change, for engine-owned L2 staging only."""
     candidate=execution.copy()
-    candidate['request_records']=execution['request_records'].copy()
-    if pid in candidate['request_records']:
-        candidate['request_records'][pid]=candidate['request_records'][pid].copy()
+    if has_requests or pid not in execution['request_records']:
+        candidate['request_records']=execution['request_records'].copy()
+        if pid in candidate['request_records']:
+            candidate['request_records'][pid]=candidate['request_records'][pid].copy()
     candidate['pending_requests']=list(execution['pending_requests'])
     candidate['round']=deepcopy(execution['round'])
     candidate['packet_errors']=execution['packet_errors'].copy()
@@ -20,22 +21,24 @@ def _copy_execution_for_player(execution,pid):
     return candidate
 
 
-def receive(state,definitions,packet,*,action_spec=None,max_bytes=None,shape_limits=None,_share_unmodified=False):
-    profile=definitions.profile.data
+def receive(state,definitions,packet,*,action_spec=None,max_bytes=None,shape_limits=None,
+            _share_unmodified=False,_roster_order=None):
     if shape_limits is not None and not callable(getattr(action_spec,'shape_error',None)):
         raise ValueError('Input shape limits require an action shape validator')
     check_request=request_error if action_spec is None else action_spec.request_error
     request_group=group if action_spec is None else action_spec.group
     phases=PHASE if action_spec is None else action_spec.PHASE
     order=ORDER if action_spec is None else action_spec.ORDER
+    if max_bytes is None:max_bytes=definitions.profile.data['budget']['input_bytes_per_player_per_round']
     issue=validate_envelope(packet,match_id=state['match_id'],players=state['players'],
-                            max_bytes=profile['budget']['input_bytes_per_player_per_round'] if max_bytes is None else max_bytes,
+                            max_bytes=max_bytes,
                             max_requests=None if shape_limits is None else shape_limits['requests_per_packet'])
     if issue:
         return state, {'request_results':[], 'packet_errors':[packet_error(issue)]}
     pid=packet['player_id']
     candidate=state.copy()
-    candidate['execution']=(_copy_execution_for_player(state['execution'],pid) if _share_unmodified
+    candidate['execution']=(_copy_execution_for_player(state['execution'],pid,has_requests=bool(packet['requests']))
+                            if _share_unmodified
                             else deepcopy(state['execution']))
     execution=candidate['execution']
     round_id=packet['decision_round_id']
@@ -112,13 +115,13 @@ def receive(state,definitions,packet,*,action_spec=None,max_bytes=None,shape_lim
                 'life_index':packet['life_index'],'decision_round_id':round_id})
         ledger[rid]={'fingerprint':sig,'result':entry}
         reply.append(deepcopy(entry))
+    roster_order=(_roster_order if _roster_order is not None else
+                  {p['player_id']:i for i,p in enumerate(definitions.scenario.data['players'])})
     if not closed and not stale and binding and pid not in current['submitted']:
         current['submitted'].append(pid)
-        roster=[p['player_id'] for p in definitions.scenario.data['players']]
-        current['submitted'].sort(key=roster.index)
+        current['submitted'].sort(key=roster_order.__getitem__)
     if errors:
         execution['packet_errors'].setdefault(pid,[]).extend(deepcopy(errors))
-    roster_order={p['player_id']:i for i,p in enumerate(definitions.scenario.data['players'])}
     execution['pending_requests'].sort(key=lambda item:(item['tick'],item['phase'],order[item['group']],
                                                        roster_order[item['player_id']],item['request_id']))
     if candidate == state:

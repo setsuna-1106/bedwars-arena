@@ -1,11 +1,15 @@
 """L2 player projections and complete match-boundary reference persistence."""
+from contextlib import nullcontext
 from copy import deepcopy
 import json
 import math
 
-from bedwars_arena.core.l2_state import L2Boundary, _message_cache, validate_l2_state
+from bedwars_arena.core._l2_data_native import copy_l2_json
+from bedwars_arena.core.l2_state import (L2Boundary, _message_cache, reuse_l2_boundary_validation,
+                                        validate_l2_state)
 from bedwars_arena.core.l2_capacity import _json_exceeds_limit
-from bedwars_arena.core.geometry_work import charge, counted, geometry_work
+from bedwars_arena.core.geometry_work import (charge, charge_visits, counted, geometry_delta,
+                                             geometry_snapshot, geometry_work, replay_geometry)
 from bedwars_arena.core.world_state import runtime_info
 from bedwars_arena.core.world import WorldFault
 from bedwars_arena.core.time import MAX_SAFE_INTEGER, identifier, integer
@@ -45,16 +49,28 @@ def _visible_enemy(player):
             'held_item':life['held_item']}
 
 
-def _feedback_context(state,round_id):
+def _feedback_context(state,round_id,*,_events=None,_index=None):
     """Collect the common event window once for an immutable observation frame."""
     execution=state['execution']
-    earlier=[tick for identifier,tick in counted(execution['round_history'].items(),'feedback_round_scans',since=3)
-             if identifier!=round_id and tick<state['tick']]
-    since=max(earlier,default=state['tick'])
-    previous_ids={identifier for identifier,tick in counted(execution['round_history'].items(),'feedback_round_scans',since=3)
-                  if identifier!=round_id and tick==since}
+    history=execution['round_history']
+    if _index is None:
+        earlier=[tick for identifier,tick in counted(history.items(),'feedback_round_scans',since=3)
+                 if identifier!=round_id and tick<state['tick']]
+        since=max(earlier,default=state['tick'])
+        previous_ids={identifier for identifier,tick in counted(history.items(),'feedback_round_scans',since=3)
+                      if identifier!=round_id and tick==since}
+    else:
+        charge_visits('feedback_round_scans',len(history),since=3)
+        since=_index.previous(history,state['tick'],exclude=round_id)
+        charge_visits('feedback_round_scans',len(history),since=3)
+        previous_ids=set(_index.round_ids(history,since))-{round_id}
     hits={};alarms={}
-    for encoded in counted(execution['seen_messages'].values(),'feedback_message_scans',since=3):
+    if _events is None:
+        messages=counted(execution['seen_messages'].values(),'feedback_message_scans',since=3)
+    else:
+        charge_visits('feedback_message_scans',len(execution['seen_messages']),since=3)
+        messages=(encoded for tick,encoded in _events if since<tick<=state['tick'])
+    for encoded in messages:
         # Previously validated canonical messages have immutable metadata in
         # the bounded ledger cache. Most historical entries are irrelevant to
         # this window; parse their payload only when it can actually be used.
@@ -78,26 +94,36 @@ def _feedback_context(state,round_id):
     return {'since':since,'previous_ids':previous_ids,'hits':hits,'alarms':alarms}
 
 
-def _feedback(state,player_id,round_id,*,context=None,_enforce_budget=True):
+def _feedback(state,player_id,round_id,*,context=None,_enforce_budget=True,_index=None):
     execution=state['execution']
-    context=_feedback_context(state,round_id) if context is None else context
+    context=_feedback_context(state,round_id,_index=_index) if context is None else context
     since=context['since'];previous_ids=context['previous_ids']
     results=[]
     request_records=execution['request_records'].get(player_id,{})
     charge('feedback_request_sort_items',len(request_records),since=3)
-    for _,entry in counted(sorted(request_records.items()),'feedback_request_checks',since=3):
-        value=entry['result']
-        if (value['decision_round_id'] == round_id or value['processed_tick'] is None or
-                not since<value['processed_tick']<=state['tick']):
-            continue
-        results.append(public_result(value))
+    if _index is None:
+        for _,entry in counted(sorted(request_records.items()),'feedback_request_checks',since=3):
+            value=entry['result']
+            if (value['decision_round_id'] == round_id or value['processed_tick'] is None or
+                    not since<value['processed_tick']<=state['tick']):
+                continue
+            results.append(public_result(value))
+    else:
+        charge_visits('feedback_request_checks',len(request_records),since=3)
+        selected=_index.requests(player_id,request_records,since,state['tick'])
+        results=[public_result(value) for _,value in sorted(selected) if value['decision_round_id']!=round_id]
     errors=[{'reason':public_reason(error['reason']),'decision_round_id':error.get('decision_round_id')}
             for error in counted(execution['packet_errors'].get(player_id,[]),'feedback_error_checks',since=3)
             if isinstance(error,dict) and error.get('decision_round_id') in previous_ids and isinstance(error.get('reason'),str)]
+    recorded=execution['action_outcomes'].get(player_id,[])
+    if _index is None:
+        window=(item for item in counted(recorded,'feedback_outcome_checks',since=3)
+                if since<item['at_tick']<=state['tick'])
+    else:
+        charge_visits('feedback_outcome_checks',len(recorded),since=3)
+        window=(item for _,item in sorted(_index.outcomes(player_id,recorded,since,state['tick'])))
     outcomes=[{'request_id':item['request_id'],'at_tick':item['at_tick'],
-               'status':item['status'],'reason':public_reason(item['reason'])}
-              for item in counted(execution['action_outcomes'].get(player_id,[]),'feedback_outcome_checks',since=3)
-              if since<item['at_tick']<=state['tick']]
+               'status':item['status'],'reason':public_reason(item['reason'])} for item in window]
     team_id=state['players'][player_id]['team_id']
     hits=[{'kind':'hit','tick':tick} for tick in context['hits'].get(player_id,())]
     alarms=[{'team_id':team_id,'trap_type':payload['trap_type'],'tick':tick}
@@ -113,8 +139,9 @@ def _feedback(state,player_id,round_id,*,context=None,_enforce_budget=True):
 class L2ObservationFrame:
     """One immutable common boundary projected separately for each player."""
     def __init__(self,definitions,state,references,round_id,*,enabled_actions=(),_borrow_published=False,
-                 _eager_observations=False):
-        validate_l2_state(state,definitions,boundary=True)
+                 _eager_observations=False,_validation_cache=None,_prior_cells=None):
+        if not (_borrow_published and reuse_l2_boundary_validation(state,_validation_cache)):
+            validate_l2_state(state,definitions,boundary=True,_cache=_validation_cache)
         identifier(round_id,'decision round id')
         # Only L2MatchBoundary may lend a previously published immutable
         # boundary; ordinary callers retain full isolation from their input.
@@ -122,14 +149,31 @@ class L2ObservationFrame:
         self._definitions=definitions; self._round_id=round_id
         self._enabled_actions=frozenset(enabled_actions)
         self._feedback_context=None
-        self._visibility=L2Visibility(self._state,definitions)
+        self._feedback_index=(_validation_cache.feedback if _validation_cache is not None and
+                              _validation_cache.json_state is state and _borrow_published else None)
+        self._feedback_events=(_validation_cache.ledger[2] if _validation_cache is not None and
+                               _validation_cache.json_state is state and _validation_cache.ledger is not None else None)
+        self._visibility=L2Visibility(self._state,definitions,_reuse_objects=True)
+        self._profile=definitions.profile.data
+        self._roster=definitions.scenario.data['players']
+        self._cells_by_team={}
+        self._prior_cells=_prior_cells if _borrow_published else None
+        self._break_block_scans={}
+        self._players_and_objects_by_team={}
+        self._teams=[]
+        for team in self._visibility.map['teams']:
+            tid=team['team_id']
+            remaining=sum(p['team_id']==tid and p['life']['kind']!='eliminated' for p in state['players'].values())
+            self._teams.append({'team_id':tid,'bed_status':state['teams'][tid]['bed_state']['status'],
+                                'eliminated':remaining==0,'remaining_players':remaining})
+        self._active_teams={team['team_id'] for team in self._teams if not team['eliminated']}
         self._references=references.update(self._visibility)
         self._visible_ids={team['team_id']:set(self._visibility.dynamic_instances(team['team_id']))
-                           for team in definitions.map.data['teams']}
+                           for team in self._visibility.map['teams']}
         self._cached_observations=None
         if _eager_observations:
             self._cached_observations={row['player_id']:self._project(row['player_id'])
-                                       for row in definitions.scenario.data['players']}
+                                       for row in self._roster}
 
     @property
     def references(self):
@@ -141,28 +185,76 @@ class L2ObservationFrame:
     def observe(self,player_id):
         if self._cached_observations is not None:
             if player_id not in self._cached_observations:raise ValueError('Unknown player')
-            return deepcopy(self._cached_observations[player_id])
-        return self._project(player_id)
+            return copy_l2_json(self._cached_observations[player_id])
+        return copy_l2_json(self._project(player_id))
 
-    def _project(self,player_id):
-        state=self._state; definitions=self._definitions
-        if player_id not in state['players']: raise ValueError('Unknown player')
-        if self._feedback_context is None:
-            self._feedback_context=_feedback_context(state,self._round_id)
-        me=state['players'][player_id]; team_id=me['team_id']
-        visibility=self._visibility; profile=definitions.profile.data; map_data=definitions.map.data
+    def _team_cells(self,team_id):
+        cells=self._cells_by_team.get(team_id)
+        if cells is not None:
+            charge_visits('observation_cells',len(cells))
+            return cells
+        visibility=self._visibility
+        terrain=self._state['terrain']
+        bed_layout=visibility.terrain.beds
+        references=self._references._data['teams'][team_id]['instances']
         cells=[]
-        beds={(team['bed']['x'],team['bed']['z']):team['team_id'] for team in map_data['teams']
-              if state['teams'][team['team_id']]['bed_state']['status']=='present'}
-        for x,z in counted(visibility.cells(team_id),'observation_cells'):
+        first=None
+        visible=visibility.cells(team_id)
+        previous=None if self._prior_cells is None else self._prior_cells.get(team_id)
+        if (previous is not None and previous[0] is terrain and previous[1]==bed_layout and
+                previous[2] is references and previous[3]==visible):
+            cells,scan=previous[4:]
+            charge_visits('observation_cells',len(cells))
+            self._cells_by_team[team_id]=cells
+            self._break_block_scans[team_id]=scan
+            return cells
+        beds={(x,z):team_id for team_id,x,z in bed_layout}
+        placements=visibility.terrain._placed_blocks
+        if placements is not None:
+            charge_visits('observation_cells',len(visible))
+            ground=visibility.terrain.ground
+            if not placements:
+                cells=[{'x':x,'z':z,'ground':{'material':'original'} if (x,z) in ground else None,
+                        'wall':None,'bed':beds.get((x,z))} for x,z in visible]
+            else:
+                for x,z in visible:
+                    bridge=placements.get((x,-1,z)); wall=placements.get((x,0,z))
+                    floor={'material':'original'} if (x,z) in ground else None
+                    top=None
+                    if bridge is not None:
+                        floor={'material':bridge['kind'],'reference':references.get(bridge['instance_id'])}
+                    if wall is not None:
+                        top={'material':wall['kind'],'reference':references.get(wall['instance_id'])}
+                    if first is None and (wall is not None or bridge is not None):first=len(cells)+1
+                    cells.append({'x':x,'z':z,'ground':floor,'wall':top,'bed':beds.get((x,z))})
+        else:
+            cells,first=self._project_cells(team_id,visible,terrain,beds)
+        self._cells_by_team[team_id]=cells
+        scan=(first is not None,len(cells) if first is None else first)
+        self._break_block_scans[team_id]=scan
+        if self._prior_cells is not None:
+            self._prior_cells[team_id]=(terrain,bed_layout,references,visible,cells,scan)
+        return cells
+
+    def _project_cells(self,team_id,visible,terrain,beds):
+        cells=[]; first=None
+        for x,z in counted(visible,'observation_cells'):
             cell={'x':x,'z':z,'ground':None,'wall':None,'bed':beds.get((x,z))}
             for label,y in (('ground',-1),('wall',0)):
-                block=state['terrain'].get(f'{x},{y},{z}')
+                block=terrain.get(f'{x},{y},{z}')
                 if block is not None:
                     cell[label]={'material':block['kind']}
                     if block['kind'] != 'original':
                         cell[label]['reference']=self._references.reference(team_id,block['instance_id'])
+                        if first is None:first=len(cells)+1
             cells.append(cell)
+        return cells,first
+
+    def _players_and_objects(self,team_id):
+        cached=self._players_and_objects_by_team.get(team_id)
+        if cached is not None and replay_geometry(cached[1]):return cached[0]
+        start=geometry_snapshot()
+        visibility=self._visibility
         objects=[]
         for point,entity in counted(visibility.objects(team_id),'observation_objects'):
             value={'reference':self._references.reference(team_id,entity['entity_id']),
@@ -174,21 +266,29 @@ class L2ObservationFrame:
             objects.append(value)
         objects.sort(key=lambda value:value['reference'])
         own=[]; enemies=[]
-        for row in counted(definitions.scenario.data['players'],'observation_player_candidates'):
-            player=state['players'][row['player_id']]; life=player['life']
+        for row in counted(self._roster,'observation_player_candidates'):
+            player=self._state['players'][row['player_id']]; life=player['life']
             if player['team_id']==team_id:
                 own.append(_team_member(player)); continue
             if life['kind'] != 'alive' or any(effect['effect_type']=='invisibility' for effect in life['effects']):
                 continue
             spatial=life['spatial']
-            if visibility.visible(team_id,(spatial['x'],spatial['z'])):
+            if visibility.visible(team_id,(spatial['x'],spatial['z']),_reuse_sight=True):
                 enemies.append(_visible_enemy(player))
-        teams=[]
-        for team in map_data['teams']:
-            tid=team['team_id']; members=[p for p in state['players'].values() if p['team_id']==tid]
-            available=sum(p['life']['kind'] != 'eliminated' for p in members)
-            teams.append({'team_id':tid,'bed_status':state['teams'][tid]['bed_state']['status'],
-                          'eliminated':available==0,'remaining_players':available})
+        result=(own,enemies,objects)
+        self._players_and_objects_by_team[team_id]=(result,geometry_delta(start,omit=('obstacle_build','obstacle_sort')))
+        return result
+
+    def _project(self,player_id):
+        state=self._state
+        if player_id not in state['players']: raise ValueError('Unknown player')
+        if self._feedback_context is None:
+            self._feedback_context=_feedback_context(state,self._round_id,_events=self._feedback_events,
+                                                      _index=self._feedback_index)
+        me=state['players'][player_id]; team_id=me['team_id']
+        visibility=self._visibility; profile=self._profile; map_data=visibility.map
+        cells=self._team_cells(team_id)
+        own,enemies,objects=self._players_and_objects(team_id)
         team_state=state['teams'][team_id]
         own_team={'upgrades':deepcopy(team_state['upgrades']),
                   'traps':[INTERNAL_TO_PUBLIC[trap['trap_type']] for trap in team_state['trap_queue']]}
@@ -197,8 +297,7 @@ class L2ObservationFrame:
             spatial=me['life']['spatial']
             for team in counted(map_data['teams'],'observation_chest_candidates'):
                 owner=team['team_id']; target=team['chest']
-                owner_active=any(p['team_id']==owner and p['life']['kind']!='eliminated' for p in state['players'].values())
-                if owner != team_id and owner_active: continue
+                if owner != team_id and owner in self._active_teams: continue
                 if math.hypot(spatial['x']-target['x'],spatial['z']-target['z']) > profile['container']['range_blocks']:
                     continue
                 from bedwars_arena.core.geometry import Vec2
@@ -208,12 +307,14 @@ class L2ObservationFrame:
         observation={'protocol_version':1,'match_id':state['match_id'],'decision_round_id':self._round_id,
                 'observed_tick':state['tick'],'self_player_id':player_id,'team_id':team_id,
                 'action_required':me['life']['kind']=='alive' and bool(self._enabled_actions),
-                'definitions':deepcopy(state['definition_ref']),'static_map':deepcopy(map_data),
-                'rules':deepcopy(profile),'teams':teams,'own_team':own_team,'teammates':own,
+                'definitions':state['definition_ref'],'static_map':map_data,
+                'rules':profile,'teams':self._teams,'own_team':own_team,'teammates':own,
                 'visible_enemies':enemies,'visible_cells':cells,'visible_objects':objects,
-                'accessible_chests':chests,'feedback':_feedback(state,player_id,self._round_id,context=self._feedback_context),
-                'world_result':deepcopy(state['result'])}
-        observation['action_mask']=action_mask(observation,self._enabled_actions)
+                'accessible_chests':chests,'feedback':_feedback(state,player_id,self._round_id,
+                         context=self._feedback_context,_index=self._feedback_index),
+                'world_result':state['result']}
+        observation['action_mask']=action_mask(observation,self._enabled_actions,
+                                                _break_block_scan=self._break_block_scans[team_id])
         return observation
 
 
@@ -229,6 +330,7 @@ class L2MatchBoundary:
         if self._start_tick > state['tick'] or state['tick']-self._start_tick > self._limit:
             raise ValueError('Invalid episode progress')
         self._references=PublicReferenceState(world.definitions,state,references)
+        self._cell_projections={}
         self._frame=None;self._last_observation_geometry=None
         current=state['execution']['round']
         if current is not None:
@@ -263,9 +365,12 @@ class L2MatchBoundary:
     def _build_frame(self,state,round_id,enabled_actions,*,reconstruction=False):
         limit=state['execution_limits'].get('observation_geometry_work_per_round')
         def build(eager):
-            frame=L2ObservationFrame(self._world.definitions,state,self._references,round_id,
-                enabled_actions=enabled_actions,_borrow_published=True,_eager_observations=eager)
-            return frame,frame.references
+            terrain_cache=getattr(self._world,'_terrain_cache',None)
+            with terrain_cache.scope() if terrain_cache is not None else nullcontext():
+                frame=L2ObservationFrame(self._world.definitions,state,self._references,round_id,
+                    enabled_actions=enabled_actions,_borrow_published=True,_eager_observations=eager,
+                    _validation_cache=getattr(self._world,'_validation_cache',None),_prior_cells=self._cell_projections)
+            return frame,frame._references._checked(state)
         if limit is None:return build(False)
         revision=state['execution_limits'].get('geometry_accounting_revision',1)
         # Sealed input arrived after the original observation and can enlarge
@@ -327,13 +432,20 @@ class L2MatchBoundary:
             if callable(fail): fail('projecting observation',error)
             raise
 
+    def _eager_projections(self):
+        """Lend immutable projections to the recorder after a successful open."""
+        if (self._frame is None or getattr(self._world,'fault',None) is not None or
+                getattr(self.observe,'__func__',None) is not L2MatchBoundary.observe):
+            return None
+        return self._frame._cached_observations
+
     def resolve_target(self,player_id,reference):
         if self._frame is None: raise ValueError('Open a decision round first')
         state=self._published_state()
         if player_id not in state['players']: raise ValueError('Unknown player')
         team_id=state['players'][player_id]['team_id']
         visibility=L2Visibility(state,self._world.definitions)
-        references=PublicReferenceState(self._world.definitions,state,self._references.data)
+        references=self._references._checked(state)
         return references.resolve(team_id,reference,set(visibility.dynamic_instances(team_id)))
 
     def receive_actions_batch(self,packets):
@@ -358,12 +470,16 @@ class L2MatchBoundary:
         revision=limits.get('geometry_accounting_revision',1)
         def run():
             if callable(bind):
-                try:bind(self._references.data)
+                try:
+                    bind_owned=getattr(self._world,'_bind_owned_references',None)
+                    if bind_owned is None:bind(self._references.data)
+                    else:bind_owned(self._references)
                 except Exception as error:
                     fail=getattr(self._world,'_fail_boundary',None)
                     if revision>=2 and callable(fail):fail('preparing public references',error)
                     raise
-            return advance()
+            step_for_match=getattr(self._world,'_step_for_match',None)
+            return advance() if step_for_match is None else step_for_match(advance)
         if revision>=2 and callable(getattr(self._world,'_run_geometry_limited',None)):
             with geometry_work(limits['geometry_work_per_tick'],revision=revision,shareable=True) as meter:
                 try:published=run()
@@ -373,29 +489,37 @@ class L2MatchBoundary:
         return {'tick':published['tick'],'terminated':published['result'] is not None,
                 'truncated':published['tick']-self._start_tick>=self._limit}
 
-    def snapshot(self):
+    def _snapshot_view(self):
         state=self._published_state();current=state['execution']['round']
         if current is not None and not current['sealed']:
             raise ValueError('Cannot snapshot an unsealed match boundary')
-        limit=state['execution_limits'].get('match_snapshot_utf8_bytes')
-        if limit is not None:
-            # Borrow only immutable, engine-owned data for the size preflight.
-            # A successful result below still contains independent copies.
-            world={'kind':'bedwars-l2-world-boundary','schema_version':2,'runtime':runtime_info(),
-                   'boundary_revision':'l2-s5-1','boundary_engine':self._world.boundary_engine,
-                   'definition_ref':state['definition_ref'],'state':state}
-            view={'kind':'bedwars-l2-match-boundary','schema_version':1,'world':world,
-                  'public_references':self._references._data,
-                  'episode':{'start_tick':self._start_tick,'limit_ticks':self._limit,'decision_interval':self._interval}}
-            if _json_exceeds_limit(view,limit):
-                error=ValueError('L2 match snapshot utf8_bytes budget exceeded')
-                fail=getattr(self._world,'_fail_boundary',None)
-                if callable(fail) and getattr(self._world,'fault',None) is None:
-                    fail('creating match snapshot',error)
-                raise error
-        return {'kind':'bedwars-l2-match-boundary','schema_version':1,'world':self._world.snapshot(),
-                'public_references':self._references.data,
+        world={'kind':'bedwars-l2-world-boundary','schema_version':2,'runtime':runtime_info(),
+               'boundary_revision':'l2-s5-1','boundary_engine':self._world.boundary_engine,
+               'definition_ref':state['definition_ref'],'state':state}
+        return {'kind':'bedwars-l2-match-boundary','schema_version':1,'world':world,
+                'public_references':self._references._data,
                 'episode':{'start_tick':self._start_tick,'limit_ticks':self._limit,'decision_interval':self._interval}}
+
+    def _snapshot_size_fault(self):
+        error=ValueError('L2 match snapshot utf8_bytes budget exceeded')
+        fail=getattr(self._world,'_fail_boundary',None)
+        if callable(fail) and getattr(self._world,'fault',None) is None:
+            fail('creating match snapshot',error)
+        raise error
+
+    def _borrow_snapshot(self):
+        """Share the exact recording view when the built-in snapshot path owns it."""
+        from bedwars_arena.core.l2_s3_engine import L2S3Engine
+        if (getattr(self.snapshot,'__func__',None) is L2MatchBoundary.snapshot and
+                getattr(self._world.snapshot,'__func__',None) is L2S3Engine.snapshot):
+            return self._snapshot_view()
+        return None
+
+    def snapshot(self):
+        view=self._snapshot_view();state=view['world']['state']
+        limit=state['execution_limits'].get('match_snapshot_utf8_bytes')
+        if limit is not None and _json_exceeds_limit(view,limit):self._snapshot_size_fault()
+        return {**view,'world':self._world.snapshot(),'public_references':self._references.data}
 
     @classmethod
     def restore(cls,snapshot,definitions,*,world_type=L2Boundary):

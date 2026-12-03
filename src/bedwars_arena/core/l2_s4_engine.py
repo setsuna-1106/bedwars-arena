@@ -1,5 +1,7 @@
 """Restricted S4 stage engine using the shared L2/S3 phase pipeline."""
-from .l2_arrow import check_shoot, complete_shoot, expire_arrow, move_arrow
+from functools import partial
+
+from .l2_arrow import _ArrowTerrain, check_shoot, complete_shoot, expire_arrow, move_arrow
 from .geometry_work import counted
 from .l2_controls import process_controls
 from .l2_s3_engine import L2S3Engine
@@ -13,7 +15,7 @@ class L2S4Engine(L2S3Engine):
     boundary_engine='s4-v1'
     policy_action_kinds=L2S3Engine.policy_action_kinds | {'shoot','place_tnt'}
     supports_traps=False
-    def step(self):
+    def step(self,*,_return_state=True):
         if self._fault is not None:
             raise WorldFault('Faulted world cannot advance; restore a complete snapshot')
         if not self.supports_traps and any(team['trap_queue'] for team in self._state['teams'].values()):
@@ -22,10 +24,11 @@ class L2S4Engine(L2S3Engine):
             life=player['life']
             if life['kind']=='alive' and life['interaction'] is not None and life['interaction']['kind'] not in ('attack','consume','break_bed','shoot','place_tnt'):
                 raise WorldFault('Interaction is not supported by the S4 engine')
-        return self._run_geometry_limited(lambda:WorldEngine.step(self))
+        return self._run_geometry_limited(lambda:WorldEngine.step(self,_return_state=_return_state))
 
     def _phase_plan(self,tick,phase):
-        if phase==20: return process_controls(self._state,self.definitions,tick,enabled={'arrow','tnt'})
+        if phase==20: return process_controls(self._state,self.definitions,tick,enabled={'arrow','tnt'},
+                                              _borrow_state=True)
         return super()._phase_plan(tick,phase)
 
     def _handle_task(self,task):
@@ -39,10 +42,15 @@ class L2S4Engine(L2S3Engine):
             entities=sorted((e for e in counted(self._state['entities'].values(),'arrow_entity_scans',since=3)
                              if e['kind']=='arrow'),
                             key=lambda e:(e['created_at'],e['entity_id']))
-            candidates=[(move_arrow,e['entity_id']) for e in entities]
+            if not entities: return work
+            # Moving an arrow updates only the entity and damage intents, so
+            # every arrow can borrow this phase's unchanged terrain and beds.
+            handler=partial(move_arrow,_terrain=_ArrowTerrain(self.definitions.map._data_view()),
+                            _profile=self.definitions.profile._data_view(),_roster=self.definitions.scenario._data_view()['players'])
+            candidates=[(handler,e['entity_id']) for e in entities]
         elif phase in (35,45):
             handler=check_shoot if phase==35 else complete_shoot
-            candidates=[(handler,row['player_id']) for row in self.definitions.scenario.data['players']]
+            candidates=[(handler,row['player_id']) for row in self.definitions.scenario._data_view()['players']]
         else: return work
         for handler,key in candidates:
             work+=1
@@ -51,7 +59,7 @@ class L2S4Engine(L2S3Engine):
             if plan is not None: self._commit(plan)
         if phase in (35,45):
             handler=check_placement if phase==35 else complete_placement
-            for row in self.definitions.scenario.data['players']:
+            for row in self.definitions.scenario._data_view()['players']:
                 work+=1
                 if work>budget: raise ValueError('Work budget exceeded')
                 plan=handler(self._state,self.definitions,tick,row['player_id'])
@@ -66,7 +74,7 @@ class L2S4Engine(L2S3Engine):
                 return created,task.payload['entity_id']
             due.sort(key=explosion_order)
             for task in due:
-                radius=max(self.definitions.profile.data['tnt']['wool_radius'],self.definitions.profile.data['tnt']['wood_radius'])
+                radius=max(self.definitions.profile._data_view()['tnt']['wool_radius'],self.definitions.profile._data_view()['tnt']['wood_radius'])
                 work+=2*(2*radius+4)**2+len(self._state['players'])+len(self._state['entities'])
                 if work>budget: raise ValueError('Work budget exceeded')
                 self._commit(explode_tnt(self._state,self.definitions,task))

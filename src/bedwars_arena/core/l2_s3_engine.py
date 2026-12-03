@@ -3,20 +3,22 @@
 This is a temporary-test capability, not a complete L2 match. Unsupported
 mechanisms are rejected and unsupported scheduled work faults the engine.
 """
-from copy import deepcopy
 
+from ._l2_data_native import copy_l2_json
 from .economy import _request_finish
-from .geometry_work import charge, counted
+from .geometry_work import charge, charge_visits, counted
 from .l2_bed import check_bed_action, complete_bed_break
 from .l2_combat import resolve_melee_and_deaths
 from .l2_controls import process_controls
 from .l2_generators import expire_ground, generator_attempt
-from .l2_items import pickup
+from .l2_items import pickup, pickup_candidates
 from .l2_life import complete_consumption, expire_effect, natural_regeneration, respawn
 from .l2_motion import process_motion
-from .l2_state import L2Boundary, create_l2_state, validate_l2_state
+from .l2_state import (L2Boundary, _L2ValidationCache, create_l2_state, reuse_l2_seal_validation,
+                       validate_arrow_position_update, validate_l2_state)
 from .l2_upgrades import buy_upgrade
 from .outcome import team_eliminations
+from .terrain import _TerrainCache
 from .transactions import ChangeSet, apply_plan
 from .world import WorldEngine, WorldFault
 
@@ -25,6 +27,14 @@ class L2S3Engine(WorldEngine, L2Boundary):
     """Advance the implemented S3 subset with explicit temporary limits."""
     boundary_engine='s3-v1'
     policy_action_kinds=frozenset({'turn','select_item','move','cancel','attack','consume','break_bed','buy_upgrade'})
+
+    def __init__(self,definitions,state,*,initial_facts=()):
+        # The constructor validates caller-owned data before taking a copy.
+        self._validation_cache = None
+        self._terrain_cache = _TerrainCache()
+        super().__init__(definitions,state,initial_facts=initial_facts)
+        self._validation_cache = _L2ValidationCache()
+
     @classmethod
     def create(cls,definitions,*,seed,limits,match_id=None,preset=None):
         state,facts=create_l2_state(definitions,seed=seed,limits=limits,match_id=match_id,preset=preset)
@@ -34,28 +44,40 @@ class L2S3Engine(WorldEngine, L2Boundary):
     def restore(cls,snapshot,definitions):
         return L2Boundary.restore.__func__(cls,snapshot,definitions)
 
-    def _validate(self,value):
-        validate_l2_state(value,self.definitions)
+    @property
+    def state(self):
+        """Only the last complete boundary, detached from the engine."""
+        return copy_l2_json(self._published)
+
+    def _validate(self,value,*,_ledger_parent=None):
+        validate_l2_state(value,self.definitions,_cache=self._validation_cache,_ledger_parent=_ledger_parent)
 
     def _validate_boundary(self,value):
-        validate_l2_state(value,self.definitions,boundary=True)
+        if not reuse_l2_seal_validation(value,self._validation_cache):
+            validate_l2_state(value,self.definitions,boundary=True,_cache=self._validation_cache)
 
     def _budget(self):
         return self._state['execution_limits']
 
     def _run_geometry_limited(self,step):
         limit=self._budget().get('geometry_work_per_tick')
-        if limit is None:return step()
-        from .geometry_work import geometry_work
-        revision=self._budget().get('geometry_accounting_revision',1)
-        with geometry_work(limit,revision=revision,join_current=revision>=2) as meter:
-            try:return step()
-            finally:self._last_geometry_work=meter.report()
+        with self._terrain_cache.scope():
+            if limit is None:return step()
+            from .geometry_work import geometry_work
+            revision=self._budget().get('geometry_accounting_revision',1)
+            with geometry_work(limit,revision=revision,join_current=revision>=2) as meter:
+                try:return step()
+                finally:self._last_geometry_work=meter.report()
 
     def _fail_boundary(self,location,error):
         """Stop after an internal match-boundary failure without changing its state."""
         self._fault=f'{type(error).__name__}: {error}'
         raise WorldFault(f'World failed while {location}: {error}') from error
+
+    def _publish_boundary(self,candidate):
+        # L2 input and phase transitions copy the paths they write. Retain
+        # the owned boundary for readers and detach it at public accessors.
+        self._state = self._published = candidate
 
     def _publish_input(self,candidate):
         # A candidate reaching this point was built by the engine, not supplied
@@ -86,7 +108,7 @@ class L2S3Engine(WorldEngine, L2Boundary):
         if self._fault is not None:
             raise WorldFault('Faulted world cannot commit; restore a complete snapshot')
         candidate,facts=apply_plan(self._state,plan,budget=self._budget(),validate=self._validate_boundary)
-        self._state=candidate; self._published=deepcopy(candidate)
+        self._publish_boundary(candidate)
         return tuple(fact.to_dict() for fact in facts)
 
     def _commit(self,plan):
@@ -94,8 +116,14 @@ class L2S3Engine(WorldEngine, L2Boundary):
         # builds a new candidate. Reuse untouched, engine-owned history while
         # keeping the public commit API fully detached.
         charge('transaction_attempts',since=3)
-        candidate,facts=apply_plan(self._state,plan,budget=self._budget(),
-                                   validate=self._validate,_share_unmodified=True)
+        prior=self._state
+        entity_id=next(iter(plan.entities)) if len(plan.entities)==1 else None
+        def validate(value):
+            if entity_id is not None and validate_arrow_position_update(value,prior,entity_id,self._validation_cache):
+                return
+            self._validate(value,_ledger_parent=prior['execution']['seen_messages'])
+        candidate,facts=apply_plan(self._state,plan,budget=self._budget(),validate=validate,
+                                   _share_unmodified=True,_validation_cache=self._validation_cache)
         self._state=candidate
         self._phase_has_batch_commit=True
         self._working_facts.extend(fact.to_dict() for fact in facts)
@@ -111,10 +139,12 @@ class L2S3Engine(WorldEngine, L2Boundary):
             raise WorldFault('World cannot accept input after fault or result')
         if not isinstance(packets,list): raise ValueError('Packets must be an array')
         candidate=self._state; replies=[]
+        order={row['player_id']:index for index,row in enumerate(self.definitions.scenario._data_view()['players'])}
         for packet in packets:
             candidate,reply=receive(candidate,self.definitions,packet,action_spec=l2_actions,
                 max_bytes=self._state['execution_limits']['input_bytes_per_player_per_round'],
-                shape_limits=self._state['execution_limits'].get('input_shape_limits'),_share_unmodified=True)
+                shape_limits=self._state['execution_limits'].get('input_shape_limits'),_share_unmodified=True,
+                _roster_order=order)
             replies.append(public_receipt(reply))
         if candidate is not self._state: self._publish_input(candidate)
         return replies
@@ -125,7 +155,30 @@ class L2S3Engine(WorldEngine, L2Boundary):
     def feedback(self,player_id):
         raise ValueError('L2 feedback requires an authorized L2MatchBoundary')
 
-    def step(self):
+    def _queue_behind(self,queue,target,tick_key,work_key):
+        previous=self._validation_cache.json_state
+        name='pending_tasks' if tick_key=='execute_at' else 'pending_requests'
+        if previous is not None and queue is previous['execution'][name]:
+            behind=bool(queue and (queue[0][tick_key],queue[0]['phase'])<target)
+            charge_visits(work_key,1 if behind else len(queue),since=3)
+            return behind
+        return super()._queue_behind(queue,target,tick_key,work_key)
+
+    def _scheduled_for(self,queue,tick,phase):
+        previous=self._validation_cache.json_state
+        if previous is not None and queue is previous['execution']['pending_tasks']:
+            task=self._validation_cache.tasks[0][1]
+            return task if (task.execute_at,task.phase)==(tick,phase) else None
+        return super()._scheduled_for(queue,tick,phase)
+
+    def _step_for_match(self,advance):
+        from .l2_s2_economy_engine import L2S2EconomyEngine
+        from .l2_s4_engine import L2S4Engine
+        if getattr(advance,'__func__',None) in (L2S3Engine.step,L2S4Engine.step,L2S2EconomyEngine.step):
+            return advance(_return_state=False)
+        return advance()
+
+    def step(self,*,_return_state=True):
         if self._fault is not None:
             raise WorldFault('Faulted world cannot advance; restore a complete snapshot')
         if any(e['kind'] in ('arrow','tnt') for e in self._state['entities'].values()):
@@ -136,10 +189,10 @@ class L2S3Engine(WorldEngine, L2Boundary):
             life=player['life']
             if life['kind']=='alive' and life['interaction'] is not None and life['interaction']['kind'] not in ('attack','consume','break_bed'):
                 raise WorldFault('Interaction is not supported by the S3 engine')
-        return self._run_geometry_limited(super().step)
+        return self._run_geometry_limited(lambda:super(L2S3Engine,self).step(_return_state=_return_state))
 
     def _phase_plan(self,tick,phase):
-        if phase==20: return process_controls(self._state,self.definitions,tick)
+        if phase==20: return process_controls(self._state,self.definitions,tick,_borrow_state=True)
         if phase==30: return process_motion(self._state,self.definitions,tick)
         if phase==60: return resolve_melee_and_deaths(self._state,self.definitions,tick)
         if phase==70: return team_eliminations(self._state,self.definitions,tick)
@@ -169,17 +222,24 @@ class L2S3Engine(WorldEngine, L2Boundary):
 
     def _process_gameplay_phase(self,tick,phase,work,budget):
         if phase not in (32,35,40,45,50): return work
-        state=self._state; roster=[row['player_id'] for row in self.definitions.scenario.data['players']]
+        state=self._state; roster=[row['player_id'] for row in self.definitions.scenario._data_view()['players']]
         order={pid:i for i,pid in enumerate(roster)}
         candidates=[]
         if phase==32:
             entities=sorted((e for e in counted(state['entities'].values(),'pickup_entity_scans',since=3)
                              if e['kind']=='ground_item'),
                             key=lambda item:(item['created_at'],item['entity_id']))
-            # Freeze the original entity order, but do not materialize the
-            # player-by-entity Cartesian product before its work-budget checks.
-            entity_ids=tuple(entity['entity_id'] for entity in entities)
-            candidates=(('pickup',pid,entity_id) for pid in roster for entity_id in entity_ids)
+            if not entities:return work
+            profile=self.definitions.profile._data_view()
+            # Pickups can change inventory, quantity and entity existence, but
+            # leave the frozen positions and pickup windows valid for this phase.
+            for index,pid,eid in pickup_candidates(state,profile,tick,roster,entities):
+                if work+index>budget: raise ValueError('Work budget exceeded')
+                plan=pickup(self._state,self.definitions,tick,pid,eid,profile)
+                if plan is not None:self._commit(plan)
+            work+=len(roster)*len(entities)
+            if work>budget: raise ValueError('Work budget exceeded')
+            return work
         elif phase==35:
             candidates=[('bed_check',pid,None) for pid in roster]
         elif phase==40:
@@ -197,8 +257,7 @@ class L2S3Engine(WorldEngine, L2Boundary):
         for kind,first,second in candidates:
             work+=1
             if work>budget: raise ValueError('Work budget exceeded')
-            if kind=='pickup': plan=pickup(self._state,self.definitions,tick,first,second)
-            elif kind=='bed_check': plan=check_bed_action(self._state,self.definitions,tick,first)
+            if kind=='bed_check': plan=check_bed_action(self._state,self.definitions,tick,first)
             elif kind=='purchase': plan=self._purchase_plan(tick,first)
             elif kind=='consume': plan=complete_consumption(self._state,self.definitions,tick,first)
             elif kind=='bed_complete': plan=complete_bed_break(self._state,self.definitions,tick,first)

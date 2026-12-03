@@ -14,15 +14,21 @@ class L2S2BuildingEngine(L2S2EconomyEngine):
 
     def set_public_references(self,data):
         from bedwars_arena.interfaces.l2_public_refs import PublicReferenceState
-        self._public_references=PublicReferenceState(self.definitions,self._state,data).data
+        self._public_references=PublicReferenceState(self.definitions,self._state,data)
+
+    def _bind_owned_references(self,references):
+        if (getattr(self.set_public_references,'__func__',None) is L2S2BuildingEngine.set_public_references and
+                references._definitions is self.definitions):
+            self._public_references=references._checked(self._state)
+        else:
+            self.set_public_references(references.data)
 
     def _resolve_block_reference(self,state,player_id,reference):
         """Resolve only a currently visible block from the caller's team mapping."""
-        from bedwars_arena.interfaces.l2_public_refs import PublicReferenceState
         from bedwars_arena.interfaces.l2_visibility import L2Visibility
-        data=getattr(self,'_public_references',None)
-        if data is None: return None
-        refs=PublicReferenceState(self.definitions,state,data); team=state['players'][player_id]['team_id']
+        refs=getattr(self,'_public_references',None)
+        if refs is None: return None
+        refs._checked(state); team=state['players'][player_id]['team_id']
         instance=refs._find_instance(team,reference)
         if instance is None: return None
         for key,block in counted(state['terrain'].items(),'reference_terrain_candidates',since=2):
@@ -42,7 +48,7 @@ class L2S2BuildingEngine(L2S2EconomyEngine):
             if plan is not None: self._commit(plan)
         handler={35:check_building,45:complete_placement,50:complete_break}.get(phase)
         if handler is not None:
-            for row in self.definitions.scenario.data['players']:
+            for row in self.definitions.scenario._data_view()['players']:
                 work+=1
                 if work>budget: raise ValueError('Work budget exceeded')
                 plan=handler(self._state,self.definitions,tick,row['player_id'])

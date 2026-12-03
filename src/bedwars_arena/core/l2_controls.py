@@ -6,6 +6,7 @@ than treating accepted input as an applied action.
 """
 from copy import deepcopy
 
+from ._l2_data_native import copy_l2_json
 from .controls import _outcome
 from .geometry import Vec2
 from .geometry_work import counted
@@ -13,13 +14,33 @@ from .l2_life import _require_phase, remove_effects
 from .transactions import ChangeSet
 
 
-def process_controls(state, definitions, tick, *, enabled=frozenset(), resolve_block=None):
+def _stage_controls(state,due):
+    """Fork only the mutable paths used by requests at this phase."""
+    old=state['execution']
+    players=state['players'].copy()
+    records=old['request_records'].copy()
+    outcomes=old['action_outcomes'].copy()
+    for pid in {request['player_id'] for request in due}:
+        players[pid]=copy_l2_json(players[pid])
+        records[pid]=records[pid].copy()
+        if pid in outcomes:outcomes[pid]=outcomes[pid].copy()
+    for request in due:
+        pid,rid=request['player_id'],request['request_id']
+        entry=records[pid][rid]
+        records[pid][rid]={**entry,'result':entry['result'].copy()}
+    return {**state,'players':players,
+            'execution':{**old,'request_records':records,'action_outcomes':outcomes}}
+
+
+def process_controls(state, definitions, tick, *, enabled=frozenset(), resolve_block=None,_borrow_state=False):
     _require_phase(state,tick,20)
     due=[r for r in counted(state['execution']['pending_requests'],'control_request_scans',since=3)
          if r['tick']==tick and r['phase']==20]
     if not due: return None
-    work=deepcopy(state); execution=work['execution']; plan=ChangeSet.from_state(state)
-    roster={row['player_id']:index for index,row in enumerate(definitions.scenario.data['players'])}
+    work=_stage_controls(state,due) if _borrow_state else copy_l2_json(state)
+    execution=work['execution']; plan=ChangeSet.from_state(state)
+    items=definitions.profile._data_view()['inventory']['items']
+    roster={row['player_id']:index for index,row in enumerate(definitions.scenario._data_view()['players'])}
     priority={'turn':0,'select_item':1,'movement':2,'interaction':3}
     due.sort(key=lambda r:(priority[r['group']],roster[r['player_id']],r['request_id']))
     for request in counted(due,'control_request_checks',since=3):
@@ -65,7 +86,7 @@ def process_controls(state, definitions, tick, *, enabled=frozenset(), resolve_b
                   kind=='shoot' and 'arrow' in enabled or kind=='place_tnt' and 'tnt' in enabled):
                 held=life['held_item']
                 if kind=='attack':
-                    if held is not None and definitions.profile.data['inventory']['items'][held]['melee_damage'] is None:
+                    if held is not None and items[held]['melee_damage'] is None:
                         reason='ITEM_NOT_HELD'
                 elif kind=='consume':
                     if held!=payload['item'] or life['inventory'].get(payload['item'],0)<1:

@@ -1,0 +1,226 @@
+"""Native operations on exact Python JSON containers with the GIL held."""
+
+from copy import deepcopy
+import ctypes
+from enum import IntEnum
+from functools import lru_cache
+import os
+import sys
+import sysconfig
+
+from ._l2_visibility_native import _LIBRARY_ENV, _load_library
+
+
+_OPERATIONS = (
+    'PyObject_Type', 'Py_IncRef', 'Py_DecRef',
+    'PyDict_Copy', 'PyDict_Next', 'PyDict_SetItem', 'PyDict_Size',
+    'PyList_GetSlice', 'PyList_Size', 'PyList_GetItem', 'PyList_SetItem',
+    'PyUnicode_GetLength', 'PyLong_AsLongLongAndOverflow',
+    'PyDict_GetItemWithError', 'PyBytes_FromStringAndSize', 'PyFloat_AsDouble',
+    'PyUnicode_AsUTF8AndSize', 'PyErr_Clear', 'PyObject_Repr', 'PySet_Add',
+)
+_TYPES = (dict, list, str, int, float, bool)
+
+
+class _PythonAPI(ctypes.Structure):
+    # Must match PythonApi in l2_data_native.rs.
+    _fields_ = [(name, ctypes.c_void_p) for name in _OPERATIONS]
+    _fields_ += [(t.__name__, ctypes.py_object) for t in _TYPES]
+    _fields_ += [('none', ctypes.py_object)]
+
+
+class JsonPreflight(IntEnum):
+    FALLBACK = 0
+    OVERSIZE = 1
+    ENCODE = 2
+    STREAM = 3
+
+
+class _CellKeys(ctypes.Structure):
+    _fields_ = [(name, ctypes.py_object) for name in
+                ('cells','x','z','ground','wall','bed','material','original','bed_codes')]
+
+
+_CELL_KEYS = ctypes.byref(_CellKeys('visible_cells','x','z','ground','wall','bed','material','original',
+                                  {'red':1,'blue':2,'green':3,'yellow':4}))
+
+
+@lru_cache(maxsize=1)
+def _load_python_library(path):
+    if sys.implementation.name != 'cpython' or sysconfig.get_config_var('Py_GIL_DISABLED'):
+        return None
+    geometry = _load_library(path)
+    # PyDLL keeps the GIL and propagates errors from any failing C-API call.
+    library = ctypes.PyDLL(geometry._name, handle=geometry._handle)
+    api = _PythonAPI(*(ctypes.cast(getattr(ctypes.pythonapi, name), ctypes.c_void_p)
+                       for name in _OPERATIONS), *_TYPES, None)
+    return library,ctypes.byref(api)
+
+
+@lru_cache(maxsize=1)
+def _load_data_kernels(path):
+    loaded=_load_python_library(path)
+    if loaded is None:return None
+    library,api=loaded
+    copy_json = library.bedwars_l2_copy_json
+    copy_json.argtypes = [ctypes.POINTER(_PythonAPI), ctypes.py_object, ctypes.py_object]
+    copy_json.restype = ctypes.c_int32
+    preflight = library.bedwars_l2_json_preflight
+    preflight.argtypes = [ctypes.POINTER(_PythonAPI), ctypes.py_object, ctypes.c_int64]
+    preflight.restype = ctypes.c_int32
+    plain = library.bedwars_l2_plain_state_json
+    plain.argtypes = [ctypes.POINTER(_PythonAPI), ctypes.py_object, ctypes.py_object]
+    plain.restype = ctypes.c_int32
+    return copy_json, preflight, plain, api
+
+
+def _data_kernels():
+    path = os.environ.get(_LIBRARY_ENV)
+    return _load_data_kernels(path) if path else None
+
+
+def copy_l2_json(value):
+    """Detach engine-owned JSON, retaining deepcopy semantics for other objects."""
+    kernels = _data_kernels()
+    if kernels is not None:
+        copy_json, _, _, api = kernels
+        output = [None]
+        if copy_json(api, value, output):
+            return output[0]
+    return deepcopy(value)
+
+
+def json_preflight(value, limit):
+    """Select an encoder or prove oversize using the canonical size bounds."""
+    kernels = _data_kernels()
+    if kernels is not None and type(limit) is int and 0 <= limit <= 2**63 - 1:
+        _, preflight, _, api = kernels
+        return JsonPreflight(preflight(api, value, limit))
+    return JsonPreflight.FALLBACK
+
+
+def plain_state_json(value, previous):
+    """Recognize plain safe JSON, borrowing only previously validated objects."""
+    kernels = _data_kernels()
+    if kernels is None:
+        return None
+    _, _, plain, api = kernels
+    return bool(plain(api, value, previous))
+
+
+@lru_cache(maxsize=1)
+def _load_projection_kernels(path):
+    loaded=_load_python_library(path)
+    if loaded is None:return None
+    library,api=loaded
+    common=[ctypes.POINTER(_PythonAPI),ctypes.POINTER(_CellKeys),ctypes.py_object]
+    copy=library.bedwars_l2_copy_projection
+    copy.argtypes=[*common,ctypes.py_object]; copy.restype=ctypes.c_int32
+    encode=library.bedwars_l2_encode_static_cells
+    encode.argtypes=[*common,ctypes.py_object]; encode.restype=ctypes.c_int32
+    route=library.bedwars_l2_visible_route
+    route.argtypes=[*common,ctypes.c_int32,ctypes.c_int32,ctypes.c_double,ctypes.c_double,
+                    ctypes.POINTER(ctypes.c_int32)]
+    route.restype=ctypes.c_int32
+    return copy,encode,route,api
+
+
+def _projection_kernels():
+    path=os.environ.get(_LIBRARY_ENV)
+    return _load_projection_kernels(path) if path else None
+
+
+def copy_l2_projection(value):
+    """Detach a frame-owned projection with independent cell dictionaries."""
+    kernels=_projection_kernels()
+    if kernels is not None:
+        copy,_,_,api=kernels
+        output=[None]
+        if copy(api,_CELL_KEYS,value,output):return output[0]
+    return copy_l2_json(value)
+
+
+def encode_static_cells(cells):
+    kernels=_projection_kernels()
+    if kernels is not None:
+        _,encode,_,api=kernels
+        output=[None]
+        if encode(api,_CELL_KEYS,cells,output):return output[0]
+    return None
+
+
+def visible_route(cells,start,target):
+    """Return (handled, first step) for a bounded, exact native route."""
+    kernels=_projection_kernels()
+    if kernels is not None and all(-120<=coordinate<=120 for coordinate in start) and all(
+            type(coordinate) in (int,float) and abs(coordinate)<=120 and (coordinate*2)%1==0
+            for coordinate in target):
+        _,_,route,api=kernels
+        point=(ctypes.c_int32*2)()
+        status=route(api,_CELL_KEYS,cells,*start,*target,point)
+        if status:return True,tuple(point) if status==2 else None
+    return False,None
+
+
+class _TerrainKeys(ctypes.Structure):
+    _fields_ = [(name, ctypes.py_object) for name in ('instance_id', 'kind')]
+
+
+_TERRAIN_KEYS = ctypes.byref(_TerrainKeys('instance_id', 'kind'))
+
+
+@lru_cache(maxsize=1)
+def _load_terrain_kernel(path):
+    loaded = _load_python_library(path)
+    if loaded is None:
+        return None
+    library, api = loaded
+    scan = library.bedwars_l2_scan_terrain
+    scan.argtypes = [ctypes.POINTER(_PythonAPI), ctypes.POINTER(_TerrainKeys),
+                     ctypes.py_object, ctypes.py_object, ctypes.POINTER(ctypes.c_int32),
+                     ctypes.c_uint64, ctypes.py_object, ctypes.py_object]
+    scan.restype = ctypes.c_int32
+    return scan, api
+
+
+def scan_terrain(terrain, originals, bounds, next_id):
+    """Check plain terrain and collect placed keys in the original iteration order."""
+    path = os.environ.get(_LIBRARY_ENV)
+    if not path or type(terrain) is not dict or not len(originals) <= len(terrain) <= 16_384:
+        return None
+    if not all(type(edge) is int and -2**31 <= edge < 2**31 for edge in bounds):
+        return None
+    kernel = _load_terrain_kernel(path)
+    if kernel is None:
+        return None
+    scan, api = kernel
+    ids = set()
+    placed = [None] * (len(terrain) - len(originals))
+    if scan(api, _TERRAIN_KEYS, terrain, originals, (ctypes.c_int32 * 4)(*bounds),
+            next_id, ids, placed) and len(ids) == len(terrain):
+        return ids, placed
+    return None
+
+
+@lru_cache(maxsize=1)
+def _load_size_kernel(path):
+    loaded = _load_python_library(path)
+    if loaded is None:
+        return None
+    library, api = loaded
+    size = library.bedwars_l2_json_utf8_size
+    size.argtypes = [ctypes.POINTER(_PythonAPI), ctypes.py_object]
+    size.restype = ctypes.c_ssize_t
+    return size, api
+
+
+def json_utf8_size(value):
+    """Return the compact UTF-8 JSON size for data supported by the kernel."""
+    path = os.environ.get(_LIBRARY_ENV)
+    kernels = _load_size_kernel(path) if path else None
+    if kernels is not None:
+        size, api = kernels
+        result = size(api, value)
+        if result >= 0:
+            return result
+    return None

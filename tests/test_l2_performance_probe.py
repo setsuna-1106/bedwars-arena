@@ -61,7 +61,8 @@ class L2PerformanceProbeTests(unittest.TestCase):
         self.assertEqual(plain.trace(),measured.trace())
 
     def test_geometry_measurement_and_cleanup_preserve_trace(self):
-        original=(Terrain.obstacles,Terrain.supported,Terrain.line_of_sight,L2Visibility.visible)
+        original=(Terrain.obstacles,Terrain.supported,Terrain.line_of_sight,
+                  L2Visibility.visible,probe.l2_visibility.scan_visible_rectangles)
         plain,_=probe.make_runner(self.definitions,'opening',instrumented=False,episode_limit=4)
         measured,_=probe.make_runner(self.definitions,'opening',instrumented=True,episode_limit=4)
         methods=(measured.match.open_round,measured.match.observe,measured.world.step)
@@ -69,7 +70,8 @@ class L2PerformanceProbeTests(unittest.TestCase):
         try:
             for _ in range(3): measured.decision_step()
         finally: meter.close()
-        self.assertEqual((Terrain.obstacles,Terrain.supported,Terrain.line_of_sight,L2Visibility.visible),original)
+        self.assertEqual((Terrain.obstacles,Terrain.supported,Terrain.line_of_sight,
+                          L2Visibility.visible,probe.l2_visibility.scan_visible_rectangles),original)
         self.assertEqual((measured.match.open_round,measured.match.observe,measured.world.step),methods)
         report=meter.report();self.assertEqual(report['completed_ticks'],3)
         self.assertGreater(report['peak']['observation']['visibility_queries'],0)

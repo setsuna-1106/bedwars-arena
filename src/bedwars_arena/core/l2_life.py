@@ -175,7 +175,7 @@ def complete_consumption(state, definitions, tick, player_id):
 
 def effective_physics(profile, player):
     """Return detached movement parameters; speed never scales knockback."""
-    physics=deepcopy(profile['physics'])
+    physics=deepcopy(dict(profile['physics']))
     if player['life']['kind']=='alive' and any(e['effect_type']=='speed' for e in player['life']['effects']):
         physics['speed_blocks_per_tick'] *= profile['consumables']['speed_multiplier']
     return physics

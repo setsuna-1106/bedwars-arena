@@ -36,4 +36,4 @@ where = ["src"]
 version = {attr = "bedwars_arena.__version__"}
 
 [tool.setuptools.package-data]
-bedwars_arena = ["core/data/*.json", "data/l1/*.json", "data/l1/schemas/*.json", "data/l2/*.json", "data/l2/schemas/*.json", "replay/*.html"]
+bedwars_arena = ["core/*.rs", "core/data/*.json", "data/l1/*.json", "data/l1/schemas/*.json", "data/l2/*.json", "data/l2/schemas/*.json", "replay/*.html"]

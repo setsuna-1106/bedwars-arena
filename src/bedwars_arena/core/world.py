@@ -55,13 +55,16 @@ class WorldEngine:
         from bedwars_arena.replay.snapshot import encode_snapshot
         return encode_snapshot(self._published, self.definitions)
 
+    def _publish_boundary(self, candidate):
+        self._state = candidate
+        self._published = deepcopy(candidate)
+
     def _publish_input(self, candidate):
         if self._fault is not None or self._state['result'] is not None:
             raise WorldFault('World cannot accept input after fault or result')
         candidate['execution']['revision'] += 1
         self._validate_boundary(candidate)
-        self._state=candidate
-        self._published=deepcopy(candidate)
+        self._publish_boundary(candidate)
 
     def open_round(self, decision_round_id: str):
         from .time import identifier
@@ -154,11 +157,9 @@ class WorldEngine:
             raise ValueError('Phase cursor must advance')
         execution=self._state['execution']
         target=(tick,phase)
-        if any((t['execute_at'],t['phase']) < target
-               for t in counted(execution['pending_tasks'],'phase_task_scans',since=3)):
+        if self._queue_behind(execution['pending_tasks'],target,'execute_at','phase_task_scans'):
             raise ValueError('Scheduled task lies behind the phase cursor')
-        if any((r['tick'],r['phase']) < target
-               for r in counted(execution['pending_requests'],'phase_request_scans',since=3)):
+        if self._queue_behind(execution['pending_requests'],target,'tick','phase_request_scans'):
             raise ValueError('Pending request lies behind the phase cursor')
         if any((i['created_at'],i['target_phase']) < target
                for i in counted(execution['pending_intents'],'phase_intent_cursor_scans',since=3)):
@@ -168,6 +169,13 @@ class WorldEngine:
         candidate['execution']['cursor']={'tick':tick,'phase':phase}
         candidate['execution']['revision']+=1
         self._state=candidate
+
+    def _queue_behind(self,queue,target,tick_key,work_key):
+        return any((row[tick_key],row['phase'])<target for row in counted(queue,work_key,since=3))
+
+    def _scheduled_for(self,queue,tick,phase):
+        task=ScheduledTask.from_dict(queue[0])
+        return task if (task.execute_at,task.phase)==(tick,phase) else None
 
     def _phase_plan(self, tick: int, phase: int) -> ChangeSet | None:
         """Build internal phase changes from the current committed state."""
@@ -345,7 +353,7 @@ class WorldEngine:
             self._commit(plan)
         return work
 
-    def step(self) -> dict:
+    def step(self,*,_return_state=True) -> dict:
         """Advance exactly one tick, or stop on fault without publishing half a tick."""
         if self._fault is not None:
             raise WorldFault('Faulted world cannot advance; restore a complete snapshot')
@@ -381,9 +389,8 @@ class WorldEngine:
                 work = self._process_gameplay_phase(tick,phase,work,budget)
                 while self._state['execution']['pending_tasks']:
                     charge('scheduler_head_checks',since=3)
-                    task = ScheduledTask.from_dict(self._state['execution']['pending_tasks'][0])
-                    if (task.execute_at,task.phase) != (tick,phase):
-                        break
+                    task=self._scheduled_for(self._state['execution']['pending_tasks'],tick,phase)
+                    if task is None:break
                     charge('scheduled_tasks_due',since=3)
                     work += 1
                     if work > budget:
@@ -395,10 +402,10 @@ class WorldEngine:
             candidate = self._state.copy()
             candidate['tick'] = tick
             self._validate_boundary(candidate)
-            self._state = candidate
-            self._published = deepcopy(candidate)
+            self._publish_boundary(candidate)
             self._last_facts = tuple(self._working_facts)
-            return self.state
+            if _return_state:return self.state
+            return {'tick':tick,'result':deepcopy(candidate['result'])}
         except Exception as error:
             if not self._phase_has_batch_commit:
                 # A failed first batch must not leave a partially entered phase.

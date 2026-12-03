@@ -4,6 +4,7 @@ Policies receive detached player projections only. Soft timeouts are measured
 after a callback returns; this in-process runner is not a hard sandbox.
 """
 from copy import deepcopy
+from functools import lru_cache
 from hashlib import sha256
 import json
 import os
@@ -12,8 +13,10 @@ import shutil
 import tempfile
 import time
 
-from bedwars_arena.core.time import identifier, integer
-from bedwars_arena.core.l2_capacity import _chunked_json_size, _json_exceeds_limit
+from bedwars_arena.core._l2_data_native import (JsonPreflight, copy_l2_json, copy_l2_projection,
+                                              encode_static_cells, json_preflight)
+from bedwars_arena.core.time import MAX_SAFE_INTEGER, identifier, integer
+from bedwars_arena.core.l2_capacity import _captured_json_size, _chunked_json_size, _json_exceeds_limit
 from bedwars_arena.core.l2_match_engine import L2MatchEngine
 from bedwars_arena.core.world import WorldFault
 from bedwars_arena.core.world_state import runtime_info
@@ -28,6 +31,94 @@ def _hash(value):
     return sha256(canonical(value)).hexdigest()
 
 
+@lru_cache(maxsize=64)
+def _object_key(name):
+    return canonical(name)+b':'
+
+
+def _projection_hashes(projections,previous_cells=None):
+    """Hash canonical objects, sharing encodings of the frame's immutable fields."""
+    encoded={}
+    hashes={}
+    current_cells={}
+    for pid,observation in projections.items():
+        parts=[]
+        for name,value in sorted(observation.items()):
+            identity=id(value)
+            data=encoded.get(identity)
+            if data is None:
+                if name=='visible_cells':
+                    previous=None if previous_cells is None else previous_cells.get(identity)
+                    data=previous[1] if previous is not None and previous[0] is value else encode_static_cells(value)
+                data=encoded[identity]=canonical(value) if data is None else data
+            if name=='visible_cells' and previous_cells is not None:current_cells[identity]=value,data
+            parts.append(_object_key(name)+data)
+        hashes[pid]=sha256(b'{'+b','.join(parts)+b'}').hexdigest()
+    if previous_cells is not None:
+        previous_cells.clear()
+        previous_cells.update(current_cells)
+    return hashes
+
+
+class _SnapshotEncoding:
+    """Share canonical field bytes with the preceding immutable boundary."""
+
+    _EXPAND={(),('world',),('world','state'),('world','state','execution'),
+             ('world','state','execution','request_records'),('public_references',),('public_references','teams')}
+    _CACHE=_EXPAND-{(),('world',),('public_references',)}
+
+    def __init__(self):
+        self._fields={}
+        self.size=None
+
+    def record(self,match):
+        self.size=None
+        view=match._borrow_snapshot()
+        if view is not None:
+            result=self._encode(view)
+            if result is not None:
+                size,digest=result
+                limit=view['world']['state']['execution_limits'].get('match_snapshot_utf8_bytes')
+                if limit is not None and size>limit:match._snapshot_size_fault()
+                self.size=size
+                return view,digest
+        snapshot=match.snapshot()
+        return snapshot,_hash(snapshot)
+
+    def _encode(self,view):
+        fields={};parts=[]
+
+        def object_parts(value,path):
+            parts.append(b'{')
+            for index,key in enumerate(sorted(value)):
+                if index:parts.append(b',')
+                parts.append(_object_key(key))
+                leaf=value[key]; field=(*path,key)
+                if field in self._EXPAND:
+                    if not object_parts(leaf,field):return False
+                elif path in self._CACHE:
+                    old=self._fields.get(field)
+                    if old is None or old[0] is not leaf:
+                        # Large or unusual values stay on the bounded path.
+                        if isinstance(leaf,(list,dict)) and json_preflight(leaf,2**63-1) is not JsonPreflight.ENCODE:
+                            return False
+                        old=leaf,canonical(leaf)
+                    fields[field]=old
+                    parts.append(old[1])
+                else:
+                    parts.append(canonical(leaf))
+            parts.append(b'}')
+            return True
+
+        if not object_parts(view,()):return None
+        size=sum(map(len,parts))
+        if size>4*1024*1024:return None
+        self._fields=fields
+        digest=sha256()
+        for part in parts:digest.update(part)
+        return size,digest.hexdigest()
+
+
 def _stream_hash(value):
     """Hash canonical JSON incrementally without building the complete encoding."""
     digest=sha256()
@@ -36,15 +127,20 @@ def _stream_hash(value):
     return digest.hexdigest()
 
 
-def _index_size_after(entry,count,current_bytes,limits):
+def _index_size_after(entry,count,current_bytes,limits,*,_snapshot_size=None):
     """Check and account for one snapshot index entry before retaining it."""
     if limits is None: return 0
     if count>=limits['count']:
         raise ValueError('L2 snapshot index count budget exceeded')
     remaining=limits['utf8_bytes']-current_bytes
-    if _json_exceeds_limit(entry,remaining):
+    if _snapshot_size is None:
+        size=_captured_json_size(entry,remaining)
+    else:
+        fields={key:value for key,value in entry.items() if key!='snapshot'}
+        size=len(canonical(fields))+len(b',"snapshot":')+_snapshot_size
+    if size>remaining:
         raise ValueError('L2 snapshot index utf8_bytes budget exceeded')
-    return current_bytes+_chunked_json_size(entry)
+    return current_bytes+size
 
 
 def _frame_size_after(frame,count,current_bytes,limits):
@@ -53,9 +149,10 @@ def _frame_size_after(frame,count,current_bytes,limits):
     if count>=limits['count']:
         raise ValueError('L2 frame record count budget exceeded')
     remaining=limits['utf8_bytes']-current_bytes
-    if _json_exceeds_limit(frame,remaining):
+    size=_captured_json_size(frame,remaining)
+    if size>remaining:
         raise ValueError('L2 frame record utf8_bytes budget exceeded')
-    return current_bytes+_chunked_json_size(frame)
+    return current_bytes+size
 
 
 def _reserve_input_record(name,count,limits):
@@ -142,6 +239,27 @@ def _validate_policy_diagnostics(startup,end,roster,limit):
         seen.add(entry['player_id'])
 
 
+def _cancel_requests(pid,round_id):
+    return [{'request_id':f'{round_id}-{pid}-fallback-m','kind':'cancel','payload':{'channel':'movement'}},
+            {'request_id':f'{round_id}-{pid}-fallback-i','kind':'cancel','payload':{'channel':'interaction'}}]
+
+_CANCEL_CAPTURE_FIXED_BYTES=len(canonical(encode_packet({
+    'protocol_version':1,'match_id':'','player_id':'','decision_round_id':'',
+    'observed_tick':MAX_SAFE_INTEGER,'life_index':MAX_SAFE_INTEGER,'requests':_cancel_requests('',''),
+})))
+
+
+def _cancel_capture_bound(packet):
+    # An astral character becomes two six-byte escapes in the packet. Each
+    # backslash is escaped again in the outer JSON string, for 14 bytes total.
+    match_id=packet['match_id']
+    player_id=packet['player_id']
+    round_id=packet['decision_round_id']
+    if not all(type(value) is str for value in (match_id,player_id,round_id)):
+        return None
+    return _CANCEL_CAPTURE_FIXED_BYTES+14*(len(match_id)+3*len(player_id)+3*len(round_id))
+
+
 def _capture_packet(packet,limit):
     if limit is not None and _definitely_oversized_json(packet,limit):
         raise InputCaptureLimit(_CAPTURE_ERROR)
@@ -209,6 +327,8 @@ class L2MatchRunner:
             self.identities[pid]={'name':name,'version':version}
         self.initial_snapshot=deepcopy(initial); self.episode=deepcopy(episode)
         self._last_complete_snapshot=deepcopy(initial); self._failure_snapshot=None
+        self._snapshot_encoding=_SnapshotEncoding()
+        self._visible_cell_encodings={}
         self.initial_events=sorted((event for value in state['execution']['seen_messages'].values()
                                     if (event:=json.loads(value))['category']=='fact'),key=lambda event:event['id'])
         self.frames=[]; self.rounds=[]; self.external_inputs=[]; self.snapshots=[]; self.failure=None
@@ -233,12 +353,12 @@ class L2MatchRunner:
                     limit=state['execution_limits'].get('policy_diagnostic_utf8_bytes_per_player')
                     self._startup_errors[pid]={'reason':'startup_error','detail':_policy_error_detail(error,limit)}
 
-    def _index_snapshot(self,snapshot):
+    def _index_snapshot(self,snapshot,*,_size=None):
         entry={'tick':snapshot['world']['state']['tick'],'round_cursor':len(self.rounds),
                'frame_cursor':len(self.frames),'external_cursor':len(self.external_inputs),'snapshot':snapshot}
         limits=self.match._published_state()['execution_limits'].get('snapshot_index_limits')
-        size=_index_size_after(entry,len(self.snapshots),self._snapshot_index_bytes,limits)
-        self.snapshots.append(deepcopy(entry));self._snapshot_index_bytes=size
+        size=_index_size_after(entry,len(self.snapshots),self._snapshot_index_bytes,limits,_snapshot_size=_size)
+        self.snapshots.append(copy_l2_json(entry));self._snapshot_index_bytes=size
 
     def _append_external_record(self,entry):
         self.external_inputs.append(entry)
@@ -248,10 +368,7 @@ class L2MatchRunner:
             if size>reserve:raise ValueError('L2 external record exceeded its internal reservation')
             self._external_record_bytes+=size
 
-    @staticmethod
-    def _fallback(pid,round_id):
-        return [{'request_id':f'{round_id}-{pid}-fallback-m','kind':'cancel','payload':{'channel':'movement'}},
-                {'request_id':f'{round_id}-{pid}-fallback-i','kind':'cancel','payload':{'channel':'interaction'}}]
+    _fallback=staticmethod(_cancel_requests)
 
     def _close(self):
         if self._closed: return
@@ -350,9 +467,10 @@ class L2MatchRunner:
             # Keep the original engine failure if diagnostics cannot be encoded.
             self._failed_round=None
 
-    def _collect_round(self,state,observations):
+    def _collect_round(self,state,observations,*,_borrowed=False):
         tick=state['tick']; round_id=f'round-{tick}'
         capture_limit=state['execution_limits'].get('input_capture_utf8_bytes')
+        detach=copy_l2_projection if _borrowed else copy_l2_json
         decisions={}; faults={}
         for pid in self.roster:
             observation=observations[pid]
@@ -367,7 +485,7 @@ class L2MatchRunner:
             else:
                 start=time.perf_counter()
                 try:
-                    raw=policy.act(deepcopy(observation)); elapsed=(time.perf_counter()-start)*1000
+                    raw=policy.act(detach(observation)); elapsed=(time.perf_counter()-start)*1000
                     if elapsed>self.timeout_ms:
                         reason='soft_timeout'; detail=f'{elapsed:.3f} ms'
                     elif not isinstance(raw,list):
@@ -390,11 +508,15 @@ class L2MatchRunner:
         prepared={}
         if capture_limit is not None:
             for packet in packets:
-                pid=packet['player_id'];replacement={**packet,'requests':self._fallback(pid,round_id)}
-                prepared[pid]=(_capture_packet(replacement,capture_limit),
-                               _capture_fault_original(packet['requests'],capture_limit))
-        entry={'observed_tick':tick,'round_id':round_id,
-               'observation_sha256':{pid:_hash(observations[pid]) for pid in self.roster},
+                pid=packet['player_id']
+                bound=_cancel_capture_bound(packet) if self._fallback is _cancel_requests else None
+                fallback=None
+                if bound is None or bound>capture_limit:
+                    fallback=_capture_packet({**packet,'requests':self._fallback(pid,round_id)},capture_limit)
+                prepared[pid]=fallback,_capture_fault_original(packet['requests'],capture_limit)
+        hashes=(_projection_hashes(observations,self._visible_cell_encodings) if _borrowed else
+                {pid:_hash(observations[pid]) for pid in self.roster})
+        entry={'observed_tick':tick,'round_id':round_id,'observation_sha256':hashes,
                'batch':encoded,'receipts':None,'replacements':[],'faults':faults}
         try:
             receipts=self.match.receive_actions_batch(packets)
@@ -412,8 +534,9 @@ class L2MatchRunner:
                              'original':(_capture_fault_original(packet['requests'],None) if capture_limit is None
                                          else prepared[pid][1])}
                 replacement={**packet,'requests':self._fallback(pid,round_id)}
-                attempt={'player_id':pid,'packet':(_capture_packet(replacement,None) if capture_limit is None
-                                                   else prepared[pid][0]),'receipt':None}
+                fallback=None if capture_limit is None else prepared[pid][0]
+                if fallback is None:fallback=_capture_packet(replacement,capture_limit)
+                attempt={'player_id':pid,'packet':fallback,'receipt':None}
                 entry['replacements'].append(attempt)
                 try:
                     replacement_receipt=self.match.receive_actions(replacement)
@@ -428,7 +551,7 @@ class L2MatchRunner:
             raise
         reserve=_round_record_reservation(state['execution_limits'],len(self.roster))
         if reserve is not None:
-            size=_chunked_json_size(entry,reserve)
+            size=_captured_json_size(entry,reserve)
             if size>reserve:
                 # This is an internal reservation invariant failure, not a
                 # configured quota rejection; retain inputs for diagnosis.
@@ -437,6 +560,11 @@ class L2MatchRunner:
             self._round_record_bytes+=size
         self.rounds.append(entry)
         if self._input_quota is not None:self._input_quota.add_round(entry)
+
+    def _round_observations(self):
+        projections=self.match._eager_projections()
+        if projections is None:return {pid:self.match.observe(pid) for pid in self.roster},False
+        return {pid:projections[pid] for pid in self.roster},True
 
     def decision_step(self):
         if self.terminated or self.truncated or self.failure is not None:
@@ -459,29 +587,28 @@ class L2MatchRunner:
                 stage='round_open'
                 self.match.open_round(f"round-{state['tick']}")
                 stage='round_observation'
-                observations={pid:self.match.observe(pid) for pid in self.roster}
+                observations,borrowed=self._round_observations()
                 stage='round_collection'
-                self._collect_round(state,observations)
+                self._collect_round(state,observations,_borrowed=borrowed)
             for _ in range(self.episode['decision_interval']):
                 stage='advance'
                 result=self.match.advance()
                 self.terminated=result['terminated']; self.truncated=result['truncated']
                 stage='recording'
-                snapshot=self.match.snapshot()
+                snapshot,digest=self._snapshot_encoding.record(self.match)
                 frame={'tick':result['tick'],'terminated':result['terminated'],
-                    'truncated':result['truncated'],'match_sha256':_hash(snapshot),
+                    'truncated':result['truncated'],'match_sha256':digest,
                     'events':list(self.world.last_facts),'round_cursor':len(self.rounds),
                     'external_cursor':len(self.external_inputs)}
                 stage='frame_recording'
                 size=_frame_size_after(frame,len(self.frames),self._frame_record_bytes,
                     self.match._published_state()['execution_limits'].get('frame_record_limits'))
                 self.frames.append(frame);self._frame_record_bytes=size
-                # The match snapshot and indexed snapshot are already detached;
-                # retain this private result instead of copying the whole tree twice.
+                # The private view is immutable. The index detaches its public copy.
                 self._last_complete_snapshot=snapshot
                 if self.snapshot_interval is not None and result['tick']%self.snapshot_interval==0:
                     stage='snapshot_index'
-                    self._index_snapshot(snapshot)
+                    self._index_snapshot(snapshot,_size=self._snapshot_encoding.size)
                 if self.terminated or self.truncated:
                     self._close(); break
         except Exception as error:

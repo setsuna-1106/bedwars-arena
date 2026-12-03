@@ -2,11 +2,13 @@
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from functools import lru_cache
 from hashlib import sha256
 from importlib.resources import files
 import json
 import math
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 
 from .profiles import L1DefinitionError, _require, validate_profile
@@ -102,6 +104,18 @@ def _canonical(value: dict[str, Any]) -> bytes:
         raise L1DefinitionError(f"cannot encode definition: {error}") from error
 
 
+@lru_cache(maxsize=32)
+def _immutable_definition_data(payload: bytes) -> Mapping[str, Any]:
+    def freeze(value):
+        if isinstance(value, dict):
+            return MappingProxyType({key: freeze(child) for key, child in value.items()})
+        if isinstance(value, list):
+            return tuple(map(freeze, value))
+        return value
+
+    return freeze(json.loads(payload))
+
+
 @dataclass(frozen=True, slots=True)
 class Definition:
     """An immutable canonical value; each call to data returns a detached copy."""
@@ -115,6 +129,10 @@ class Definition:
     @property
     def data(self) -> dict[str, Any]:
         return json.loads(self._canonical_bytes)
+
+    def _data_view(self) -> Mapping[str, Any]:
+        """Borrow the frozen definition inside read-only simulation paths."""
+        return _immutable_definition_data(self._canonical_bytes)
 
 
 @dataclass(frozen=True, slots=True)

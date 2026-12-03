@@ -3,10 +3,11 @@ from copy import deepcopy
 from types import MethodType
 import unittest
 
+from bedwars_arena.core.geometry_work import geometry_work
 from bedwars_arena.core.l2_definitions import load_l2_definitions
 from bedwars_arena.core.l2_generators import generator_attempt
 from bedwars_arena.core.l2_match_engine import L2MatchEngine
-from bedwars_arena.core.l2_state import validate_l2_state
+from bedwars_arena.core.l2_state import _L2ValidationCache, validate_l2_state
 from bedwars_arena.core.messages import ScheduledTask
 from bedwars_arena.core.transactions import ChangeSet, apply_plan
 from bedwars_arena.core.world import WorldEngine
@@ -52,6 +53,33 @@ class L2TransactionSharingTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'forced validation'):
             apply_plan(state, plan, budget=LIMITS, validate=fail, _share_unmodified=True)
         self.assertEqual(state, before)
+
+    def test_cached_transaction_preserves_geometric_charges_on_failure(self):
+        state = enter_phase(self.world().state, 1, 30)
+        original_tasks = state['execution']['pending_tasks']
+        cache = _L2ValidationCache()
+        validate_l2_state(state, self.definitions, _cache=cache)
+        plan = ChangeSet.from_state(state)
+        plan.containers['red'] = {'team_id':'red','inventory':{'iron':5}}
+
+        def run(limit, reuse):
+            with geometry_work(limit, revision=3) as meter:
+                try:
+                    candidate, _ = apply_plan(state, plan, budget=LIMITS, validate=lambda _: None,
+                                              _share_unmodified=True, _validation_cache=reuse)
+                except ValueError as error:
+                    self.assertEqual(str(error), 'L2 geometry work budget exceeded')
+                    candidate = None
+            return candidate, meter.report()
+
+        reference, work = run(100000, None)
+        limit = work['total']
+        shared, actual = run(limit, cache)
+        self.assertEqual((shared, actual), (reference, {**work, 'limit':limit}))
+        self.assertIs(shared['execution']['pending_tasks'], original_tasks)
+        for cutoff in (len(original_tasks)//2, limit-1):
+            with self.subTest(cutoff=cutoff):
+                self.assertEqual(run(cutoff, cache), run(cutoff, None))
 
     def test_real_phase_loop_matches_detached_commits(self):
         fast, reference = self.world(), self.world()
