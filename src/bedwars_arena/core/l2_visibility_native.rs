@@ -166,14 +166,14 @@ pub struct PathSupport {
 }
 
 fn path_support(
-    ground: &[[i32; 2]],
+    ground: impl IntoIterator<Item = [i32; 2]>,
     start: [f64; 2],
     delta: [f64; 2],
     half: [f64; 2],
 ) -> PathSupport {
     let mut intervals = Vec::new();
     let mut end = 0.0_f64;
-    for &[x, z] in ground {
+    for [x, z] in ground {
         let x = f64::from(x);
         let z = f64::from(z);
         let Some((x0, x1)) = open_axis(start[0], delta[0], x - half[0], x + 1.0 + half[0]) else {
@@ -211,12 +211,12 @@ fn path_support(
     result
 }
 
-fn projectile_entry(start: [f64; 2], delta: [f64; 2], cell: [i32; 2]) -> Option<f64> {
+fn projectile_entry(start: [f64; 2], delta: [f64; 2], low: [f64; 2], high: [f64; 2]) -> Option<f64> {
     let mut enter = 0.0_f64;
     let mut exit = 1.0_f64;
     for axis in 0..2 {
-        let low = f64::from(cell[axis]);
-        let high = low + 1.0;
+        let low = low[axis];
+        let high = high[axis];
         if delta[axis] == 0.0 {
             if start[axis] < low || start[axis] > high {
                 return None;
@@ -376,7 +376,99 @@ pub unsafe extern "C" fn bedwars_l2_path_support(
         return 0;
     }
     let ground = unsafe { slice::from_raw_parts(ground, count) };
-    unsafe { output.write(path_support(ground, [x, z], [dx, dz], [half_x, half_z])) };
+    unsafe { output.write(path_support(ground.iter().copied(), [x, z], [dx, dz], [half_x, half_z])) };
+    1
+}
+
+#[repr(C)]
+pub struct ClearMotion {
+    support_cells: usize,
+    path: PathSupport,
+}
+
+/// Compute the common collision-free movement case using a packed support grid.
+/// Return zero for starting overlap, an unsupported start, or any swept contact.
+///
+/// # Safety
+/// All pointers are valid and disjoint. Ground has one byte per cell in the
+/// bounded grid, obstacles has the stated number of boxes, and both use the
+/// exact coordinates of the Python terrain and its four boundary edges.
+#[no_mangle]
+pub unsafe extern "C" fn bedwars_l2_clear_motion(
+    ground: *const u8,
+    bounds: *const [i32; 4],
+    ground_count: usize,
+    obstacles: *const [f64; 4],
+    obstacle_count: usize,
+    x: f64,
+    z: f64,
+    dx: f64,
+    dz: f64,
+    half_x: f64,
+    half_z: f64,
+    output: *mut ClearMotion,
+) -> i32 {
+    let [left, right, bottom, top] = unsafe { *bounds };
+    let depth = (top - bottom) as usize;
+    let area = (right - left) as usize * depth;
+    let grid = unsafe { slice::from_raw_parts(ground, area) };
+    let obstacles = unsafe { slice::from_raw_parts(obstacles, obstacle_count) };
+    let [min_x, max_x, min_z, max_z] = [x - half_x, x + half_x, z - half_z, z + half_z];
+    if min_x >= max_x || min_z >= max_z {
+        return 0;
+    }
+    if obstacles.iter().any(|&[a, b, c, d]| {
+        min_x < b && a < max_x && min_z < d && c < max_z
+    }) {
+        return 0;
+    }
+    let occupied = |i: i32, j: i32| {
+        left <= i
+            && i < right
+            && bottom <= j
+            && j < top
+            && grid[(i - left) as usize * depth + (j - bottom) as usize] != 0
+    };
+    let rows = min_x.floor() as i32..max_x.ceil() as i32;
+    let cols = min_z.floor() as i32..max_z.ceil() as i32;
+    if rows.len().saturating_mul(cols.len()) > ground_count {
+        return 0;
+    }
+    let Some(support_cells) = rows
+        .flat_map(|i| cols.clone().map(move |j| (i, j)))
+        .position(|(i, j)| occupied(i, j))
+        .map(|index| index + 1)
+    else {
+        return 0;
+    };
+    for &[a, b, c, d] in obstacles {
+        let Some(ix) = open_axis(x, dx, a - half_x, b + half_x) else {
+            continue;
+        };
+        if ix.0 > 1.0 || ix.1 <= 0.0 {
+            continue;
+        }
+        let Some(iz) = open_axis(z, dz, c - half_z, d + half_z) else {
+            continue;
+        };
+        let entry = ix.0.max(iz.0);
+        if entry <= 1.0 && ix.1.min(iz.1) > entry.max(0.0) {
+            return 0;
+        }
+    }
+    let end_x = x + dx;
+    let end_z = z + dz;
+    let row_start = left.max((x.min(end_x) - half_x).floor() as i32 - 1);
+    let row_end = right.min((x.max(end_x) + half_x).ceil() as i32 + 1);
+    let col_start = bottom.max((z.min(end_z) - half_z).floor() as i32 - 1);
+    let col_end = top.min((z.max(end_z) + half_z).ceil() as i32 + 1);
+    let cells = (row_start..row_end).flat_map(|i| {
+        (col_start..col_end)
+            .filter(move |&j| occupied(i, j))
+            .map(move |j| [i, j])
+    });
+    let path = path_support(cells, [x, z], [dx, dz], [half_x, half_z]);
+    unsafe { output.write(ClearMotion { support_cells, path }) };
     1
 }
 
@@ -399,11 +491,44 @@ pub unsafe extern "C" fn bedwars_l2_projectile_sweep(
     let obstacles = unsafe { slice::from_raw_parts(obstacles, count) };
     obstacles
         .iter()
-        .filter_map(|&cell| projectile_entry([x, z], [dx, dz], cell))
+        .filter_map(|&[a, b]| {
+            let (a, b) = (f64::from(a), f64::from(b));
+            projectile_entry([x, z], [dx, dz], [a, b], [a + 1.0, b + 1.0])
+        })
         .fold(f64::INFINITY, f64::min)
 }
 
-/// Mark overlapping player/ground-item pairs in player-major order.
+/// Return the first roster-ordered player at the earliest projectile contact.
+///
+/// # Safety
+/// `boxes` points to `count` aligned, finite boxes with positive dimensions
+/// and `fraction` is writable, disjoint from the input.
+#[no_mangle]
+pub unsafe extern "C" fn bedwars_l2_projectile_target(
+    boxes: *const [f64; 4],
+    count: usize,
+    x: f64,
+    z: f64,
+    dx: f64,
+    dz: f64,
+    fraction: *mut f64,
+) -> isize {
+    let boxes = unsafe { slice::from_raw_parts(boxes, count) };
+    let mut earliest = f64::INFINITY;
+    let mut first = -1;
+    for (index, &[a, b, c, d]) in boxes.iter().enumerate() {
+        if let Some(at) = projectile_entry([x, z], [dx, dz], [a, c], [b, d]) {
+            if at < earliest {
+                first = index as isize;
+                earliest = at;
+            }
+        }
+    }
+    unsafe { fraction.write(earliest) };
+    first
+}
+
+/// Return overlapping player/ground-item indices in player-major order.
 ///
 /// # Safety
 /// `boxes`, `items` and `pairs` are nonoverlapping arrays with respectively
@@ -415,24 +540,73 @@ pub unsafe extern "C" fn bedwars_l2_pickup_pairs(
     players: usize,
     items: *const [f64; 2],
     ground: usize,
-    pairs: *mut u8,
-) {
-    if players == 0 || ground == 0 {
-        return;
+    pairs: *mut u16,
+) -> usize {
+    if players == 0 || ground == 0 || players.saturating_mul(ground) > 65_536 {
+        return 0;
     }
     let boxes = unsafe { std::slice::from_raw_parts(boxes, players) };
     let items = unsafe { std::slice::from_raw_parts(items, ground) };
     let pairs = unsafe { std::slice::from_raw_parts_mut(pairs, players * ground) };
-    for (&[min_x, max_x, min_z, max_z], row) in boxes.iter().zip(pairs.chunks_exact_mut(ground)) {
-        for (&[x, z], visible) in items.iter().zip(row) {
-            *visible = u8::from(min_x <= x && x <= max_x && min_z <= z && z <= max_z);
+    let mut length = 0;
+    for (row, &[min_x, max_x, min_z, max_z]) in boxes.iter().enumerate() {
+        for (col, &[x, z]) in items.iter().enumerate() {
+            if min_x <= x && x <= max_x && min_z <= z && z <= max_z {
+                pairs[length] = (row * ground + col) as u16;
+                length += 1;
+            }
         }
     }
+    length
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clear_motion_keeps_support_and_defers_swept_contact() {
+        let ground = [1; 9];
+        let bounds = [-1, 2, -1, 2];
+        let obstacles = [[1.0, 2.0, 0.0, 1.0]];
+        let mut result = std::mem::MaybeUninit::<ClearMotion>::uninit();
+        let status = unsafe {
+            bedwars_l2_clear_motion(
+                ground.as_ptr(), &bounds, ground.len(), obstacles.as_ptr(), obstacles.len(),
+                0.2, 0.1, 0.3, 0.0, 0.3, 0.3, result.as_mut_ptr(),
+            )
+        };
+        assert_eq!(status, 1);
+        let result = unsafe { result.assume_init() };
+        assert_eq!(result.support_cells, 1);
+        assert_eq!(result.path.loss, f64::INFINITY);
+
+        let mut result = std::mem::MaybeUninit::<ClearMotion>::uninit();
+        let status = unsafe {
+            bedwars_l2_clear_motion(
+                ground.as_ptr(), &bounds, ground.len(), obstacles.as_ptr(), obstacles.len(),
+                0.2, 0.1, 0.9, 0.0, 0.3, 0.3, result.as_mut_ptr(),
+            )
+        };
+        assert_eq!(status, 0);
+    }
+
+    #[test]
+    fn pickup_pairs_keep_player_and_item_order_with_closed_edges() {
+        let boxes = [[0.0, 2.0, 0.0, 2.0], [-2.0, 0.0, -2.0, 0.0]];
+        let items = [[0.0, 0.0], [-2.0, -2.0], [2.0, 2.0], [3.0, 3.0]];
+        let mut pairs = [0; 8];
+        let count = unsafe {
+            bedwars_l2_pickup_pairs(
+                boxes.as_ptr(),
+                boxes.len(),
+                items.as_ptr(),
+                items.len(),
+                pairs.as_mut_ptr(),
+            )
+        };
+        assert_eq!(&pairs[..count], &[0, 2, 4, 5]);
+    }
 
     #[test]
     fn wall_cell_is_visible_and_blocks_cells_behind_it() {
@@ -471,22 +645,34 @@ mod tests {
         let start = [0.5, 0.5];
         let delta = [2.0, 0.0];
         let half = [0.5, 0.5];
-        let gap = path_support(&[[0, 0], [2, 0]], start, delta, half);
+        let gap = path_support([[0, 0], [2, 0]], start, delta, half);
         assert_eq!(gap.loss, 0.5);
         assert_eq!((gap.intervals, gap.candidates), (2, 2));
         assert_eq!(
-            path_support(&[[0, 0], [1, 0], [2, 0]], start, delta, half).loss,
+            path_support([[0, 0], [1, 0], [2, 0]], start, delta, half).loss,
             f64::INFINITY
         );
-        let edge = path_support(&[[0, 0]], [-0.5, 0.5], [0.0, 0.0], half);
+        let edge = path_support([[0, 0]], [-0.5, 0.5], [0.0, 0.0], half);
         assert_eq!((edge.loss, edge.intervals, edge.candidates), (0.0, 0, 0));
     }
 
     #[test]
     fn projectile_can_hit_at_the_end_or_while_grazing() {
-        assert_eq!(projectile_entry([0.0, 0.0], [1.0, 1.0], [1, 1]), Some(1.0));
-        assert_eq!(projectile_entry([0.0, 1.0], [2.0, 0.0], [1, 1]), Some(0.5));
-        assert_eq!(projectile_entry([1.5, 1.5], [1.0, 0.0], [1, 1]), Some(0.0));
-        assert_eq!(projectile_entry([1.0, 1.5], [-1.0, 0.0], [1, 1]), None);
+        let cell = |start, delta| projectile_entry(start, delta, [1.0, 1.0], [2.0, 2.0]);
+        assert_eq!(cell([0.0, 0.0], [1.0, 1.0]), Some(1.0));
+        assert_eq!(cell([0.0, 1.0], [2.0, 0.0]), Some(0.5));
+        assert_eq!(cell([1.5, 1.5], [1.0, 0.0]), Some(0.0));
+        assert_eq!(cell([1.0, 1.5], [-1.0, 0.0]), None);
+    }
+
+    #[test]
+    fn projectile_players_keep_roster_order_on_ties() {
+        let boxes = [[2.0, 3.0, -1.0, 0.0], [1.0, 2.0, -0.3, 0.3], [1.0, 2.0, 0.0, 1.0]];
+        let mut at = f64::NAN;
+        let first = unsafe {
+            bedwars_l2_projectile_target(boxes.as_ptr(), boxes.len(), 0.0, 0.0, 3.0, 0.0, &mut at)
+        };
+        assert_eq!(first, 1);
+        assert_eq!(at, 1.0 / 3.0);
     }
 }

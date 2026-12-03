@@ -2,7 +2,7 @@
 from copy import deepcopy
 import math
 
-from ._l2_visibility_native import prepare_projectile_sweep
+from ._l2_visibility_native import prepare_projectile_sweep, prepare_projectile_targets
 from .controls import _outcome
 from .geometry import AABB, Vec2
 from .geometry_work import charge, charge_visits, counted, geometry_budget_allows
@@ -94,6 +94,8 @@ class _ArrowTerrain:
         self._map=map_data
         self._terrain=None
         self._sweep=None
+        self._players=None
+        self._targets={}
 
     def hit(self,state,start,delta):
         terrain=Terrain.from_world(state,self._map,_reuse=self._terrain)
@@ -113,6 +115,41 @@ class _ArrowTerrain:
                 if (time:=_point_entry(start,delta,box)) is not None),default=None)
         return at,terrain.bounds
 
+    def player_hit(self,state,start,delta,team,roster,physics):
+        if self._sweep is None or not geometry_budget_allows(len(roster)):
+            return None
+        players=state['players']
+        if players is not self._players:
+            self._players=players
+            self._targets={}
+        execution=state['execution']
+        excluded={(row['player_id'],row['life_index']) for row in execution['pending_deaths']}
+        excluded.update((row['payload'].get('player_id'),row['payload'].get('life_index'))
+                        for row in execution['pending_intents'] if row['kind']=='void_death_candidate')
+        key=team,frozenset(excluded)
+        targets=self._targets.get(key)
+        if targets is None:
+            ids=[]; boxes=[]
+            for index,row in enumerate(roster):
+                pid=row['player_id']; player=players[pid]; life=player['life']
+                if life['kind']!='alive' or player['team_id']==team or (pid,player['life_index']) in excluded:
+                    continue
+                pos=life['spatial']
+                box=AABB.centered(Vec2(pos['x'],pos['z']),physics['player_width'],physics['player_depth'])
+                ids.append((index,pid))
+                boxes.append((box.min_x,box.max_x,box.min_z,box.max_z))
+            targets=self._targets[key]=ids,prepare_projectile_targets(boxes) if boxes else None
+        ids,scan=targets
+        if scan is None and ids:
+            return None
+        charge_visits('projectile_player_candidates',len(roster))
+        hit=scan(start,delta) if scan is not None else None
+        if hit is None:
+            return ()
+        index,at=hit
+        roster_index,pid=ids[index]
+        return ((at,1,roster_index,pid),)
+
 
 def move_arrow(state,definitions,tick,entity_id,*,_terrain=None,_profile=None,_roster=None):
     """Sweep after player motion; walls/beds win ties over player AABBs."""
@@ -127,20 +164,26 @@ def move_arrow(state,definitions,tick,entity_id,*,_terrain=None,_profile=None,_r
         _terrain=_ArrowTerrain(definitions.map.data)
     terrain_hit,bounds=_terrain.hit(state,start,delta)
     hits=[] if terrain_hit is None else [(terrain_hit,0,0,None)]
-    for index,row in enumerate(counted(roster,'projectile_player_candidates')):
-        player=state['players'][row['player_id']]
-        if (player['life']['kind']!='alive' or player['team_id']==entity['source']['team_id'] or
-                _pending_void(state,player)):
-            continue
-        pos=player['life']['spatial']; box=AABB.centered(Vec2(pos['x'],pos['z']),
-            profile['physics']['player_width'],profile['physics']['player_depth'])
-        at=_point_entry(start,delta,box)
-        if at is not None: hits.append((at,1,index,player['player_id']))
+    target_hits=(_terrain.player_hit(state,start,delta,entity['source']['team_id'],roster,profile['physics'])
+                 if _roster is not None else None)
+    if target_hits is None:
+        for index,row in enumerate(counted(roster,'projectile_player_candidates')):
+            player=state['players'][row['player_id']]
+            if (player['life']['kind']!='alive' or player['team_id']==entity['source']['team_id'] or
+                    _pending_void(state,player)):
+                continue
+            pos=player['life']['spatial']; box=AABB.centered(Vec2(pos['x'],pos['z']),
+                profile['physics']['player_width'],profile['physics']['player_depth'])
+            at=_point_entry(start,delta,box)
+            if at is not None: hits.append((at,1,index,player['player_id']))
+    else:
+        hits.extend(target_hits)
     outside=_exit_time(start,delta,bounds)
     if outside is not None: hits.append((outside,2,0,None))
     plan=ChangeSet.from_state(state)
     if not hits:
-        updated=deepcopy(entity); end=start+delta
+        end=start+delta
+        updated=deepcopy(entity) if _roster is None else {**entity,'spatial':spatial.copy()}
         updated['spatial']['x']=end.x; updated['spatial']['z']=end.z; plan.entities[entity_id]=updated
         return plan
     at,kind,_,target_id=min(hits)

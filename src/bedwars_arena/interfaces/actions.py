@@ -4,8 +4,10 @@ import math
 from itertools import chain
 from threading import Lock
 
-from bedwars_arena.core.scheduler import _json
+from bedwars_arena.core._l2_data_native import (JsonPreflight, json_preflight, json_utf8_size,
+                                              owned_json_object_changes)
 from bedwars_arena.core.geometry_work import charge_visits, counted
+from bedwars_arena.core.scheduler import _json
 from bedwars_arena.core.time import MAX_SAFE_INTEGER, identifier, integer
 
 FIELDS = {'protocol_version','match_id','player_id','decision_round_id','observed_tick','life_index','requests'}
@@ -112,12 +114,38 @@ def _inspect_request_fingerprint(encoded):
     if type(encoded) is not str or len(encoded)>_FINGERPRINT_CACHE_MAX_CHARS:
         return _decode_request_fingerprint(encoded)
     cached=_fingerprint_cache.get(encoded)
-    if cached is not None: return cached
+    if cached is not None: return cached[0]
     result=_decode_request_fingerprint(encoded)
     with _fingerprint_cache_lock:
         if len(_fingerprint_cache)<_FINGERPRINT_CACHE_MAX_ENTRIES:
-            _fingerprint_cache.setdefault(encoded,result)
+            _fingerprint_cache.setdefault(encoded,(result,None,None,None))
     return result
+
+
+def _remember_checked_request(encoded, bindings, request, check):
+    if len(encoded)>_FINGERPRINT_CACHE_MAX_CHARS:
+        return
+    proof = (bindings,check,request['kind'],tuple(request['payload'].items()))
+    with _fingerprint_cache_lock:
+        if len(_fingerprint_cache)<_FINGERPRINT_CACHE_MAX_ENTRIES or encoded in _fingerprint_cache:
+            _fingerprint_cache[encoded] = proof
+
+
+def _checked_pending(encoded, item, check):
+    """Borrow syntax only when exact scalar types agree with the original."""
+    proof = _fingerprint_cache.get(encoded) if type(encoded) is str else None
+    payload = item['payload']
+    if (proof is None or proof[1] is not check or type(item['kind']) is not str or
+            item['kind'] != proof[2] or type(payload) is not dict or len(payload) != len(proof[3]) or
+            any(type(key) is not str for key in payload)):
+        return None
+    for key,expected in proof[3]:
+        if key not in payload:
+            return None
+        value = payload[key]
+        if type(value) is not type(expected) or value != expected:
+            return None
+    return proof[0]
 
 
 def result(request_id,round_id,status,reason,*,tick=None,action_id=None):
@@ -165,13 +193,18 @@ def validate_envelope(packet, *, match_id, players, max_bytes, max_requests=None
         return 'MALFORMED'
     if max_requests is not None and isinstance(packet.get('requests'),list) and len(packet['requests'])>max_requests:
         return 'MALFORMED'
-    if _definitely_oversized_json(packet,max_bytes):
+    preflight = json_preflight(packet,max_bytes) if max_requests is not None else JsonPreflight.FALLBACK
+    if preflight is JsonPreflight.OVERSIZE:
         return 'MALFORMED'
-    try:
-        encoded=json.dumps(packet,ensure_ascii=False,sort_keys=True,separators=(',',':'),allow_nan=True).encode('utf-8')
-    except (TypeError,ValueError,UnicodeError,OverflowError,RecursionError):
-        return 'MALFORMED'
-    if len(encoded) > max_bytes:
+    size = json_utf8_size(packet) if preflight is JsonPreflight.ENCODE else None
+    if size is None:
+        if preflight is JsonPreflight.FALLBACK and _definitely_oversized_json(packet,max_bytes):
+            return 'MALFORMED'
+        try:
+            size=len(json.dumps(packet,ensure_ascii=False,sort_keys=True,separators=(',',':'),allow_nan=True).encode('utf-8'))
+        except (TypeError,ValueError,UnicodeError,OverflowError,RecursionError):
+            return 'MALFORMED'
+    if size > max_bytes:
         return 'MALFORMED'
     if type(packet['protocol_version']) is not int or packet['protocol_version'] != 1:
         return 'UNSUPPORTED_PROTOCOL'
@@ -188,6 +221,30 @@ def validate_envelope(packet, *, match_id, players, max_bytes, max_requests=None
     if not isinstance(packet['requests'],list):
         return 'MALFORMED'
     return None
+
+
+def _validate_round_history(history, previous):
+    if history is previous:
+        charge_visits('request_round_history_checks',len(history),since=3)
+        return
+    if previous is not None and len(history) >= 32:
+        compare = owned_json_object_changes()
+        changes = None if compare is None else compare(history, previous)
+        if changes is not None:
+            try:
+                for round_id,tick in changes.items():
+                    identifier(round_id,'round id')
+                    integer(tick,'round tick')
+            except ValueError:
+                # Walk in the original order to report the first invalid or
+                # over-budget row and its exact work on a failed candidate.
+                pass
+            else:
+                charge_visits('request_round_history_checks',len(history),since=3)
+                return
+    for round_id,tick in counted(history.items(),'request_round_history_checks',since=3):
+        identifier(round_id,'round id')
+        integer(tick,'round tick')
 
 
 def validate_execution_requests(execution, state, profile, *, action_spec=None, budget=None, _previous=None):
@@ -207,11 +264,7 @@ def validate_execution_requests(execution, state, profile, *, action_spec=None, 
     if any(k not in players for k in records.keys() | outcomes.keys() | errors.keys()):
         raise ValueError('Unknown player in request ledgers')
     old,old_accepted=({}, {}) if _previous is None else _previous
-    if history is old.get('round_history'):
-        charge_visits('request_round_history_checks',len(history),since=3)
-    else:
-        for round_id,tick in counted(history.items(),'request_round_history_checks',since=3):
-            identifier(round_id,'round id');integer(tick,'round tick')
+    _validate_round_history(history, old.get('round_history'))
     current=execution['round']
     if current is not None:
         if not isinstance(current,dict) or set(current) != {'id','observed_tick','sealed','submitted'}:
@@ -269,7 +322,16 @@ def validate_execution_requests(execution, state, profile, *, action_spec=None, 
     if len(execution['seen_messages']) + total > budget['seen_messages_and_requests']:
         raise ValueError('Message/request ledger budget exceeded')
     pending_keys=set()
+    prior_pending = pending is old.get('pending_requests')
+    cursor = execution['cursor'] if pending else None
     for item in counted(pending,'pending_request_checks',since=3):
+        if prior_pending:
+            pid,rid = item['player_id'],item['request_id']
+            if records.get(pid,{}).get(rid) is old_records[pid][rid]:
+                if (item['tick'],item['phase']) < (cursor['tick'],cursor['phase']):
+                    raise ValueError('Pending request is behind phase cursor')
+                pending_keys.add((pid,rid))
+                continue
         if not isinstance(item,dict) or set(item) != {'player_id','request_id','kind','payload','group','phase','tick','life_index','decision_round_id'}:
             raise ValueError('Invalid pending request')
         pid,rid=item['player_id'],item['request_id']
@@ -277,17 +339,25 @@ def validate_execution_requests(execution, state, profile, *, action_spec=None, 
         if key in pending_keys or pid not in records or rid not in records[pid]:
             raise ValueError('Pending request identity invalid')
         pending_keys.add(key)
-        if records[pid][rid]['result']['status'] != 'accepted' or request_check({'request_id':rid,'kind':item['kind'],'payload':item['payload']}) is not None:
+        entry = records[pid][rid]
+        if entry['result']['status'] != 'accepted':
             raise ValueError('Pending request not accepted/valid')
-        raw=json.loads(records[pid][rid]['fingerprint'])
-        if (raw['request'] != {'request_id':rid,'kind':item['kind'],'payload':item['payload']}
-                or raw['life_index'] != item['life_index'] or raw['observed_tick']+1 != item['tick']
-                or raw['decision_round_id'] != item['decision_round_id']):
+        checked = _checked_pending(entry['fingerprint'],item,request_check)
+        if checked is None:
+            request = {'request_id':rid,'kind':item['kind'],'payload':item['payload']}
+            if request_check(request) is not None:
+                raise ValueError('Pending request not accepted/valid')
+            raw = json.loads(entry['fingerprint'])
+            if raw['request'] != request:
+                raise ValueError('Pending request differs from accepted content')
+            round_id,observed,life = raw['decision_round_id'],raw['observed_tick'],raw['life_index']
+        else:
+            _,_,round_id,_,observed,life = checked
+        if life != item['life_index'] or observed+1 != item['tick'] or round_id != item['decision_round_id']:
             raise ValueError('Pending request differs from accepted content')
         if item['group'] != request_group({'kind':item['kind'],'payload':item['payload']}) or item['phase'] != phases[item['group']]:
             raise ValueError('Pending request phase/group mismatch')
         integer(item['tick'],'request tick',1);integer(item['life_index'],'life_index',1)
-        cursor=execution['cursor']
         if (item['tick'],item['phase']) < (cursor['tick'],cursor['phase']):
             raise ValueError('Pending request is behind phase cursor')
     for pid,by_id in records.items():

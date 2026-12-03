@@ -38,11 +38,11 @@ class JsonPreflight(IntEnum):
 
 class _CellKeys(ctypes.Structure):
     _fields_ = [(name, ctypes.py_object) for name in
-                ('cells','x','z','ground','wall','bed','material','original','bed_codes')]
+                ('cells','x','z','ground','wall','bed','material','original','bed_codes','reference')]
 
 
 _CELL_KEYS = ctypes.byref(_CellKeys('visible_cells','x','z','ground','wall','bed','material','original',
-                                  {'red':1,'blue':2,'green':3,'yellow':4}))
+                                  {'red':1,'blue':2,'green':3,'yellow':4}, 'reference'))
 
 
 @lru_cache(maxsize=1)
@@ -90,6 +90,32 @@ def copy_l2_json(value):
     return deepcopy(value)
 
 
+@lru_cache(maxsize=1)
+def _load_changed_copy(path):
+    loaded = _load_python_library(path)
+    if loaded is None:
+        return None
+    library, api = loaded
+    copy = library.bedwars_l2_copy_changed_json
+    copy.argtypes = [ctypes.POINTER(_PythonAPI), ctypes.py_object, ctypes.py_object, ctypes.py_object]
+    copy.restype = ctypes.c_int32
+    return copy, api
+
+
+def copy_l2_changed_json(value, prior):
+    """Detach a plan update while preserving paths identical to a verified owned row."""
+    if value is prior:
+        return prior
+    path = os.environ.get(_LIBRARY_ENV)
+    loaded = _load_changed_copy(path) if path else None
+    if loaded is not None:
+        copy, api = loaded
+        output = [None]
+        if copy(api,value,prior,output):
+            return output[0]
+    return deepcopy(value)
+
+
 def json_preflight(value, limit):
     """Select an encoder or prove oversize using the canonical size bounds."""
     kernels = _data_kernels()
@@ -116,7 +142,7 @@ def _load_projection_kernels(path):
     common=[ctypes.POINTER(_PythonAPI),ctypes.POINTER(_CellKeys),ctypes.py_object]
     copy=library.bedwars_l2_copy_projection
     copy.argtypes=[*common,ctypes.py_object]; copy.restype=ctypes.c_int32
-    encode=library.bedwars_l2_encode_static_cells
+    encode=library.bedwars_l2_encode_projection_cells
     encode.argtypes=[*common,ctypes.py_object]; encode.restype=ctypes.c_int32
     route=library.bedwars_l2_visible_route
     route.argtypes=[*common,ctypes.c_int32,ctypes.c_int32,ctypes.c_double,ctypes.c_double,
@@ -140,7 +166,7 @@ def copy_l2_projection(value):
     return copy_l2_json(value)
 
 
-def encode_static_cells(cells):
+def encode_projection_cells(cells):
     kernels=_projection_kernels()
     if kernels is not None:
         _,encode,_,api=kernels
@@ -149,17 +175,59 @@ def encode_static_cells(cells):
     return None
 
 
+def bounded_route_coordinates(start,target):
+    return all(-120<=coordinate<=120 for coordinate in start) and all(
+            type(coordinate) in (int,float) and abs(coordinate)<=120 and (coordinate*2)%1==0
+            for coordinate in target)
+
+
 def visible_route(cells,start,target):
     """Return (handled, first step) for a bounded, exact native route."""
     kernels=_projection_kernels()
-    if kernels is not None and all(-120<=coordinate<=120 for coordinate in start) and all(
-            type(coordinate) in (int,float) and abs(coordinate)<=120 and (coordinate*2)%1==0
-            for coordinate in target):
+    if kernels is not None and bounded_route_coordinates(start,target):
         _,_,route,api=kernels
         point=(ctypes.c_int32*2)()
         status=route(api,_CELL_KEYS,cells,*start,*target,point)
         if status:return True,tuple(point) if status==2 else None
     return False,None
+
+
+_ROUTE_SIDE=241
+_RouteGrid=ctypes.c_uint8*((_ROUTE_SIDE*_ROUTE_SIDE+7)//8)
+
+
+@lru_cache(maxsize=1)
+def _load_route_grid_kernels(path):
+    loaded=_load_python_library(path)
+    if loaded is None:
+        return None
+    library,api=loaded
+    prepare=library.bedwars_l2_prepare_visible_routes
+    prepare.argtypes=[ctypes.POINTER(_PythonAPI),ctypes.POINTER(_CellKeys),ctypes.py_object,_RouteGrid]
+    prepare.restype=ctypes.c_int32
+    route=library.bedwars_l2_route_on_grid
+    route.argtypes=[_RouteGrid,ctypes.c_int32,ctypes.c_int32,ctypes.c_double,ctypes.c_double,
+                    ctypes.POINTER(ctypes.c_int32)]
+    route.restype=ctypes.c_int32
+    return prepare,route,api
+
+
+def prepare_visible_routes(cells):
+    """Prepare a walkable grid from a private immutable observation view."""
+    path=os.environ.get(_LIBRARY_ENV)
+    kernels=_load_route_grid_kernels(path) if path else None
+    if kernels is None:
+        return None
+    prepare,route,api=kernels
+    grid=_RouteGrid()
+    return (route,grid) if prepare(api,_CELL_KEYS,cells,grid) else None
+
+
+def route_on_grid(prepared,start,target):
+    """Query a prepared grid with coordinates checked by bounded_route_coordinates."""
+    route,grid=prepared
+    point=(ctypes.c_int32*2)()
+    return tuple(point) if route(grid,*start,*target,point)==2 else None
 
 
 class _TerrainKeys(ctypes.Structure):
@@ -211,16 +279,47 @@ def _load_size_kernel(path):
     size = library.bedwars_l2_json_utf8_size
     size.argtypes = [ctypes.POINTER(_PythonAPI), ctypes.py_object]
     size.restype = ctypes.c_ssize_t
-    return size, api
+    bounded = library.bedwars_l2_json_utf8_size_bounded
+    bounded.argtypes = [ctypes.POINTER(_PythonAPI), ctypes.py_object, ctypes.c_size_t]
+    bounded.restype = ctypes.c_ssize_t
+    return size, bounded, api
 
 
-def json_utf8_size(value):
-    """Return the compact UTF-8 JSON size for data supported by the kernel."""
+def json_utf8_size(value, *, limit=None):
+    """Return a supported compact UTF-8 JSON size within the optional limit."""
     path = os.environ.get(_LIBRARY_ENV)
     kernels = _load_size_kernel(path) if path else None
     if kernels is not None:
-        size, api = kernels
-        result = size(api, value)
+        size, bounded, api = kernels
+        if limit is None:
+            result = size(api, value)
+        elif type(limit) is int and 0 <= limit <= sys.maxsize:
+            result = bounded(api, value, limit)
+        else:
+            return None
         if result >= 0:
             return result
     return None
+
+
+@lru_cache(maxsize=1)
+def _load_object_changes(path):
+    loaded = _load_python_library(path)
+    if loaded is None:
+        return None
+    library, api = loaded
+    changes = library.bedwars_l2_json_object_changes
+    changes.argtypes = [ctypes.POINTER(_PythonAPI), *([ctypes.py_object] * 3)]
+    changes.restype = ctypes.c_int32
+
+    def compare(current, previous):
+        result = {}
+        return result if changes(api, current, previous, result) else None
+
+    return compare
+
+
+def owned_json_object_changes():
+    """Return a sparse comparison for validated, engine-owned plain objects."""
+    path = os.environ.get(_LIBRARY_ENV)
+    return _load_object_changes(path) if path else None

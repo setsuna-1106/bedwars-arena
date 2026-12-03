@@ -198,11 +198,13 @@ pub struct CellKeys {
     material: Object,
     original: Object,
     bed_codes: Object,
+    reference: Object,
 }
 
-fn copy_value<'a>(
+fn copy_value<'a, const REUSE: bool>(
     api: &'a PythonApi,
     value: Object,
+    prior: Object,
     depth: usize,
     memo: &mut HashMap<Object, Option<Owned<'a>>>,
     fast_cells: Option<(Object, &CellKeys)>,
@@ -216,6 +218,12 @@ fn copy_value<'a>(
         // cycle semantics. Completed nodes preserve repeated references.
         return Owned::retain(api, previous.as_ref()?.as_ptr());
     }
+    if REUSE && value == prior {
+        let borrowed = Owned::retain(api, value)?;
+        memo.try_reserve(1).ok()?;
+        memo.insert(value, Owned::retain(api, value));
+        return Some(borrowed);
+    }
     if depth >= MAX_DEPTH {
         return None;
     }
@@ -225,6 +233,7 @@ fn copy_value<'a>(
     {
         clone_cells(api, keys, pointer)?
     } else if matches!(kind, Kind::Dict) {
+        let borrow_children = REUSE && matches!(api.kind(prior), Some(Kind::Dict));
         let copy = Owned::new(api, unsafe { (api.dict_copy)(value) })?;
         let (mut pos, mut key, mut child) = (0, null_mut(), null_mut());
         // Walk a private shallow copy. Updating its values preserves the key
@@ -233,7 +242,12 @@ fn copy_value<'a>(
             if !matches!(api.kind(key), Some(Kind::Str)) {
                 return None;
             }
-            let cloned = copy_value(api, child, depth + 1, memo, fast_cells)?;
+            let before = if borrow_children {
+                unsafe { (api.dict_get)(prior, key) }
+            } else {
+                null_mut()
+            };
+            let cloned = copy_value::<REUSE>(api, child, before, depth + 1, memo, fast_cells)?;
             if cloned.as_ptr() != child
                 && unsafe { (api.dict_set)(copy.as_ptr(), key, cloned.as_ptr()) } != 0
             {
@@ -243,10 +257,20 @@ fn copy_value<'a>(
         copy
     } else {
         let len = unsafe { (api.list_size)(value) };
+        let prior_len = if REUSE && matches!(api.kind(prior), Some(Kind::List)) {
+            unsafe { (api.list_size)(prior) }
+        } else {
+            0
+        };
         let copy = Owned::new(api, unsafe { (api.list_slice)(value, 0, len) })?;
         for index in 0..len {
             let child = unsafe { (api.list_get)(copy.as_ptr(), index) };
-            let cloned = copy_value(api, child, depth + 1, memo, fast_cells)?;
+            let before = if index < prior_len {
+                unsafe { (api.list_get)(prior, index) }
+            } else {
+                null_mut()
+            };
+            let cloned = copy_value::<REUSE>(api, child, before, depth + 1, memo, fast_cells)?;
             if cloned.as_ptr() != child
                 && unsafe { (api.list_set)(copy.as_ptr(), index, cloned.into_ptr()) } != 0
             {
@@ -272,10 +296,31 @@ pub unsafe extern "C" fn bedwars_l2_copy_json(
     output: Object,
 ) -> i32 {
     let api = unsafe { &*api };
-    let Some(copy) = copy_value(api, value, 0, &mut HashMap::new(), None) else {
+    let Some(copy) = copy_value::<false>(api, value, null_mut(), 0, &mut HashMap::new(), None)
+    else {
         return 0;
     };
     // PyList_SetItem takes ownership of the new reference.
+    i32::from(unsafe { (api.list_set)(output, 0, copy.into_ptr()) } == 0)
+}
+
+/// Detach changed paths while retaining identical branches of a proven owned row.
+///
+/// # Safety
+/// The caller holds the GIL, supplies stable live objects and a private output
+/// list as for `bedwars_l2_copy_json`. The prior row is verified plain JSON,
+/// engine owned and immutable.
+#[no_mangle]
+pub unsafe extern "C" fn bedwars_l2_copy_changed_json(
+    api: *const PythonApi,
+    value: Object,
+    prior: Object,
+    output: Object,
+) -> i32 {
+    let api = unsafe { &*api };
+    let Some(copy) = copy_value::<true>(api, value, prior, 0, &mut HashMap::new(), None) else {
+        return 0;
+    };
     i32::from(unsafe { (api.list_set)(output, 0, copy.into_ptr()) } == 0)
 }
 
@@ -318,7 +363,14 @@ pub unsafe extern "C" fn bedwars_l2_copy_projection(
 ) -> i32 {
     let (api, keys) = unsafe { (&*api, &*keys) };
     let cells = unsafe { (api.dict_get)(value, keys.cells) };
-    let Some(copy) = copy_value(api, value, 0, &mut HashMap::new(), Some((cells, keys))) else {
+    let Some(copy) = copy_value::<false>(
+        api,
+        value,
+        null_mut(),
+        0,
+        &mut HashMap::new(),
+        Some((cells, keys)),
+    ) else {
         return 0;
     };
     i32::from(unsafe { (api.list_set)(output, 0, copy.into_ptr()) } == 0)
@@ -326,6 +378,8 @@ pub unsafe extern "C" fn bedwars_l2_copy_projection(
 
 const CELL_LIMIT: i32 = 120;
 const SIDE: usize = 2 * CELL_LIMIT as usize + 1;
+const ROUTE_GRID_LEN: usize = (SIDE * SIDE + 7) / 8;
+type RouteGrid = [u8; ROUTE_GRID_LEN];
 
 fn grid_coordinate(api: &PythonApi, value: Object) -> Option<i32> {
     if !matches!(api.kind(value), Some(Kind::Int)) {
@@ -359,27 +413,67 @@ fn read_cell(api: &PythonApi, keys: &CellKeys, cell: Object) -> Option<([i32; 2]
         .then_some(([x, z], content))
 }
 
-fn encode_static_cells(api: &PythonApi, keys: &CellKeys, cells: Object) -> Option<Vec<u8>> {
+fn write_cell_block(
+    api: &PythonApi,
+    keys: &CellKeys,
+    block: Object,
+    output: &mut Vec<u8>,
+) -> Option<()> {
+    if block == api.none {
+        output.extend_from_slice(b"null");
+        return Some(());
+    }
+    if !matches!(api.kind(block), Some(Kind::Dict)) {
+        return None;
+    }
+    let material = unsafe { (api.dict_get)(block, keys.material) };
+    let size = unsafe { (api.dict_size)(block) };
+    if material == keys.original && size == 1 {
+        output.extend_from_slice(br#"{"material":"original"}"#);
+        return Some(());
+    }
+    if size != 2 || !matches!(api.kind(material), Some(Kind::Str)) {
+        return None;
+    }
+    let name = unsafe { api.utf8(material) }?;
+    if !matches!(name, b"wool" | b"wood" | b"end_stone") {
+        return None;
+    }
+    let reference = unsafe { (api.dict_get)(block, keys.reference) };
+    output.extend_from_slice(br#"{"material":""#);
+    output.extend_from_slice(name);
+    output.extend_from_slice(br#"","reference":"#);
+    if reference == api.none {
+        output.extend_from_slice(b"null");
+    } else {
+        if !matches!(api.kind(reference), Some(Kind::Str)) {
+            return None;
+        }
+        let bytes = unsafe { api.utf8(reference) }?;
+        if !bytes
+            .iter()
+            .all(|&c| (32..=126).contains(&c) && c != b'"' && c != b'\\')
+        {
+            return None;
+        }
+        output.push(b'"');
+        output.extend_from_slice(bytes);
+        output.push(b'"');
+    }
+    output.push(b'}');
+    Some(())
+}
+
+fn encode_projection_cells(api: &PythonApi, keys: &CellKeys, cells: Object) -> Option<Vec<u8>> {
     let len = cell_list_length(api, cells)?;
     let mut output = Vec::with_capacity(64 * len as usize + 2);
     output.push(b'[');
     for index in 0..len {
         let cell = unsafe { (api.list_get)(cells, index) };
         let ([x, z], [ground, wall, bed]) = read_cell(api, keys, cell)?;
-        if wall != api.none || unsafe { (api.dict_size)(cell) } != 5 {
+        if unsafe { (api.dict_size)(cell) } != 5 {
             return None;
         }
-        let ground = if ground == api.none {
-            "null"
-        } else {
-            if !matches!(api.kind(ground), Some(Kind::Dict))
-                || unsafe { (api.dict_size)(ground) } != 1
-                || unsafe { (api.dict_get)(ground, keys.material) } != keys.original
-            {
-                return None;
-            }
-            r#"{"material":"original"}"#
-        };
         let bed = if bed == api.none {
             "null"
         } else {
@@ -398,29 +492,31 @@ fn encode_static_cells(api: &PythonApi, keys: &CellKeys, cells: Object) -> Optio
         if index != 0 {
             output.push(b',');
         }
-        write!(
-            &mut output,
-            r#"{{"bed":{bed},"ground":{ground},"wall":null,"x":{x},"z":{z}}}"#
-        )
-        .ok()?;
+        output.extend_from_slice(br#"{"bed":"#);
+        output.extend_from_slice(bed.as_bytes());
+        output.extend_from_slice(br#","ground":"#);
+        write_cell_block(api, keys, ground, &mut output)?;
+        output.extend_from_slice(br#","wall":"#);
+        write_cell_block(api, keys, wall, &mut output)?;
+        write!(&mut output, r#","x":{x},"z":{z}}}"#).ok()?;
     }
     output.push(b']');
     Some(output)
 }
 
-/// Encode validated, static cell records in canonical JSON field order.
+/// Encode visible cell records in canonical JSON field order.
 /// # Safety
 /// The GIL is held, all pointers are valid and `output` is a private
 /// one-element exact list.
 #[no_mangle]
-pub unsafe extern "C" fn bedwars_l2_encode_static_cells(
+pub unsafe extern "C" fn bedwars_l2_encode_projection_cells(
     api: *const PythonApi,
     keys: *const CellKeys,
     cells: Object,
     output: Object,
 ) -> i32 {
     let (api, keys) = unsafe { (&*api, &*keys) };
-    let Some(bytes) = encode_static_cells(api, keys, cells) else {
+    let Some(bytes) = encode_projection_cells(api, keys, cells) else {
         return 0;
     };
     let Some(value) = Owned::new(api, unsafe {
@@ -439,12 +535,21 @@ fn cell_index([x, z]: [i32; 2]) -> Option<usize> {
     Some((x + CELL_LIMIT) as usize * SIDE + (z + CELL_LIMIT) as usize)
 }
 
-fn route_step(mut walkable: Vec<bool>, start: [i32; 2], [x, z]: [f64; 2]) -> Option<[i32; 2]> {
-    let index = cell_index(start)?;
-    if !walkable[index] {
+fn take_walkable(walkable: &mut RouteGrid, cell: [i32; 2]) -> bool {
+    let Some(index) = cell_index(cell) else {
+        return false;
+    };
+    let mask = 1 << (index % 8);
+    let byte = &mut walkable[index / 8];
+    let found = *byte & mask != 0;
+    *byte &= !mask;
+    found
+}
+
+fn route_step(mut walkable: RouteGrid, start: [i32; 2], [x, z]: [f64; 2]) -> Option<[i32; 2]> {
+    if !take_walkable(&mut walkable, start) {
         return None;
     }
-    walkable[index] = false;
     let mut queue = vec![(start, start, 0)];
     let mut best = (f64::INFINITY, 0, start);
     let mut direction = start;
@@ -460,11 +565,7 @@ fn route_step(mut walkable: Vec<bool>, start: [i32; 2], [x, z]: [f64; 2]) -> Opt
             direction = first;
         }
         for neighbor in [[cx, cz - 1], [cx + 1, cz], [cx, cz + 1], [cx - 1, cz]] {
-            let Some(index) = cell_index(neighbor) else {
-                continue;
-            };
-            if walkable[index] {
-                walkable[index] = false;
+            if take_walkable(&mut walkable, neighbor) {
                 queue.push((
                     neighbor,
                     if depth == 0 { neighbor } else { first },
@@ -474,6 +575,62 @@ fn route_step(mut walkable: Vec<bool>, start: [i32; 2], [x, z]: [f64; 2]) -> Opt
         }
     }
     Some(direction)
+}
+
+fn walkable_from_cells(api: &PythonApi, keys: &CellKeys, cells: Object) -> Option<RouteGrid> {
+    let len = cell_list_length(api, cells)?;
+    let mut walkable = [0; ROUTE_GRID_LEN];
+    for index in 0..len {
+        let cell = unsafe { (api.list_get)(cells, index) };
+        let (point, [ground, wall, bed]) = read_cell(api, keys, cell)?;
+        let index = cell_index(point)?;
+        let mask = 1 << (index % 8);
+        let byte = &mut walkable[index / 8];
+        if ground != api.none && wall == api.none && bed == api.none {
+            *byte |= mask;
+        } else {
+            *byte &= !mask;
+        }
+    }
+    Some(walkable)
+}
+
+/// Prepare the immutable topology used by a stock policy's exact visible view.
+/// # Safety
+/// The GIL is held and `output` is writable for one grid.
+#[no_mangle]
+pub unsafe extern "C" fn bedwars_l2_prepare_visible_routes(
+    api: *const PythonApi,
+    keys: *const CellKeys,
+    cells: Object,
+    output: *mut RouteGrid,
+) -> i32 {
+    let (api, keys) = unsafe { (&*api, &*keys) };
+    let Some(walkable) = walkable_from_cells(api, keys, cells) else {
+        return 0;
+    };
+    unsafe { output.write(walkable) };
+    1
+}
+
+/// Query a prepared grid with the same neighbor and tie order as the Python script.
+/// # Safety
+/// `grid` is readable for one grid, `output` is writable for one 2-D point,
+/// and the target coordinates are bounded multiples of one half.
+#[no_mangle]
+pub unsafe extern "C" fn bedwars_l2_route_on_grid(
+    grid: *const RouteGrid,
+    sx: i32,
+    sz: i32,
+    x: f64,
+    z: f64,
+    output: *mut [i32; 2],
+) -> i32 {
+    let Some(step) = route_step(unsafe { *grid }, [sx, sz], [x, z]) else {
+        return 1;
+    };
+    unsafe { output.write(step) };
+    2
 }
 
 /// Find the first visible route step with the same breadth-first and ranking
@@ -493,25 +650,10 @@ pub unsafe extern "C" fn bedwars_l2_visible_route(
     output: *mut [i32; 2],
 ) -> i32 {
     let (api, keys) = unsafe { (&*api, &*keys) };
-    let Some(len) = cell_list_length(api, cells) else {
+    let Some(walkable) = walkable_from_cells(api, keys, cells) else {
         return 0;
     };
-    let mut walkable = vec![false; SIDE * SIDE];
-    for index in 0..len {
-        let cell = unsafe { (api.list_get)(cells, index) };
-        let Some((point, [ground, wall, bed])) = read_cell(api, keys, cell) else {
-            return 0;
-        };
-        let Some(index) = cell_index(point) else {
-            return 0;
-        };
-        walkable[index] = ground != api.none && wall == api.none && bed == api.none;
-    }
-    let Some(step) = route_step(walkable, [sx, sz], [x, z]) else {
-        return 1;
-    };
-    unsafe { output.write(step) };
-    2
+    unsafe { bedwars_l2_route_on_grid(&walkable, sx, sz, x, z, output) }
 }
 
 #[repr(C)]
@@ -763,27 +905,45 @@ fn json_string_size(api: &PythonApi, value: Object) -> Option<usize> {
     utf8.len().checked_add(escaping)?.checked_add(2)
 }
 
-fn json_utf8_size(api: &PythonApi, value: Object, depth: usize) -> Option<usize> {
-    match api.kind(value)? {
+fn json_utf8_size<const BOUNDED: bool>(
+    api: &PythonApi,
+    value: Object,
+    depth: usize,
+    limit: usize,
+) -> Option<usize> {
+    let size = match api.kind(value)? {
         Kind::Dict if depth < MAX_DEPTH => {
             let len = unsafe { (api.dict_size)(value) } as usize;
             let mut size = len.checked_add(len.saturating_sub(1))?.checked_add(2)?;
+            if BOUNDED && size > limit {
+                return None;
+            }
             let (mut pos, mut key, mut child) = (0, null_mut(), null_mut());
             while unsafe { (api.dict_next)(value, &mut pos, &mut key, &mut child) } != 0 {
                 if !matches!(api.kind(key), Some(Kind::Str)) {
                     return None;
                 }
                 size = size.checked_add(json_string_size(api, key)?)?;
-                size = size.checked_add(json_utf8_size(api, child, depth + 1)?)?;
+                if BOUNDED && size > limit {
+                    return None;
+                }
+                size = size.checked_add(json_utf8_size::<BOUNDED>(
+                    api, child, depth + 1, limit.saturating_sub(size),
+                )?)?;
             }
             Some(size)
         }
         Kind::List if depth < MAX_DEPTH => {
             let len = unsafe { (api.list_size)(value) };
             let mut size = (len as usize).saturating_sub(1).checked_add(2)?;
+            if BOUNDED && size > limit {
+                return None;
+            }
             for index in 0..len {
                 let child = unsafe { (api.list_get)(value, index) };
-                size = size.checked_add(json_utf8_size(api, child, depth + 1)?)?;
+                size = size.checked_add(json_utf8_size::<BOUNDED>(
+                    api, child, depth + 1, limit.saturating_sub(size),
+                )?)?;
             }
             Some(size)
         }
@@ -809,14 +969,16 @@ fn json_utf8_size(api: &PythonApi, value: Object, depth: usize) -> Option<usize>
         }
         Kind::Singleton => {
             if value == api.none {
-                return Some(4);
+                Some(4)
+            } else {
+                let mut overflow = 0;
+                let is_true = unsafe { (api.long_value)(value, &mut overflow) } == 1;
+                Some(if is_true { 4 } else { 5 })
             }
-            let mut overflow = 0;
-            let is_true = unsafe { (api.long_value)(value, &mut overflow) } == 1;
-            Some(if is_true { 4 } else { 5 })
         }
         Kind::Dict | Kind::List => None,
-    }
+    }?;
+    (!BOUNDED || size <= limit).then_some(size)
 }
 
 /// Count compact JSON bytes with non-ASCII text written as UTF-8.
@@ -829,7 +991,56 @@ pub unsafe extern "C" fn bedwars_l2_json_utf8_size(
     api: *const PythonApi,
     value: Object,
 ) -> isize {
-    json_utf8_size(unsafe { &*api }, value, 0)
+    json_utf8_size::<false>(unsafe { &*api }, value, 0, 0)
         .and_then(|size| isize::try_from(size).ok())
         .unwrap_or(-1)
+}
+
+/// Return the size of exact compact JSON only when it fits the limit.
+/// Oversize and unsupported objects both defer to the original validation.
+///
+/// # Safety
+/// The caller holds the GIL and supplies a valid API table and a live object.
+#[no_mangle]
+pub unsafe extern "C" fn bedwars_l2_json_utf8_size_bounded(
+    api: *const PythonApi,
+    value: Object,
+    limit: usize,
+) -> isize {
+    json_utf8_size::<true>(unsafe { &*api }, value, 0, limit)
+        .and_then(|size| isize::try_from(size).ok())
+        .unwrap_or(-1)
+}
+
+/// Return changed rows of two owned JSON objects with a shared key set or
+/// new keys. Removing a key declines so the caller can rebuild the encoding.
+///
+/// # Safety
+/// The GIL is held and the caller has proved that both objects and their
+/// string keys have exact built-in types. Output is a fresh built-in dict.
+#[no_mangle]
+pub unsafe extern "C" fn bedwars_l2_json_object_changes(
+    api: *const PythonApi,
+    current: Object,
+    previous: Object,
+    output: Object,
+) -> i32 {
+    let api = unsafe { &*api };
+    let (count, old_count) = unsafe { ((api.dict_size)(current), (api.dict_size)(previous)) };
+    if count < old_count {
+        return 0;
+    }
+    let mut added = 0;
+    let (mut position, mut key, mut row) = (0, null_mut(), null_mut());
+    while unsafe { (api.dict_next)(current, &mut position, &mut key, &mut row) } != 0 {
+        let old_row = unsafe { (api.dict_get)(previous, key) };
+        added += isize::from(old_row.is_null());
+        if added > count - old_count {
+            return 0;
+        }
+        if old_row != row && unsafe { (api.dict_set)(output, key, row) } != 0 {
+            return 0;
+        }
+    }
+    1
 }

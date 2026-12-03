@@ -4,15 +4,20 @@ Every decision uses only the supplied authorized observation and a serializable
 per-player session. Unknown cells are never treated as current empty terrain.
 """
 from collections import deque
+from contextvars import ContextVar
 from copy import deepcopy
 import math
 
-from bedwars_arena.core._l2_data_native import visible_route
+from bedwars_arena.core._l2_data_native import (bounded_route_coordinates, plain_state_json,
+                                              prepare_visible_routes, route_on_grid, visible_route)
 from bedwars_arena.core.geometry import AABB, Vec2, distance_to_aabb, segment_enters_interior
+from bedwars_arena.core.l2_state import _plain_json_values
 
 
 _DIRECTIONS=('north','east','south','west')
 _NEIGHBORS=((0,-1),(1,0),(0,1),(-1,0))
+_ACTIVE_TOPOLOGY=ContextVar('l2_stock_policy_topology',default=None)
+_UNBUILT=object()
 
 
 def _rotate_cell(x,z,count):
@@ -20,8 +25,18 @@ def _rotate_cell(x,z,count):
     return x,z
 
 
+def _topology_for(observation):
+    topology=_ACTIVE_TOPOLOGY.get()
+    return topology if topology is not None and topology.cells is observation['visible_cells'] else None
+
+
+def _cell_map(cells):
+    return {(cell['x'],cell['z']):cell for cell in cells}
+
+
 def _cells(observation):
-    return {(cell['x'],cell['z']):cell for cell in observation['visible_cells']}
+    topology=_topology_for(observation)
+    return _cell_map(observation['visible_cells']) if topology is None else topology.coordinate_map()
 
 
 def _walkable(cell):
@@ -31,9 +46,15 @@ def _walkable(cell):
 def _visible_route(observation,position,target):
     """Return one reachable visible cell, or None; never infer unknown terrain."""
     start=(math.floor(position['x']),math.floor(position['z']))
+    topology=_topology_for(observation)
+    if topology is not None:
+        return topology.route(start,target)
     handled,step=visible_route(observation['visible_cells'],start,target)
     if handled:return step
-    known=_cells(observation)
+    return _python_route(_cells(observation),start,target)
+
+
+def _python_route(known,start,target):
     if not _walkable(known.get(start)): return None
     queue=deque([start]); parent={start:None}; depth={start:0}
     while queue:
@@ -50,6 +71,10 @@ def _visible_route(observation,position,target):
 
 
 def _sight(observation,start,end,*,ignore=None):
+    topology=_topology_for(observation)
+    if topology is not None:
+        return all(key==ignore or not segment_enters_interior(start,end,box)
+                   for key,box in topology.obstacles())
     for cell in observation['visible_cells']:
         key=(cell['x'],cell['z'])
         if key==ignore: continue
@@ -57,6 +82,66 @@ def _sight(observation,start,end,*,ignore=None):
             if segment_enters_interior(start,end,AABB(key[0],key[0]+1,key[1],key[1]+1)):
                 return False
     return True
+
+
+def _visible_walls(observation):
+    topology=_topology_for(observation)
+    return observation['visible_cells'] if topology is None else topology.walls()
+
+
+class _StockTopology:
+    """Internal indexes and bounded route results for one exact visible cell list."""
+    def __init__(self,cells):
+        self.cells=cells
+        self._coordinate_map=None
+        self._obstacles=None
+        self._walls=None
+        self._grid=_UNBUILT
+        self._route_results={}
+
+    def coordinate_map(self):
+        if self._coordinate_map is None:
+            self._coordinate_map=_cell_map(self.cells)
+        return self._coordinate_map
+
+    def _index_obstacles(self):
+        obstacles=[]; walls=[]
+        for cell in self.cells:
+            if cell['wall'] is not None:
+                walls.append(cell)
+            elif cell['bed'] is None:
+                continue
+            x,z=cell['x'],cell['z']
+            obstacles.append(((x,z),AABB(x,x+1,z,z+1)))
+        self._obstacles=tuple(obstacles)
+        self._walls=tuple(walls)
+
+    def obstacles(self):
+        if self._obstacles is None:
+            self._index_obstacles()
+        return self._obstacles
+
+    def walls(self):
+        if self._walls is None:
+            self._index_obstacles()
+        return self._walls
+
+    def route(self,start,target):
+        key=(start,target)
+        cached=self._route_results.get(key,_UNBUILT)
+        if cached is not _UNBUILT:
+            return cached
+        if self._grid is not None and bounded_route_coordinates(start,target):
+            if self._grid is _UNBUILT:
+                self._grid=prepare_visible_routes(self.cells)
+            step=(_python_route(self.coordinate_map(),start,target) if self._grid is None
+                  else route_on_grid(self._grid,start,target))
+        else:
+            step=_python_route(self.coordinate_map(),start,target)
+        if len(self._route_results)>=128:
+            self._route_results.clear()
+        self._route_results[key]=step
+        return step
 
 
 class _Script:
@@ -326,7 +411,7 @@ class ToolRaider(_Script):
             if me['held_item'] is not None and not observation['rules']['inventory']['items'][me['held_item']]['break_allowed']:
                 self._select(observation,me,requests,'shears')
             self._interaction(observation,requests,'break_bed',{'team_id':enemy['team_id']}); return
-        walls=[cell for cell in observation['visible_cells'] if cell['wall'] is not None and
+        walls=[cell for cell in _visible_walls(observation) if cell['wall'] is not None and
                math.hypot(cell['x']+0.5-origin.x,cell['z']+0.5-origin.z)<=2.9 and
                math.hypot(cell['x']+0.5-end.x,cell['z']+0.5-end.z)<=4 and
                _sight(observation,origin,Vec2(cell['x']+0.5,cell['z']+0.5),ignore=(cell['x'],cell['z']))]
@@ -340,6 +425,60 @@ class ToolRaider(_Script):
             self._interaction(observation,requests,'break_block',{'reference':cell['wall']['reference']}); return
         self._cancel_interaction(observation,requests)
         self._go(observation,me,requests,target,tolerance=2.5)
+
+
+_STOCK_CLASSES=(EconomyBuilder,BedDefender,ToolRaider)
+_STOCK_BASE=_Script
+_STOCK_TOPOLOGY=_StockTopology
+_STOCK_NAMESPACES={cls:tuple(vars(cls).items()) for cls in (*_STOCK_CLASSES,_STOCK_BASE,_STOCK_TOPOLOGY)}
+_STOCK_SESSION_KEYS=frozenset(vars(_Script()))
+_STOCK_HELPERS={name:globals()[name] for name in
+                ('_rotate_cell','_cells','_walkable','_visible_route','_sight','visible_route','deepcopy',
+                 '_DIRECTIONS','_NEIGHBORS','AABB','Vec2','distance_to_aabb','segment_enters_interior',
+                 '_topology_for','_cell_map','_python_route','_visible_walls','_ACTIVE_TOPOLOGY',
+                 'bounded_route_coordinates','prepare_visible_routes','route_on_grid')}
+_STOCK_ACT=_Script.act
+
+
+def _read_stock_observation(policy,observation,topologies):
+    team=observation['team_id']
+    cells=observation['visible_cells']
+    topology=topologies.get(team)
+    if topology is None or topology.cells is not cells:
+        topology=_STOCK_TOPOLOGY(cells)
+        topologies[team]=topology
+    token=_ACTIVE_TOPOLOGY.set(topology)
+    try:
+        return _STOCK_ACT(policy,observation)
+    finally:
+        _ACTIVE_TOPOLOGY.reset(token)
+
+
+def _stock_observation_reader(policy):
+    """Lend a frame only to the unchanged, read-only built-in implementation."""
+    cls=type(policy)
+    if not any(cls is stock for stock in _STOCK_CLASSES):
+        return None
+    if len(cls.__bases__)!=1 or cls.__base__ is not _STOCK_BASE or _STOCK_BASE.__base__ is not object:
+        return None
+    for owner in (cls,_STOCK_BASE,_STOCK_TOPOLOGY):
+        expected=_STOCK_NAMESPACES[owner]
+        namespace=vars(owner)
+        if len(namespace)!=len(expected) or any(namespace.get(name) is not value for name,value in expected):
+            return None
+    namespace=globals()
+    if any(namespace.get(name) is not value for name,value in _STOCK_HELPERS.items()):
+        return None
+    # An instance override or custom session value can invoke external code.
+    # Stock methods construct requests and session payloads from fresh dicts
+    # and scalar observation fields, so no mutable part of the frame escapes.
+    session=vars(policy)
+    if type(session) is not dict or session.keys()!=_STOCK_SESSION_KEYS:
+        return None
+    plain=plain_state_json(session,None)
+    if plain is None:
+        plain=_plain_json_values(session)
+    return _read_stock_observation if plain else None
 
 
 def make_l2_script_policies(definitions,*,roles_by_team=None):

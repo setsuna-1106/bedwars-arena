@@ -1,7 +1,7 @@
 """L2 capacity and atomic ground-item creation shared by phase processors."""
 from ._l2_visibility_native import scan_pickup_pairs
 from .geometry import AABB, Vec2
-from .geometry_work import charge, counted
+from .geometry_work import charge, charge_visits, counted
 from .messages import ScheduledTask
 from .terrain import Terrain
 from .time import integer
@@ -55,7 +55,37 @@ def create_ground(plan,state,definitions,*,tick,item,quantity,x,z,delay,source):
     return ids
 
 
-def merge_ground(state,definitions,tick,*,budget):
+class _GroundPhaseIndex:
+    """Ground rows for one validated, engine-owned entity table."""
+
+    def __init__(self):
+        self.source = None
+        self.items = ()
+        self.single_batches = True
+        self._ordered = None
+
+    def read(self, entities):
+        if entities is not self.source:
+            items = tuple(entity for entity in entities.values() if entity['kind']=='ground_item')
+            batches = {entity['source']['batch_id'] for entity in items}
+            self.source = entities
+            self.items = items
+            self.single_batches = len(batches)==len(items)
+            self._ordered = None
+        return self.items
+
+    def ordered(self, entities):
+        items = self.read(entities)
+        if self._ordered is None:
+            self._ordered = sorted(items,key=_pickup_order)
+        return self._ordered
+
+
+def _pickup_order(entity):
+    return entity['created_at'],entity['entity_id']
+
+
+def merge_ground(state,definitions,tick,*,budget,_index=None):
     """Conservatively combine compatible stationary entities at phase 30."""
     from copy import deepcopy
     from .l2_life import _require_phase
@@ -68,15 +98,34 @@ def merge_ground(state,definitions,tick,*,budget):
         work+=count
         if work>budget: raise ValueError('Work budget exceeded')
 
+    def visit(count):
+        nonlocal work
+        actual = min(count,budget-work+1)
+        charge_visits('ground_merge_checks',actual,since=3)
+        work += actual
+        if work>budget: raise ValueError('Work budget exceeded')
+
+    entities = state['entities']
+    if _index is not None:
+        visit(len(entities))
+        ground = _index.read(entities)
+        if _index.single_batches:
+            # Every group is a singleton. Their order cannot affect the
+            # outcome and each charged visit still precedes the work check.
+            visit(len(ground))
+            return None,work
+    else:
+        ground = entities.values()
+
     groups={}
-    for entity in state['entities'].values():
-        account()
+    for entity in ground:
+        if _index is None: account()
         if entity['kind']!='ground_item': continue
         source=entity['source']; pos=entity['spatial']
         key=(entity['item_key'],source['kind'],source['source_id'],source['batch_id'],
              entity['created_at'],entity['pickup_ready_at'],entity['expires_at'],pos['x'],pos['y'],pos['z'])
         groups.setdefault(key,[]).append(entity)
-    plan=ChangeSet.from_state(state); limit=definitions.profile.data['ground_items']['entity_limit']; removed=[]
+    plan=ChangeSet.from_state(state); limit=definitions.profile._data_view()['ground_items']['entity_limit']; removed=[]
     for key,entries in sorted(groups.items()):
         if len(entries)==1:
             account()
@@ -122,12 +171,19 @@ def pickup_candidates(state,profile,tick,roster,entities):
     if not items:return
     players=[(index,pid,_pickup_box(life['spatial'],physics,ground)) for index,pid in enumerate(roster)
              if (life:=state['players'][pid]['life'])['kind']=='alive']
-    masks=scan_pickup_pairs([(box.min_x,box.max_x,box.min_z,box.max_z) for _,_,box in players],
+    pairs=scan_pickup_pairs([(box.min_x,box.max_x,box.min_z,box.max_z) for _,_,box in players],
                             [(point.x,point.z) for _,_,point in items])
-    for row,(player_index,pid,box) in enumerate(players):
+    if pairs is not None:
+        for pair in pairs:
+            row,col=divmod(pair,len(items))
+            player_index,pid,_=players[row]
+            entity_index,eid,_=items[col]
+            yield player_index*len(entities)+1+entity_index,pid,eid
+        return
+    for player_index,pid,box in players:
         start=player_index*len(entities)+1
-        for col,(entity_index,eid,point) in enumerate(items):
-            if (box.contains_closed(point) if masks is None else masks[row*len(items)+col]):
+        for entity_index,eid,point in items:
+            if box.contains_closed(point):
                 yield start+entity_index,pid,eid
 
 

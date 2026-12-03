@@ -3,13 +3,15 @@ from copy import deepcopy
 import unittest
 from unittest.mock import patch
 
+from bedwars_arena.agents.l2_scripts import make_l2_script_policies
 from bedwars_arena.core.definitions import load_l1_definitions
 from bedwars_arena.core.l2_definitions import load_l2_definitions
 from bedwars_arena.core.l2_match_engine import L2MatchEngine
-from bedwars_arena.core.l2_state import L2Boundary
+from bedwars_arena.core.l2_state import L2Boundary, load_formal_l2_limits
 from bedwars_arena.core.world import WorldEngine, WorldFault
 from bedwars_arena.interfaces.l2_observations import L2MatchBoundary, L2ObservationFrame
 from bedwars_arena.interfaces.l2_public_refs import PublicReferenceState
+from bedwars_arena.runner import l2_match
 from test_l2_life import LIMITS
 
 
@@ -22,6 +24,9 @@ class L2BoundaryIsolationTests(unittest.TestCase):
         match=L2MatchBoundary(world,episode_limit_ticks=3);match.open_round('r0')
         frame=match._frame;before=frame.observe('red_1');untouched=deepcopy(before)
         before['teammates'][0]['inventory']['iron']=999
+        before['action_mask']['actions'].clear(); before['feedback']['hit_events'].append({'tick':-1})
+        ground=next(cell['ground'] for cell in before['visible_cells'] if cell['ground'] is not None)
+        ground['material']='wool'
         before['visible_cells'].clear();before['rules']['combat']['max_hp']=1
         detached=match.state;detached['players']['red_1']['life']['inventory']['iron']=999
         self.assertEqual(frame.observe('red_1'),untouched)
@@ -33,9 +38,46 @@ class L2BoundaryIsolationTests(unittest.TestCase):
                  for pid,player in state['players'].items()]
         match.receive_actions_batch(packets);match.seal_round();match.advance()
         self.assertEqual(frame.observe('red_1'),untouched)
+        detached = match.snapshot()
+        detached['world']['state']['terrain'].clear()
+        self.assertEqual(match.snapshot()['world']['state']['terrain'], state['terrain'])
         match.open_round('r1');after=match.observe('red_1')
+        self.assertIs(match._frame._profile,frame._profile)
+        self.assertIs(match._frame._visibility.map,frame._visibility.map)
         self.assertAlmostEqual(after['teammates'][0]['position']['x'],0.2)
         self.assertNotEqual(after,untouched)
+
+    def test_stock_borrowing_keeps_wrapped_and_overridden_policies_detached(self):
+        world=L2MatchEngine.create(self.definitions,seed=112,limits=load_formal_l2_limits(),
+                                   match_id='stock-isolation')
+        match=L2MatchBoundary(world,episode_limit_ticks=2)
+        policies=make_l2_script_policies(self.definitions)
+
+        def mutate(observation):
+            observation['visible_cells'].clear()
+            observation['teammates'][0]['inventory'].clear()
+            observation['action_mask']['actions'].clear(); observation['feedback']['hit_events'].clear()
+            observation['rules']['combat']['max_hp']=1
+            return []
+
+        class WrappedPolicy:
+            name=policies['red_1'].name
+            version=policies['red_1'].version
+            act=staticmethod(mutate)
+
+        policies['red_1']=WrappedPolicy()
+        policies['red_2']._decide=lambda observation,me,requests:mutate(observation)
+        runner=l2_match.L2MatchRunner(match,policies,soft_timeout_ms=10000)
+        state=match._published_state()
+        match.open_round('round-0')
+        observations,borrowed=runner._round_observations()
+        before=deepcopy(observations)
+        self.assertTrue(borrowed)
+        with patch.object(l2_match,'copy_l2_projection',wraps=l2_match.copy_l2_projection) as detach:
+            runner._collect_round(state,observations,_borrowed=borrowed)
+        self.assertEqual(detach.call_count,2)
+        self.assertEqual(observations,before)
+        self.assertEqual(runner.rounds[-1]['faults'],{})
 
     def test_direct_frame_and_boundary_without_tick_engine_remain_detached(self):
         world=L2Boundary.create(self.definitions,seed=113,limits=LIMITS,match_id='boundary-only')

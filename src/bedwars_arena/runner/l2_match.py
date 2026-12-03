@@ -1,7 +1,7 @@
 """Four-team L2 episode orchestration over authorized match boundaries.
 
-Policies receive detached player projections only. Soft timeouts are measured
-after a callback returns; this in-process runner is not a hard sandbox.
+External policies receive detached player projections. Soft timeouts are
+measured after a callback returns; in-process policies share the interpreter.
 """
 from copy import deepcopy
 from functools import lru_cache
@@ -13,8 +13,10 @@ import shutil
 import tempfile
 import time
 
+from bedwars_arena.agents.l2_scripts import _stock_observation_reader
 from bedwars_arena.core._l2_data_native import (JsonPreflight, copy_l2_json, copy_l2_projection,
-                                              encode_static_cells, json_preflight)
+                                              encode_projection_cells, json_preflight,
+                                              owned_json_object_changes)
 from bedwars_arena.core.time import MAX_SAFE_INTEGER, identifier, integer
 from bedwars_arena.core.l2_capacity import _captured_json_size, _chunked_json_size, _json_exceeds_limit
 from bedwars_arena.core.l2_match_engine import L2MatchEngine
@@ -36,28 +38,84 @@ def _object_key(name):
     return canonical(name)+b':'
 
 
-def _projection_hashes(projections,previous_cells=None):
+_FRAME_FIELDS = frozenset(('definitions', 'static_map', 'rules', 'visible_cells'))
+
+
+def _projection_hashes(projections, previous_fields=None):
     """Hash canonical objects, sharing encodings of the frame's immutable fields."""
     encoded={}
     hashes={}
-    current_cells={}
+    current_fields={}
     for pid,observation in projections.items():
         parts=[]
         for name,value in sorted(observation.items()):
             identity=id(value)
             data=encoded.get(identity)
             if data is None:
-                if name=='visible_cells':
-                    previous=None if previous_cells is None else previous_cells.get(identity)
-                    data=previous[1] if previous is not None and previous[0] is value else encode_static_cells(value)
+                previous=None if previous_fields is None else previous_fields.get(identity)
+                if previous is not None:
+                    data=previous[1]
+                elif name=='visible_cells':
+                    data=encode_projection_cells(value)
                 data=encoded[identity]=canonical(value) if data is None else data
-            if name=='visible_cells' and previous_cells is not None:current_cells[identity]=value,data
+            if previous_fields is not None and name in _FRAME_FIELDS:
+                current_fields[identity]=value,data
             parts.append(_object_key(name)+data)
         hashes[pid]=sha256(b'{'+b','.join(parts)+b'}').hexdigest()
-    if previous_cells is not None:
-        previous_cells.clear()
-        previous_cells.update(current_cells)
+    if previous_fields is not None:
+        previous_fields.clear()
+        previous_fields.update(current_fields)
     return hashes
+
+
+_SNAPSHOT_ENCODING_LIMIT = 4 * 1024 * 1024
+
+
+class _LedgerEncoding:
+    """Keep canonical field bytes for exact immutable entries of one ledger."""
+
+    def __init__(self, source, order, parts, encoded):
+        self.source = source
+        self.order = order
+        self.parts = parts
+        self.encoded = encoded
+
+    @classmethod
+    def record(cls, source, previous, compare):
+        changed = None if previous is None else compare(source, previous.source)
+        if changed is None:
+            parts = {}
+            changed = source
+            size = 2 + max(0, len(source) - 1)
+        else:
+            parts = previous.parts.copy()
+            size = len(previous.encoded) + len(source) - len(previous.source)
+        replaced = False
+        for key, entry in changed.items():
+            # Preserve the bounded encoding fallback for unusual or large data.
+            if type(entry) is str and len(entry) > 32768:
+                return None
+            if type(entry) is dict and json_preflight(entry, 2**63-1) is not JsonPreflight.ENCODE:
+                return None
+            old = parts.get(key)
+            if old is not None:
+                replaced = True
+                size -= len(old)
+            part = _object_key(key) + canonical(entry)
+            size += len(part)
+            if size > _SNAPSHOT_ENCODING_LIMIT:
+                return None
+            parts[key] = part
+        if previous is not None and changed is not source and not replaced:
+            added = sorted(changed)
+            if not added:
+                return cls(source, previous.order, parts, previous.encoded)
+            if added[0] > previous.order[-1]:
+                tail = b','.join(parts[key] for key in added)
+                prefix = memoryview(previous.encoded)[:-1]
+                return cls(source, previous.order + added, parts, b''.join((prefix, b',', tail, b'}')))
+        order = previous.order if previous is not None and changed is not source and len(source) == len(previous.source) else sorted(source)
+        return cls(source, order, parts, b'{' + b','.join(parts[key] for key in order) + b'}')
 
 
 class _SnapshotEncoding:
@@ -66,16 +124,22 @@ class _SnapshotEncoding:
     _EXPAND={(),('world',),('world','state'),('world','state','execution'),
              ('world','state','execution','request_records'),('public_references',),('public_references','teams')}
     _CACHE=_EXPAND-{(),('world',),('public_references',)}
+    _EXECUTION=('world','state','execution')
+    _LEDGERS={_EXECUTION+('seen_messages',),_EXECUTION+('round_history',)}
+    _REQUESTS=_EXECUTION+('request_records',)
 
     def __init__(self):
         self._fields={}
+        self._ledgers={}
         self.size=None
 
     def record(self,match):
         self.size=None
         view=match._borrow_snapshot()
         if view is not None:
-            result=self._encode(view)
+            validation=getattr(match._world,'_validation_cache',None)
+            plain=validation is not None and validation.json_state is view['world']['state']
+            result=self._encode(view,owned_json_object_changes() if plain else None)
             if result is not None:
                 size,digest=result
                 limit=view['world']['state']['execution_limits'].get('match_snapshot_utf8_bytes')
@@ -85,8 +149,8 @@ class _SnapshotEncoding:
         snapshot=match.snapshot()
         return snapshot,_hash(snapshot)
 
-    def _encode(self,view):
-        fields={};parts=[]
+    def _encode(self,view,compare=None):
+        fields={};ledgers={};parts=[]
 
         def object_parts(value,path):
             parts.append(b'{')
@@ -98,12 +162,26 @@ class _SnapshotEncoding:
                     if not object_parts(leaf,field):return False
                 elif path in self._CACHE:
                     old=self._fields.get(field)
+                    ledger=self._ledgers.get(field)
                     if old is None or old[0] is not leaf:
-                        # Large or unusual values stay on the bounded path.
-                        if isinstance(leaf,(list,dict)) and json_preflight(leaf,2**63-1) is not JsonPreflight.ENCODE:
-                            return False
-                        old=leaf,canonical(leaf)
+                        if (compare is not None and type(leaf) is dict and len(leaf)>=32 and
+                                (field in self._LEDGERS or path==self._REQUESTS)):
+                            try:
+                                ledger=_LedgerEncoding.record(leaf,ledger,compare)
+                            except UnicodeError:
+                                # The canonical encoder reports the full field's position.
+                                ledger=None
+                        else:
+                            ledger=None
+                        if ledger is not None:
+                            old=leaf,ledger.encoded
+                        else:
+                            # Large or unusual values stay on the bounded path.
+                            if isinstance(leaf,(list,dict)) and json_preflight(leaf,2**63-1) is not JsonPreflight.ENCODE:
+                                return False
+                            old=leaf,canonical(leaf)
                     fields[field]=old
+                    if ledger is not None:ledgers[field]=ledger
                     parts.append(old[1])
                 else:
                     parts.append(canonical(leaf))
@@ -112,8 +190,9 @@ class _SnapshotEncoding:
 
         if not object_parts(view,()):return None
         size=sum(map(len,parts))
-        if size>4*1024*1024:return None
+        if size>_SNAPSHOT_ENCODING_LIMIT:return None
         self._fields=fields
+        self._ledgers=ledgers
         digest=sha256()
         for part in parts:digest.update(part)
         return size,digest.hexdigest()
@@ -261,15 +340,31 @@ def _cancel_capture_bound(packet):
 
 
 def _capture_packet(packet,limit):
-    if limit is not None and _definitely_oversized_json(packet,limit):
-        raise InputCaptureLimit(_CAPTURE_ERROR)
+    if limit is not None:
+        preflight = json_preflight(packet,limit)
+        if (preflight is JsonPreflight.OVERSIZE or
+                preflight is JsonPreflight.FALLBACK and _definitely_oversized_json(packet,limit)):
+            raise InputCaptureLimit(_CAPTURE_ERROR)
     encoded=encode_packet(packet)
-    if limit is not None and _json_exceeds_limit(encoded,limit):
-        raise InputCaptureLimit(_CAPTURE_ERROR)
+    if limit is not None:
+        inner = encoded.get('json')
+        if inner is None:
+            too_large = _json_exceeds_limit(encoded,limit)
+        else:
+            # encode_packet emits compact ASCII JSON with control characters
+            # already escaped. Only quotes and backslashes expand again.
+            size = len('{"json":""}') + len(inner) + inner.count('"') + inner.count('\\')
+            too_large = size > limit
+        if too_large:
+            raise InputCaptureLimit(_CAPTURE_ERROR)
     return encoded
 
 
 def _capture_fault_original(value,limit):
+    if type(value) is list and not value:
+        if limit is not None and limit < 2:
+            raise InputCaptureLimit(_CAPTURE_ERROR)
+        return []
     if limit is not None and _definitely_oversized_json(value,limit):
         raise InputCaptureLimit(_CAPTURE_ERROR)
     safe=_json_safe(value)
@@ -328,7 +423,8 @@ class L2MatchRunner:
         self.initial_snapshot=deepcopy(initial); self.episode=deepcopy(episode)
         self._last_complete_snapshot=deepcopy(initial); self._failure_snapshot=None
         self._snapshot_encoding=_SnapshotEncoding()
-        self._visible_cell_encodings={}
+        self._stock_topologies={}
+        self._observation_encodings={}
         self.initial_events=sorted((event for value in state['execution']['seen_messages'].values()
                                     if (event:=json.loads(value))['category']=='fact'),key=lambda event:event['id'])
         self.frames=[]; self.rounds=[]; self.external_inputs=[]; self.snapshots=[]; self.failure=None
@@ -471,6 +567,8 @@ class L2MatchRunner:
         tick=state['tick']; round_id=f'round-{tick}'
         capture_limit=state['execution_limits'].get('input_capture_utf8_bytes')
         detach=copy_l2_projection if _borrowed else copy_l2_json
+        frame=self.match._frame if _borrowed else None
+        stock_inputs=None if frame is None else frame._stock_inputs
         decisions={}; faults={}
         for pid in self.roster:
             observation=observations[pid]
@@ -485,7 +583,11 @@ class L2MatchRunner:
             else:
                 start=time.perf_counter()
                 try:
-                    raw=policy.act(detach(observation)); elapsed=(time.perf_counter()-start)*1000
+                    reader=(_stock_observation_reader(policy)
+                            if stock_inputs is not None and stock_inputs.get(pid) is observation else None)
+                    raw=(policy.act(detach(observation)) if reader is None else
+                         reader(policy,observation,self._stock_topologies))
+                    elapsed=(time.perf_counter()-start)*1000
                     if elapsed>self.timeout_ms:
                         reason='soft_timeout'; detail=f'{elapsed:.3f} ms'
                     elif not isinstance(raw,list):
@@ -514,7 +616,7 @@ class L2MatchRunner:
                 if bound is None or bound>capture_limit:
                     fallback=_capture_packet({**packet,'requests':self._fallback(pid,round_id)},capture_limit)
                 prepared[pid]=fallback,_capture_fault_original(packet['requests'],capture_limit)
-        hashes=(_projection_hashes(observations,self._visible_cell_encodings) if _borrowed else
+        hashes=(_projection_hashes(observations,self._observation_encodings) if _borrowed else
                 {pid:_hash(observations[pid]) for pid in self.roster})
         entry={'observed_tick':tick,'round_id':round_id,'observation_sha256':hashes,
                'batch':encoded,'receipts':None,'replacements':[],'faults':faults}

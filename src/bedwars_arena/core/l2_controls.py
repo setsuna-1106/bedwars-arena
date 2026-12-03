@@ -21,7 +21,16 @@ def _stage_controls(state,due):
     records=old['request_records'].copy()
     outcomes=old['action_outcomes'].copy()
     for pid in {request['player_id'] for request in due}:
-        players[pid]=copy_l2_json(players[pid])
+        player=players[pid]
+        life=player['life']
+        if type(player) is dict and type(life) is dict and (
+                life['kind']!='alive' or type(life['spatial']) is dict):
+            life=life.copy()
+            if life['kind']=='alive':
+                life['spatial']=life['spatial'].copy()
+            players[pid]={**player,'life':life}
+        else:
+            players[pid]=copy_l2_json(player)
         records[pid]=records[pid].copy()
         if pid in outcomes:outcomes[pid]=outcomes[pid].copy()
     for request in due:

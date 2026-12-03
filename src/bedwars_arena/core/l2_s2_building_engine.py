@@ -43,7 +43,8 @@ class L2S2BuildingEngine(L2S2EconomyEngine):
     def _process_gameplay_phase(self,tick,phase,work,budget):
         work=super()._process_gameplay_phase(tick,phase,work,budget)
         if phase==30:
-            plan,used=merge_ground(self._state,self.definitions,tick,budget=budget-work)
+            plan,used=merge_ground(self._state,self.definitions,tick,budget=budget-work,
+                                   _index=self._ground_phase_index())
             work+=used
             if plan is not None: self._commit(plan)
         handler={35:check_building,45:complete_placement,50:complete_break}.get(phase)

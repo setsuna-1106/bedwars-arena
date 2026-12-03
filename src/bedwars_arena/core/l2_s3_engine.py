@@ -11,11 +11,12 @@ from .l2_bed import check_bed_action, complete_bed_break
 from .l2_combat import resolve_melee_and_deaths
 from .l2_controls import process_controls
 from .l2_generators import expire_ground, generator_attempt
-from .l2_items import pickup, pickup_candidates
+from .l2_items import _GroundPhaseIndex, _pickup_order, pickup, pickup_candidates
 from .l2_life import complete_consumption, expire_effect, natural_regeneration, respawn
 from .l2_motion import process_motion
-from .l2_state import (L2Boundary, _L2ValidationCache, create_l2_state, reuse_l2_seal_validation,
-                       validate_arrow_position_update, validate_l2_state)
+from .l2_state import (L2Boundary, _L2ValidationCache, create_l2_state, reuse_l2_finalization,
+                       reuse_l2_round_open, reuse_l2_seal_validation, validate_arrow_position_update,
+                       validate_l2_state)
 from .l2_upgrades import buy_upgrade
 from .outcome import team_eliminations
 from .terrain import _TerrainCache
@@ -32,6 +33,7 @@ class L2S3Engine(WorldEngine, L2Boundary):
         # The constructor validates caller-owned data before taking a copy.
         self._validation_cache = None
         self._terrain_cache = _TerrainCache()
+        self._ground_index = _GroundPhaseIndex()
         super().__init__(definitions,state,initial_facts=initial_facts)
         self._validation_cache = _L2ValidationCache()
 
@@ -53,7 +55,9 @@ class L2S3Engine(WorldEngine, L2Boundary):
         validate_l2_state(value,self.definitions,_cache=self._validation_cache,_ledger_parent=_ledger_parent)
 
     def _validate_boundary(self,value):
-        if not reuse_l2_seal_validation(value,self._validation_cache):
+        if not (reuse_l2_finalization(value,self._validation_cache) or
+                reuse_l2_seal_validation(value,self._validation_cache) or
+                reuse_l2_round_open(value,self._validation_cache)):
             validate_l2_state(value,self.definitions,boundary=True,_cache=self._validation_cache)
 
     def _budget(self):
@@ -193,7 +197,10 @@ class L2S3Engine(WorldEngine, L2Boundary):
 
     def _phase_plan(self,tick,phase):
         if phase==20: return process_controls(self._state,self.definitions,tick,_borrow_state=True)
-        if phase==30: return process_motion(self._state,self.definitions,tick)
+        if phase==30:
+            previous=self._validation_cache.json_state
+            return process_motion(self._state,self.definitions,tick,
+                                  _borrow_state=previous is not None and self._state['players'] is previous['players'])
         if phase==60: return resolve_melee_and_deaths(self._state,self.definitions,tick)
         if phase==70: return team_eliminations(self._state,self.definitions,tick)
         if phase==90:
@@ -220,15 +227,25 @@ class L2S3Engine(WorldEngine, L2Boundary):
         _request_finish(plan,self._state,request,tick,'FEATURE_UNAVAILABLE')
         return plan
 
+    def _ground_phase_index(self):
+        previous = self._validation_cache.json_state
+        if previous is not None and self._state['entities'] is previous['entities']:
+            return self._ground_index
+        return None
+
     def _process_gameplay_phase(self,tick,phase,work,budget):
         if phase not in (32,35,40,45,50): return work
         state=self._state; roster=[row['player_id'] for row in self.definitions.scenario._data_view()['players']]
         order={pid:i for i,pid in enumerate(roster)}
         candidates=[]
         if phase==32:
-            entities=sorted((e for e in counted(state['entities'].values(),'pickup_entity_scans',since=3)
-                             if e['kind']=='ground_item'),
-                            key=lambda item:(item['created_at'],item['entity_id']))
+            ground_index = self._ground_phase_index()
+            if ground_index is not None:
+                charge_visits('pickup_entity_scans',len(state['entities']),since=3)
+                entities = ground_index.ordered(state['entities'])
+            else:
+                entities = sorted((e for e in counted(state['entities'].values(),'pickup_entity_scans',since=3)
+                                   if e['kind']=='ground_item'),key=_pickup_order)
             if not entities:return work
             profile=self.definitions.profile._data_view()
             # Pickups can change inventory, quantity and entity existence, but

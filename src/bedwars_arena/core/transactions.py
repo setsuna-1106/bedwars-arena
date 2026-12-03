@@ -3,7 +3,7 @@ from bisect import insort
 from copy import deepcopy
 from dataclasses import dataclass, field
 
-from ._l2_data_native import copy_l2_json
+from ._l2_data_native import copy_l2_changed_json, copy_l2_json
 from .geometry_work import charge, charge_visits, counted
 from .messages import FactEvent, Intent, ScheduledTask
 from .scheduler import _json
@@ -61,13 +61,13 @@ def _task_order(item):
     return item['execute_at'],item['phase'],item['source_order'],item['id']
 
 
-def schedule(state: dict, task: ScheduledTask, budget: dict, *, _validated_queue=False) -> bool:
+def schedule(state: dict, task: ScheduledTask, budget: dict, *, _validated_queue=False, _encoded=None) -> bool:
     """Idempotent same-content retry; check closed phase even when the queue is empty."""
     if not isinstance(task, ScheduledTask):
         raise ValueError('Expected ScheduledTask')
     execution = state['execution']
     raw=task.to_dict()
-    encoded = _json(raw)
+    encoded = _json(raw) if _encoded is None else _encoded
     previous = execution['seen_messages'].get(task.task_id)
     if previous is not None:
         if previous != encoded:
@@ -124,6 +124,40 @@ def _detach_request_records(old,value):
     return detached
 
 
+def _transaction_tasks(execution, plan, cache, proven_order):
+    tasks = execution['pending_tasks']
+    if proven_order and not plan.consume_tasks:
+        charge_visits('transaction_task_scans',len(tasks),since=3)
+        charge('transaction_task_sort_items',len(tasks),since=3)
+        if plan.add_tasks:
+            execution['pending_tasks'] = tasks.copy()
+        return
+
+    if proven_order and tasks and plan.consume_tasks == [tasks[0]['id']]:
+        charge_visits('transaction_task_scans',len(tasks),since=3)
+        item = cache.tasks[0][1]
+        cursor = execution['cursor']
+        if (item.execute_at, item.phase) != (cursor['tick'], cursor['phase']):
+            raise ValueError('Cannot consume task outside its phase')
+        charge('transaction_task_sort_items',len(tasks)-1,since=3)
+        execution['pending_tasks'] = tasks[1:]
+        return
+
+    pending = {item['id']: item for item in counted(tasks,'transaction_task_scans',since=3)}
+    if len(set(plan.consume_tasks)) != len(plan.consume_tasks):
+        raise ValueError('Duplicate task consumption')
+    for task_id in plan.consume_tasks:
+        if task_id not in pending:
+            raise ValueError('Cannot consume absent task')
+        item = ScheduledTask.from_dict(pending.pop(task_id))
+        cursor = execution['cursor']
+        if (item.execute_at, item.phase) != (cursor['tick'], cursor['phase']):
+            raise ValueError('Cannot consume task outside its phase')
+    charge('transaction_task_sort_items',len(pending),since=3)
+    execution['pending_tasks'] = (list(pending.values()) if proven_order else
+                                  sorted(pending.values(),key=lambda item:ScheduledTask.from_dict(item).key))
+
+
 def apply_plan(state: dict, plan: ChangeSet, *, budget: dict, validate,
                _share_unmodified: bool = False, _validation_cache=None) -> tuple[dict, tuple[FactEvent, ...]]:
     """Build a candidate, validate it completely, then return it with committed facts.
@@ -142,9 +176,11 @@ def apply_plan(state: dict, plan: ChangeSet, *, budget: dict, validate,
         raise ValueError('ID counter cannot go backwards')
     if plan.next_id - plan.base_next_id > budget['work_items_per_tick']:
         raise ValueError('Transaction ID allocation budget exceeded')
+    journal = None
     if 'transaction_limits' in budget:
         from .l2_capacity import enforce_transaction_limits
-        enforce_transaction_limits(plan,budget['transaction_limits'])
+        journal = enforce_transaction_limits(plan,budget['transaction_limits'],
+                                             _prepare=_share_unmodified and type(plan) is ChangeSet)
     allocated = {f'i{number:016x}' for number in range(plan.base_next_id, plan.next_id)}
     for task in plan.add_tasks:
         if task.task_id not in state['execution']['seen_messages'] and task.task_id not in allocated:
@@ -158,50 +194,37 @@ def apply_plan(state: dict, plan: ChangeSet, *, budget: dict, validate,
     candidate = _fork_internal_candidate(state, plan) if _share_unmodified else deepcopy(state)
     execution = candidate['execution']
     detach=copy_l2_json if _share_unmodified else deepcopy
+    cache = _validation_cache if _share_unmodified else None
+    previous = None if cache is None else cache.json_state
     allowed_execution = {'pending_requests','request_records','round','round_history','action_outcomes','packet_errors','attributed_beds','pending_deaths'}
     if not isinstance(plan.execution_updates,dict) or plan.execution_updates.keys() - allowed_execution:
         raise ValueError('Invalid execution updates')
     for key,value in plan.execution_updates.items():
         if key=='request_records' and _share_unmodified:
             execution[key]=_detach_request_records(execution[key],value)
+        elif key=='action_outcomes' and previous is not None and execution[key] is previous['execution'][key]:
+            execution[key]=copy_l2_changed_json(value,execution[key])
         else:
             execution[key]=detach(value)
     for field_name in ('players','teams','generators','containers','entities'):
         updates = getattr(plan, field_name)
         if not isinstance(updates, dict):
             raise ValueError('Invalid state updates')
+        prior = previous[field_name] if previous is not None and state[field_name] is previous[field_name] else None
         for key, value in updates.items():
             if value is None:
                 candidate[field_name].pop(key, None)
             else:
-                candidate[field_name][key] = detach(value)
+                old = None if prior is None else prior.get(key)
+                candidate[field_name][key] = (detach(value) if old is None else copy_l2_changed_json(value,old))
     for key, value in plan.terrain.items():
         if value is None:
             candidate['terrain'].pop(key, None)
         else:
             candidate['terrain'][key] = deepcopy(value)
-    cache = _validation_cache if _share_unmodified else None
-    previous = None if cache is None else cache.json_state
     tasks = execution['pending_tasks']
     proven_order=previous is not None and tasks is previous['execution']['pending_tasks']
-    if proven_order and not plan.consume_tasks and not plan.add_tasks:
-        # A validated queue is already ordered and this plan cannot edit it.
-        charge_visits('transaction_task_scans',len(tasks),since=3)
-        charge('transaction_task_sort_items',len(tasks),since=3)
-    else:
-        pending = {item['id']: item for item in counted(tasks,'transaction_task_scans',since=3)}
-        if len(set(plan.consume_tasks)) != len(plan.consume_tasks):
-            raise ValueError('Duplicate task consumption')
-        for task_id in plan.consume_tasks:
-            if task_id not in pending:
-                raise ValueError('Cannot consume absent task')
-            item = ScheduledTask.from_dict(pending.pop(task_id))
-            cursor = execution['cursor']
-            if (item.execute_at, item.phase) != (cursor['tick'], cursor['phase']):
-                raise ValueError('Cannot consume task outside its phase')
-        charge('transaction_task_sort_items',len(pending),since=3)
-        execution['pending_tasks'] = (list(pending.values()) if proven_order else
-                                      sorted(pending.values(),key=lambda item:ScheduledTask.from_dict(item).key))
+    _transaction_tasks(execution, plan, cache, proven_order)
     for task_id in plan.cancel_tasks:
         if task_id not in execution['seen_messages']:
             raise ValueError('Cannot cancel an unknown task')
@@ -215,8 +238,9 @@ def apply_plan(state: dict, plan: ChangeSet, *, budget: dict, validate,
     elif execution['cancelled'] and (previous is None or not cache.cancelled_ordered or
                                      execution['cancelled'] is not previous['execution']['cancelled']):
         execution['cancelled']=sorted(execution['cancelled'])
-    for task in plan.add_tasks:
-        schedule(candidate,task,budget,_validated_queue=proven_order)
+    for index,task in enumerate(plan.add_tasks):
+        encoded = None if journal is None else journal[1][index]
+        schedule(candidate,task,budget,_validated_queue=proven_order,_encoded=encoded)
     raw_intents=execution['pending_intents']
     if (previous is not None and cache.intents_ordered and raw_intents is previous['execution']['pending_intents'] and
             not plan.consume_intents and not plan.add_intents):
@@ -234,12 +258,12 @@ def apply_plan(state: dict, plan: ChangeSet, *, budget: dict, validate,
             if (item['created_at'], item['target_phase']) != (cursor['tick'], cursor['phase']):
                 raise ValueError('Cannot consume intent outside its target phase')
             del intents[intent_id]
-        for intent in plan.add_intents:
+        for index,intent in enumerate(plan.add_intents):
             if not isinstance(intent, Intent):
                 raise ValueError('Expected Intent')
             raw = intent.to_dict()
             cursor = execution['cursor']
-            fingerprint = _json(raw)
+            fingerprint = _json(raw) if journal is None else journal[2][index]
             prior_fingerprint = execution['seen_messages'].get(intent.intent_id)
             if prior_fingerprint is not None:
                 if prior_fingerprint != fingerprint:
@@ -258,16 +282,16 @@ def apply_plan(state: dict, plan: ChangeSet, *, budget: dict, validate,
         if candidate['result'] is not None:
             raise ValueError('World result is already fixed')
         candidate['result'] = deepcopy(plan.result)
-    for fact in plan.facts:
+    for index,fact in enumerate(plan.facts):
         if not isinstance(fact, FactEvent):
             raise ValueError('Expected FactEvent')
-        raw = fact.to_dict()
+        raw = fact.to_dict() if journal is None else None
         cursor = execution['cursor']
         if (fact.happened_at, fact.phase) != (cursor['tick'], cursor['phase']):
             raise ValueError('Fact time does not match commit phase')
         if fact.fact_id in execution['seen_messages']:
             raise ValueError('Fact ID already seen')
-        execution['seen_messages'][fact.fact_id] = _json(raw)
+        execution['seen_messages'][fact.fact_id] = _json(raw) if journal is None else journal[0][index]
     if plan.facts and len({f.commit_id for f in plan.facts}) != 1:
         raise ValueError('Facts in a plan must share a commit ID')
     execution['log_cursor'] += len(plan.facts)

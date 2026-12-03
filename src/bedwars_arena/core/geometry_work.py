@@ -78,15 +78,18 @@ def geometry_budget_allows(count,*,since=1):
 def geometry_snapshot():
     """Mark the start of repeatable work charged to the geometry pool."""
     meter=_current.get()
-    return None if meter is None else (meter,meter.counts.copy(),meter.zero_charges.copy())
+    return None if meter is None else (meter,meter.counts.copy(),meter.zero_charges.copy(),meter.extra_total)
 
 
 def geometry_delta(snapshot,*,omit=()):
     if snapshot is None:return None
-    meter,before,zeros=snapshot
+    meter,before,zeros,before_extra=snapshot
+    extra=meter.extra_total-before_extra
+    # The total alone cannot assign omitted counts to either budget.
+    if extra and omit:return None
     return meter,{key:value-before.get(key,0) for key,value in meter.counts.items()
                   if key not in omit and (key not in before or before[key]!=value or
-                                          meter.zero_charges[key]!=zeros[key])}
+                                          meter.zero_charges[key]!=zeros[key])},extra
 
 
 def replay_geometry(delta,*,allow_new_scope=False):
@@ -94,13 +97,15 @@ def replay_geometry(delta,*,allow_new_scope=False):
     meter=_current.get()
     if meter is None:return True
     if delta is None:return False
-    source,counts=delta
+    source,counts,extra=delta
     if source is not meter and (not allow_new_scope or source.revision!=meter.revision or
                                 source.extra_limit is not None or meter.extra_limit is not None):
         return False
     total=sum(counts.values())
-    if total>meter.limit-meter.budgeted_total:return False
-    meter.total+=total;meter.budgeted_total+=total;meter.counts.update(counts)
+    geometry=total-extra
+    if geometry>meter.limit-meter.budgeted_total:return False
+    if extra and (meter.extra_limit is None or extra>meter.extra_limit-meter.extra_total):return False
+    meter.total+=total;meter.budgeted_total+=geometry;meter.extra_total+=extra;meter.counts.update(counts)
     for key,value in counts.items():
         if value==0:meter.zero_charges[key]+=1
     return True

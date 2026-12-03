@@ -6,6 +6,7 @@ import heapq
 import json
 import math
 
+from ._l2_data_native import plain_state_json
 from .time import MAX_SAFE_INTEGER, identifier, integer
 
 
@@ -22,25 +23,32 @@ class Phase(IntEnum):
     OUTCOME = 90
 
 
-def _json(value: object) -> str:
-    def validate(item: object) -> None:
-        if item is None or isinstance(item, (str, bool)):
-            return
-        if type(item) is int and -MAX_SAFE_INTEGER <= item <= MAX_SAFE_INTEGER:
-            return
-        if type(item) is float and math.isfinite(item):
-            return
-        if isinstance(item, list):
-            for child in item:
-                validate(child)
-            return
-        if isinstance(item, dict) and all(isinstance(key, str) for key in item):
-            for child in item.values():
-                validate(child)
-            return
-        raise ValueError("Payload must contain JSON values with safe integers and finite numbers")
-    validate(value)
+def _encode_json(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
+
+
+def _validate_json(item: object) -> None:
+    if item is None or isinstance(item, (str, bool)):
+        return
+    if type(item) is int and -MAX_SAFE_INTEGER <= item <= MAX_SAFE_INTEGER:
+        return
+    if type(item) is float and math.isfinite(item):
+        return
+    if isinstance(item, list):
+        for child in item:
+            _validate_json(child)
+        return
+    if isinstance(item, dict) and all(isinstance(key, str) for key in item):
+        for child in item.values():
+            _validate_json(child)
+        return
+    raise ValueError("Payload must contain JSON values with safe integers and finite numbers")
+
+
+def _json(value: object) -> str:
+    if type(value) not in (dict, list) or not plain_state_json(value, None):
+        _validate_json(value)
+    return _encode_json(value)
 
 
 @dataclass(frozen=True, slots=True)

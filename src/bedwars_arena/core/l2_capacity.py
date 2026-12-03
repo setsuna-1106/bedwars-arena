@@ -13,6 +13,7 @@ ACTIVE_FIELDS=('pending_tasks','pending_intents','pending_requests','round',
                'ground_items','arrows','tnt','entities')
 TRANSACTION_FIELDS=('allocated_ids','facts','facts_utf8_bytes','plan_utf8_bytes')
 _ENTITY_KINDS={'ground_items':'ground_item','arrows':'arrow','tnt':'tnt'}
+_EMPTY_FEEDBACK_SIZE = len(b'{"action_outcomes":[],"hit_events":[],"packet_errors":[],"request_results":[],"trap_alarms":[]}')
 
 
 def pending_feedback_base(state,now,*,_index=None):
@@ -191,11 +192,15 @@ def transaction_payload(plan):
     return _transaction_payload(plan,[fact.to_dict() for fact in plan.facts])
 
 
-def _transaction_payload(plan,facts):
+def _transaction_fields(plan):
     fields=('base_next_id','next_id','base_revision','players','teams','terrain','generators',
             'containers','entities','consume_tasks','cancel_tasks','consume_intents',
             'pending_deaths','diagnostics','execution_updates','result')
-    value={name:getattr(plan,name) for name in fields}
+    return {name:getattr(plan,name) for name in fields}
+
+
+def _transaction_payload(plan,facts):
+    value=_transaction_fields(plan)
     value['add_tasks']=[task.to_dict() for task in plan.add_tasks]
     value['add_intents']=[intent.to_dict() for intent in plan.add_intents]
     value['facts']=facts
@@ -209,7 +214,41 @@ def transaction_usage(plan):
             'facts_utf8_bytes':_bytes(value['facts']), 'plan_utf8_bytes':_bytes(value)}
 
 
-def enforce_transaction_limits(plan,limits):
+def _journal_limits(plan,limits):
+    """Prove limits from the exact byte counts of the journal components."""
+    from .messages import _message_fingerprint
+    groups = plan.facts, plan.add_tasks, plan.add_intents
+    # Keep object materialization and the streamed error path for large or
+    # unusual plans. No special budget is applied to those plans.
+    if any(type(group) is not list or len(group)>64 for group in groups):
+        return None
+    value = _transaction_fields(plan)
+    value.update(facts=[],add_tasks=[],add_intents=[])
+    limit = limits['plan_utf8_bytes']
+    base_size = json_utf8_size(value,limit=min(limit,1024*1024))
+    if base_size is None:
+        return None
+    records = []
+    added_bytes = 0
+    try:
+        for group in groups:
+            encoded = [_message_fingerprint(message) for message in group]
+            if any(part is None for part in encoded):
+                return None
+            size = max(0,len(encoded)-1) + sum(len(part.encode('utf-8')) for part in encoded)
+            if not records and size+2>limits['facts_utf8_bytes']:
+                return None
+            added_bytes += size
+            records.append(encoded)
+    except UnicodeError:
+        # Preserve the ordered, bounded checks and their diagnostics.
+        return None
+    if base_size+added_bytes>limit:
+        return None
+    return records
+
+
+def enforce_transaction_limits(plan,limits,*,_prepare=False):
     """Reject one oversized plan before it is committed or published."""
     if plan.next_id-plan.base_next_id>limits['allocated_ids']:
         raise ValueError('L2 transaction allocated_ids budget exceeded')
@@ -221,6 +260,10 @@ def enforce_transaction_limits(plan,limits):
     # A payload longer than the whole limit proves failure without parsing it.
     if any(len(fact.payload_json)>limits['facts_utf8_bytes'] for fact in plan.facts):
         raise ValueError('L2 transaction facts_utf8_bytes budget exceeded')
+    if _prepare:
+        journal = _journal_limits(plan,limits)
+        if journal is not None:
+            return journal
     facts=[fact.to_dict() for fact in plan.facts]
     if _json_exceeds_limit(facts,limits['facts_utf8_bytes']):
         raise ValueError('L2 transaction facts_utf8_bytes budget exceeded')
@@ -339,7 +382,7 @@ def _active_size_check(name,count,size,limits):
         raise ValueError(f'L2 {name} active utf8_bytes budget exceeded')
 
 
-def cached_active_sizes(state,limits,ground_units,previous,*,_account=True):
+def cached_active_sizes(state,limits,ground_units,previous,*,_account=True,_moved_arrow=None):
     """Check live limits on validated, engine-owned copy-on-write JSON."""
     execution=state['execution']; entities=state['entities']
     if _account and not geometry_budget_allows(3*len(entities),since=3):return None
@@ -351,11 +394,42 @@ def cached_active_sizes(state,limits,ground_units,previous,*,_account=True):
         old=old_sizes.get(name)
         # Keep the count check before encoding an over-capacity value.
         _active_size_check(name,count,0,limits)
-        size=old[1] if old is not None and old[0] is value else _bytes(value)
+        if old is not None and old[0] is value:
+            size=old[1]
+            sizes[name]=old
+        elif name=='pending_tasks' and len(value)>=16:
+            previous_sizes=old[2] if old is not None and len(old)==3 else {}
+            try:
+                rows={}
+                size=2+max(0,count-1)
+                for row in value:
+                    ref=id(row)
+                    row_size=previous_sizes.get(ref)
+                    if row_size is None:row_size=_bytes(row)
+                    rows[ref]=row_size
+                    size+=row_size
+                sizes[name]=(value,size,rows)
+            except UnicodeError:
+                size=_bytes(value)
+                sizes[name]=(value,size)
+        else:
+            size=_bytes(value)
+            sizes[name]=(value,size)
         _active_size_check(name,count,size,limits)
-        sizes[name]=(value,size)
     if entities is old_entities:
         rows,totals,units=old_rows,old_totals,old_units
+    elif _moved_arrow is not None and _moved_arrow in old_rows:
+        # The same-phase arrow validator has proved that only this position
+        # changed. Other entity sizes and all entity counts are still valid.
+        row=entities[_moved_arrow]
+        try:size=_bytes(_moved_arrow)+1+_bytes(row)
+        except (TypeError,ValueError,OverflowError):return None
+        rows=old_rows.copy()
+        totals=old_totals.copy()
+        count,previous_size=totals['arrow']
+        totals['arrow']=(count,previous_size+size-old_rows[_moved_arrow][1])
+        rows[_moved_arrow]=(row,size)
+        units=old_units
     else:
         rows={}; totals={kind:[0,0] for kind in _ENTITY_KINDS.values()}; units=0
         for key,row in entities.items():
@@ -419,6 +493,14 @@ def pending_feedback_utf8_sizes(state,*,now=None,counts=None,_events=None,_index
     """Measure the public feedback due at the current transactional cursor."""
     if now is None: now=state['execution']['cursor']['tick']
     if counts is None: counts=pending_feedback_counts(state,now=now)
+    execution=state['execution']
+    current=execution['round']
+    if (_index is not None and current is not None and current['observed_tick']==now
+            and not execution['packet_errors'] and counts.keys()==state['players'].keys()
+            and not any(counts.values())):
+        # The current-round projection contains only packet errors. It has
+        # no additional metered scans when the error ledger is empty.
+        return dict.fromkeys(state['players'],_EMPTY_FEEDBACK_SIZE)
     # A transaction may already be processing t+1 while state.tick remains t.
     # Project only its tick for the observation window; never mutate the state.
     projected=state if state['tick']==now else {**state,'tick':now}

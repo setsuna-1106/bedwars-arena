@@ -64,6 +64,13 @@ def shape_error(request,limits):
         return 'MALFORMED'
 
 
+def _remember_accepted_shape(fingerprint, metrics):
+    if len(fingerprint)<=_SHAPE_CACHE_MAX_CHARS:
+        with _accepted_shape_lock:
+            if len(_accepted_shape_cache)<_SHAPE_CACHE_MAX_ENTRIES:
+                _accepted_shape_cache.setdefault(fingerprint,metrics)
+
+
 def accepted_shape_error(fingerprint,limits):
     """Recheck current limits against cached immutable request metadata."""
     result=_accepted_shape_cache.get(fingerprint) if len(fingerprint)<=_SHAPE_CACHE_MAX_CHARS else None
@@ -73,10 +80,7 @@ def accepted_shape_error(fingerprint,limits):
             result=(request_error(request) is None,_shape_metrics(request))
         except (KeyError,TypeError,ValueError,UnicodeError,OverflowError,RecursionError):
             result=(False,None)
-        if len(fingerprint)<=_SHAPE_CACHE_MAX_CHARS:
-            with _accepted_shape_lock:
-                if len(_accepted_shape_cache)<_SHAPE_CACHE_MAX_ENTRIES:
-                    _accepted_shape_cache.setdefault(fingerprint,result)
+        _remember_accepted_shape(fingerprint,result)
     valid,metrics=result
     return 'MALFORMED' if not valid or _shape_exceeds(metrics,limits) else None
 
@@ -85,7 +89,7 @@ def group(request):
     return request['payload']['channel'] if request['kind'] == 'cancel' else GROUPS[request['kind']]
 
 
-def request_error(request):
+def request_error(request, *, _checked_json=False):
     """Check public syntax only. An accepted request has not consumed anything."""
     if not isinstance(request,dict) or set(request) != {'request_id','kind','payload'}:
         return 'MALFORMED'
@@ -137,7 +141,68 @@ def request_error(request):
         elif kind == 'consume':
             if set(payload) != {'item'} or payload['item'] not in ('golden_apple','speed_potion','invisibility_potion'):
                 return 'MALFORMED'
-        _json(request)
+        if not _checked_json:
+            _json(request)
     except (ValueError,TypeError,OverflowError):
         return 'MALFORMED'
     return None
+
+
+_REQUEST_CHECK = request_error
+_SHAPE_CHECK = shape_error
+
+
+def _check_flat_input(request, fingerprint, limits):
+    """Check one receiver-built fingerprint without encoding its request twice."""
+    if (request_error is not _REQUEST_CHECK or shape_error is not _SHAPE_CHECK or
+            type(request) is not dict or request.keys() != {'request_id','kind','payload'} or
+            type(request['request_id']) is not str or type(request['kind']) is not str or
+            any(type(key) is not str for key in request)):
+        return None
+    payload = request['payload']
+    if type(payload) is not dict:
+        return None
+    max_string = 0
+    try:
+        decoded = json.loads(fingerprint)
+        recorded = decoded['request']
+        if recorded.keys() != request.keys() or recorded['request_id'] != request['request_id'] or recorded['kind'] != request['kind']:
+            return None
+        recorded_payload = recorded['payload']
+        if type(recorded_payload) is not dict or len(recorded_payload) != len(payload):
+            return None
+        for key,value in payload.items():
+            if type(key) is not str:
+                return None
+            # A custom sibling request might have changed a caller-owned
+            # object after its fingerprint was made. Only certify what the
+            # actual encoded bytes still describe.
+            previous = recorded_payload[key]
+            if type(previous) is not type(value) or previous != value:
+                return None
+            max_string = max(max_string,len(key.encode('utf-8')))
+            if type(value) is str:
+                max_string = max(max_string,len(value.encode('utf-8')))
+            elif type(value) is int:
+                if not -MAX_SAFE_INTEGER <= value <= MAX_SAFE_INTEGER:
+                    return None
+            elif type(value) is float:
+                if (not math.isfinite(value) or value == 0.0 and
+                        math.copysign(1.0,value) != math.copysign(1.0,previous)):
+                    return None
+            elif value is not None and type(value) is not bool:
+                return None
+        # The compact fingerprint has a final sorted 'request' field after
+        # its scalar bindings. Its value is the canonical request verbatim.
+        separator = ',"request":'
+        start = fingerprint.index(separator) + len(separator)
+        size = len(fingerprint)-start-1 if fingerprint.isascii() else len(fingerprint[start:-1].encode('utf-8'))
+        bindings = (decoded['player_id'],decoded['match_id'],decoded['decision_round_id'],recorded['request_id'],
+                    integer(decoded['observed_tick'],'observed_tick'),integer(decoded['life_index'],'life_index',1))
+        if any(type(value) is not str for value in bindings[:4]):
+            return None
+    except (AttributeError,KeyError,TypeError,UnicodeError,ValueError):
+        return None
+    metrics = (1,len(payload),max_string,size)
+    reason = 'MALFORMED' if _shape_exceeds(metrics,limits) else request_error(request,_checked_json=True)
+    return reason, metrics, bindings

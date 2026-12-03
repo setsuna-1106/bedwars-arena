@@ -2,7 +2,9 @@
 from collections import Counter, defaultdict
 from copy import deepcopy
 
-from .actions import ORDER, PHASE, fingerprint, group, packet_error, request_error, result, validate_envelope
+from . import l2_actions
+from .actions import (ORDER, PHASE, _remember_checked_request, fingerprint, group, packet_error,
+                      request_error, result, validate_envelope)
 from bedwars_arena.core.time import identifier
 
 
@@ -21,6 +23,27 @@ def _copy_execution_for_player(execution,pid,*,has_requests):
     return candidate
 
 
+def _submit_empty_round_packet(state, packet, roster_order):
+    """Fill an eligible seat without copying ledgers and queues it cannot edit."""
+    execution = state['execution']
+    current = execution['round']
+    pid = packet['player_id']
+    if (type(pid) is not str or type(packet['decision_round_id']) is not str or
+            current is None or current['id'] != packet['decision_round_id'] or
+            current['sealed'] or pid in current['submitted'] or
+            packet['observed_tick'] != current['observed_tick'] or packet['observed_tick'] != state['tick'] or
+            execution['pending_deaths']):
+        return None
+    player = state['players'][pid]
+    if player['life']['kind'] != 'alive' or player['life_index'] != packet['life_index']:
+        return None
+    submitted = sorted([*current['submitted'], pid],key=roster_order.__getitem__)
+    candidate = {**execution,'round':{**current,'submitted':submitted}}
+    if pid not in execution['request_records']:
+        candidate['request_records'] = {**execution['request_records'],pid:{}}
+    return {**state,'execution':candidate}
+
+
 def receive(state,definitions,packet,*,action_spec=None,max_bytes=None,shape_limits=None,
             _share_unmodified=False,_roster_order=None):
     if shape_limits is not None and not callable(getattr(action_spec,'shape_error',None)):
@@ -35,6 +58,11 @@ def receive(state,definitions,packet,*,action_spec=None,max_bytes=None,shape_lim
                             max_requests=None if shape_limits is None else shape_limits['requests_per_packet'])
     if issue:
         return state, {'request_results':[], 'packet_errors':[packet_error(issue)]}
+    if (_share_unmodified and _roster_order is not None and type(packet) is dict and
+            type(packet['requests']) is list and not packet['requests']):
+        candidate = _submit_empty_round_packet(state,packet,_roster_order)
+        if candidate is not None:
+            return candidate, {'request_results':[], 'packet_errors':[]}
     pid=packet['player_id']
     candidate=state.copy()
     candidate['execution']=(_copy_execution_for_player(state['execution'],pid,has_requests=bool(packet['requests']))
@@ -95,7 +123,17 @@ def receive(state,definitions,packet,*,action_spec=None,max_bytes=None,shape_lim
             reply.append(deepcopy(entry))
             continue
         sig,request=items[0]
-        reason=(None if shape_limits is None else action_spec.shape_error(request,shape_limits)) or check_request(request)
+        if action_spec is l2_actions and shape_limits is not None and type(packet) is dict:
+            checked = l2_actions._check_flat_input(request,sig,shape_limits)
+        else:
+            checked = None
+        if checked is None:
+            reason=(None if shape_limits is None else action_spec.shape_error(request,shape_limits)) or check_request(request)
+        else:
+            reason, metrics, bindings = checked
+            if reason is None:
+                _remember_checked_request(sig,bindings,request,check_request)
+                l2_actions._remember_accepted_shape(sig,(True,metrics))
         if reason:
             entry=result(rid,round_id,'rejected',reason)
             ledger[rid]={'fingerprint':sig,'result':entry}

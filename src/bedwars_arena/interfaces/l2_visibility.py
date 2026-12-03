@@ -12,11 +12,11 @@ from bedwars_arena.core.terrain import Terrain
 
 class L2Visibility:
     """Compute visibility from living teammates, without publishing internal IDs."""
-    def __init__(self,state,definitions,*,_reuse_objects=False):
+    def __init__(self,state,definitions,*,_reuse_objects=False,_map=None,_radius=None):
         self.state = state
         self.definitions = definitions
-        self.map = definitions.map.data
-        self.radius = definitions.profile.data['visibility']['radius_blocks']
+        self.map = definitions.map.data if _map is None else _map
+        self.radius = definitions.profile.data['visibility']['radius_blocks'] if _radius is None else _radius
         self.terrain = Terrain.from_world(state,self.map)
         self._native_scan = configured_scanner()
         self._native_obstacles=None
@@ -33,6 +33,7 @@ class L2Visibility:
         self._visible_cells = {}
         self._visible_blocks = {}
         self._visible_objects = {} if _reuse_objects else None
+        self._dynamic_ids = {} if _reuse_objects else None
         self._object_rays = {}
 
     def _packed_obstacles(self):
@@ -135,10 +136,17 @@ class L2Visibility:
             self._visible_blocks[team_id] = blocks
         else:
             charge_visits('visibility_cells',len(cells))
+        objects = self.objects(team_id)
+        ids=None if self._dynamic_ids is None else self._dynamic_ids.get(team_id)
+        if ids is not None:
+            return list(ids)
         values = blocks.copy()
-        for point,entity in self.objects(team_id):
+        for point,entity in objects:
             spatial = entity.get('spatial',{})
             public_details = (entity['kind'],point[0],point[1],entity.get('item_key',''),entity.get('quantity',0),
                               spatial.get('velocity_x',0),spatial.get('velocity_z',0))
             values.append(((1,*public_details,entity['entity_id']),entity['entity_id']))
-        return [instance_id for _,instance_id in sorted(values)]
+        ids=[instance_id for _,instance_id in sorted(values)]
+        if self._dynamic_ids is not None:
+            self._dynamic_ids[team_id]=tuple(ids)
+        return ids

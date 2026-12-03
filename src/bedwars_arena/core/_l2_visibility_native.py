@@ -27,6 +27,10 @@ class _PathSupport(ctypes.Structure):
     _fields_ = [('loss', ctypes.c_double), ('intervals', ctypes.c_size_t), ('candidates', ctypes.c_size_t)]
 
 
+class _ClearMotion(ctypes.Structure):
+    _fields_ = [('support_cells', ctypes.c_size_t), ('path', _PathSupport)]
+
+
 def _source_digest(sources):
     digest = sha256()
     for content in sources:
@@ -60,12 +64,19 @@ def _load_library(path):
     path_support = library.bedwars_l2_path_support
     path_support.argtypes = [ints, size, *([ctypes.c_double] * 6), ctypes.POINTER(_PathSupport)]
     path_support.restype = ctypes.c_int32
+    clear_motion = library.bedwars_l2_clear_motion
+    clear_motion.argtypes = [ctypes.POINTER(ctypes.c_uint8), ints, size, doubles, size,
+                             *([ctypes.c_double] * 6), ctypes.POINTER(_ClearMotion)]
+    clear_motion.restype = ctypes.c_int32
     projectile_sweep = library.bedwars_l2_projectile_sweep
     projectile_sweep.argtypes = [ints, size, *([ctypes.c_double] * 4)]
     projectile_sweep.restype = ctypes.c_double
+    projectile_target = library.bedwars_l2_projectile_target
+    projectile_target.argtypes = [doubles, size, *([ctypes.c_double] * 4), doubles]
+    projectile_target.restype = ctypes.c_ssize_t
     pickup_pairs = library.bedwars_l2_pickup_pairs
-    pickup_pairs.argtypes = [doubles, size, doubles, size, ctypes.POINTER(ctypes.c_uint8)]
-    pickup_pairs.restype = None
+    pickup_pairs.argtypes = [doubles, size, doubles, size, ctypes.POINTER(ctypes.c_uint16)]
+    pickup_pairs.restype = size
     return library
 
 
@@ -229,6 +240,76 @@ def prepare_path_support(terrain):
     return first_loss
 
 
+@lru_cache(maxsize=4)
+def _pack_clear_motion(ground, walls, beds, bounds, edges):
+    left, right, bottom, top = bounds
+    width, depth = right - left, top - bottom
+    if not 0 < width * depth <= 14_400 or not all(abs(edge) <= 2**28 for edge in bounds):
+        return None
+    cells = bytearray(width * depth)
+    for x, z in ground:
+        if not (left <= x < right and bottom <= z < top):
+            return None
+        cells[(x-left)*depth+z-bottom] = 1
+    grid = (ctypes.c_uint8 * len(cells)).from_buffer(cells)
+    obstacles = chain(((x,x+1,z,z+1) for x,z in walls),
+                      ((x,x+1,z,z+1) for _,x,z in beds),
+                      ((box.min_x,box.max_x,box.min_z,box.max_z) for _,box in edges))
+    count = len(walls)+len(beds)+len(edges)
+    if count > 14_408:
+        return None
+    packed = (ctypes.c_double * (4 * count))(*chain.from_iterable(obstacles))
+    return grid, (ctypes.c_int32 * 4)(*bounds), len(ground), packed, count
+
+
+def prepare_clear_motion(terrain, edges, physics):
+    """Reuse a native terrain grid for ordinary movement without knockback."""
+    library = _configured_library()
+    if (library is None or not terrain._indexable_ground or physics['knockback_stop_below'] <= 0
+            or physics['collision_iterations_per_tick'] < 1):
+        return None
+    packed = _pack_clear_motion(terrain.ground, terrain.walls, terrain.beds, terrain.bounds, edges)
+    if packed is None:
+        return None
+    grid, bounds, ground_count, obstacles, obstacle_count = packed
+    half_x, half_z = physics['player_width']/2, physics['player_depth']/2
+    if not (0 < half_x <= 2**28 and 0 < half_z <= 2**28):
+        return None
+    zero_tol = physics['velocity_zero_tolerance']
+    scan = library.bedwars_l2_clear_motion
+    result = _ClearMotion()
+
+    def apply(x, z, dx, dz):
+        if (math.hypot(dx,dz) <= zero_tol or
+                max(abs(x),abs(z),abs(dx),abs(dz)) > 2**28):
+            return None
+        if not scan(grid,bounds,ground_count,obstacles,obstacle_count,x,z,dx,dz,
+                    half_x,half_z,ctypes.byref(result)):
+            return None
+        loss, intervals, candidates = result.path.loss, result.path.intervals, result.path.candidates
+        build = 2 * (obstacle_count-len(edges)) if terrain._bounded_obstacles is None else 0
+        work = build+4*obstacle_count+result.support_cells+ground_count+intervals
+        if loss != 0.0:
+            work += intervals+candidates
+        if not geometry_budget_allows(work):
+            return None
+        terrain.obstacles()
+        charge_visits('obstacle_candidates',obstacle_count)
+        charge_visits('support_cells', result.support_cells)
+        terrain.obstacles()
+        charge_visits('obstacle_candidates',obstacle_count)
+        charge_visits('support_path_cells',ground_count)
+        charge('support_interval_scan',intervals)
+        if loss != 0.0:
+            charge('support_interval_sort',intervals)
+            charge_visits('support_interval_candidates',candidates)
+        if loss > 1.0:
+            return x+dx,z+dz,False
+        return x+dx*loss,z+dz*loss,True
+
+    return apply
+
+
 def prepare_projectile_sweep(obstacles):
     library = _configured_library()
     count = len(obstacles)
@@ -245,8 +326,23 @@ def prepare_projectile_sweep(obstacles):
     return first_hit
 
 
+def prepare_projectile_targets(boxes):
+    library = _configured_library()
+    if library is None:
+        return None
+    packed = (ctypes.c_double * (4 * len(boxes)))(*chain.from_iterable(boxes))
+    scan = library.bedwars_l2_projectile_target
+    time = ctypes.c_double()
+
+    def first_hit(start, delta):
+        index = scan(packed,len(boxes),start.x,start.z,delta.x,delta.z,ctypes.byref(time))
+        return None if index < 0 else (index,time.value)
+
+    return first_hit
+
+
 def scan_pickup_pairs(boxes, items):
-    """Return a native player-major overlap mask or defer to Python."""
+    """Return only native player-major overlap indices, or defer to Python."""
     if not boxes or not items or len(boxes)*len(items)>65536:
         return None
     library = _configured_library()
@@ -254,9 +350,9 @@ def scan_pickup_pairs(boxes, items):
         return None
     packed_boxes = (ctypes.c_double*(4*len(boxes)))(*chain.from_iterable(boxes))
     packed_items = (ctypes.c_double*(2*len(items)))(*chain.from_iterable(items))
-    result = (ctypes.c_uint8*(len(boxes)*len(items)))()
-    library.bedwars_l2_pickup_pairs(packed_boxes,len(boxes),packed_items,len(items),result)
-    return bytes(result)
+    result = (ctypes.c_uint16*(len(boxes)*len(items)))()
+    count = library.bedwars_l2_pickup_pairs(packed_boxes,len(boxes),packed_items,len(items),result)
+    return memoryview(result).cast('B').cast('H')[:count]
 
 
 def main():
