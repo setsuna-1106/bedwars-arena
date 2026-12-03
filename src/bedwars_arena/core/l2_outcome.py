@@ -10,7 +10,7 @@ from .transactions import ChangeSet
 
 
 def active_teams(state,definitions):
-    return [team['team_id'] for team in definitions.map.data['teams'] if any(
+    return [team['team_id'] for team in definitions.map._data_view()['teams'] if any(
         p['team_id']==team['team_id'] and p['life']['kind']!='eliminated' for p in state['players'].values())]
 
 
@@ -50,7 +50,7 @@ def global_beds(state,definitions,task):
     if task.task_id in state['execution']['cancelled']:
         plan.diagnostics.append({'tick':tick,'phase':50,'task_id':task.task_id,'reason':'cancelled'})
         return plan
-    for definition in definitions.map.data['teams']:
+    for definition in definitions.map._data_view()['teams']:
         team_id=definition['team_id']; team=state['teams'][team_id]
         if team['bed_state']['status']!='present': continue
         updated=deepcopy(team); updated['bed_state']={'status':'destroyed','destroyed_at':tick}

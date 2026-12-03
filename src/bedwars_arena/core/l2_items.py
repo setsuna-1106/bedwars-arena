@@ -18,8 +18,8 @@ def capacity_for(inventory, item, profile, *, capacity=None):
 
 
 def safe_ground(state, definitions, x, z):
-    profile=definitions.profile.data; ground=profile['ground_items']
-    terrain=Terrain.from_world(state,definitions.map.data)
+    profile=definitions.profile._data_view(); ground=profile['ground_items']
+    terrain=Terrain.from_world(state,definitions.map._data_view())
     box=AABB.centered(Vec2(x,z),ground['width'],ground['depth'])
     x0,x1,z0,z1=terrain.bounds
     return (x0<=box.min_x and box.max_x<=x1 and z0<=box.min_z and box.max_z<=z1 and
@@ -28,7 +28,7 @@ def safe_ground(state, definitions, x, z):
 
 def create_ground(plan,state,definitions,*,tick,item,quantity,x,z,delay,source):
     integer(quantity,'ground quantity',1); integer(delay,'pickup delay')
-    profile=definitions.profile.data; rules=profile['ground_items']
+    profile=definitions.profile._data_view(); rules=profile['ground_items']
     if item not in profile['container']['allowed_items'] or not safe_ground(state,definitions,x,z):
         raise ValueError('Invalid L2 ground item or position')
     limit=rules['entity_limit']; needed=(quantity+limit-1)//limit
@@ -197,7 +197,7 @@ def pickup(state,definitions,tick,player_id,entity_id,_profile=None):
         return None
     if not entity['pickup_ready_at']<=tick<entity['expires_at']:
         return None
-    profile=definitions.profile.data if _profile is None else _profile
+    profile=definitions.profile._data_view() if _profile is None else _profile
     physics=profile['physics']; ground=profile['ground_items']
     position=player['life']['spatial']; item_pos=entity['spatial']
     box=_pickup_box(position,physics,ground)

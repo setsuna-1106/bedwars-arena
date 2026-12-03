@@ -38,30 +38,111 @@ def _object_key(name):
     return canonical(name)+b':'
 
 
+_encode_json_text = json.JSONEncoder(ensure_ascii=False,sort_keys=True,separators=(',',':'),allow_nan=False).encode
+
+
+def _encoded_field(value):
+    return _encode_json_text(value).encode('utf-8')
+
+
 _FRAME_FIELDS = frozenset(('definitions', 'static_map', 'rules', 'visible_cells'))
+_PROJECTION_HEAD = ('accessible_chests','action_mask','action_required','decision_round_id','definitions',
+                    'feedback','match_id','observed_tick','own_team','protocol_version','rules',
+                    'self_player_id','static_map')
+_PROJECTION_TAIL = ('team_id','teammates','teams','visible_cells','visible_enemies','visible_objects','world_result')
+_PROJECTION_FIELDS = frozenset(_PROJECTION_HEAD + _PROJECTION_TAIL)
+_EMPTY_FEEDBACK = {'action_outcomes': [], 'hit_events': [], 'packet_errors': [],
+                   'request_results': [], 'trap_alarms': []}
+_EMPTY_FEEDBACK_BYTES = canonical(_EMPTY_FEEDBACK)
 
 
-def _projection_hashes(projections, previous_fields=None):
+class _VisibleCellEncoding:
+    """Keep the encoded bytes of the map's immutable projected cell rows."""
+
+    def __init__(self):
+        self._rows = {}
+
+    def record(self, cells):
+        try:
+            parts = [self._rows[id(row)][1] for row in cells]
+        except KeyError:
+            if len(self._rows) + len(cells) > 14_400:
+                self._rows.clear()
+            parts = []
+            for row in cells:
+                identity = id(row)
+                proof = self._rows.get(identity)
+                if proof is None:
+                    proof = row, _encoded_field(row)
+                    self._rows[identity] = proof
+                parts.append(proof[1])
+        return b'[' + b','.join(parts) + b']'
+
+
+def _projection_hashes(projections, previous_fields=None, *, cells_encoding=None):
     """Hash canonical objects, sharing encodings of the frame's immutable fields."""
     encoded={}
     hashes={}
     current_fields={}
+    tails={}
+
+    def field(name,value,pid):
+        identity=id(value)
+        data=encoded.get(identity)
+        if data is None:
+            previous=None if previous_fields is None else previous_fields.get(identity)
+            if previous is not None:
+                data=previous[1]
+            elif name=='visible_cells':
+                data=(encode_projection_cells(value) if cells_encoding is None else
+                      cells_encoding.record(value))
+            elif cells_encoding is not None:
+                if name=='action_mask' and previous_fields is not None:
+                    # The built-in mask contains only strings, booleans, integers,
+                    # and null, so exact field equality also preserves its bytes.
+                    prior_mask=previous_fields.get((pid,name))
+                    if prior_mask is not None and value==prior_mask[0]:
+                        data=prior_mask[1]
+                elif name=='feedback' and value==_EMPTY_FEEDBACK:
+                    data=_EMPTY_FEEDBACK_BYTES
+                elif type(value) is list and not value:
+                    data=b'[]'
+                elif value is None:
+                    data=b'null'
+            data=encoded[identity]=_encoded_field(value) if data is None else data
+        if previous_fields is not None and name in _FRAME_FIELDS:
+            current_fields[identity]=value,data
+        if previous_fields is not None and cells_encoding is not None and name=='action_mask':
+            current_fields[(pid,name)]=value,data
+        return data
+
     for pid,observation in projections.items():
-        parts=[]
+        if cells_encoding is not None and type(observation) is dict and observation.keys()==_PROJECTION_FIELDS:
+            parts=[b'{']
+            for name in _PROJECTION_HEAD:
+                parts.extend((_object_key(name),field(name,observation[name],pid),b','))
+            digest=sha256(b''.join(parts))
+            # These final fields are shared by every member of a team. Keep
+            # their bytes in one chunk for all three independent SHA digests.
+            tail_key=tuple(id(observation[name]) for name in _PROJECTION_TAIL)
+            tail=tails.get(tail_key)
+            if tail is None:
+                parts=[]
+                for name in _PROJECTION_TAIL:
+                    parts.extend((_object_key(name),field(name,observation[name],pid),b','))
+                parts[-1]=b'}'
+                tail=tails[tail_key]=b''.join(parts)
+            digest.update(tail)
+            hashes[pid]=digest.hexdigest()
+            continue
+        parts=[b'{']
         for name,value in sorted(observation.items()):
-            identity=id(value)
-            data=encoded.get(identity)
-            if data is None:
-                previous=None if previous_fields is None else previous_fields.get(identity)
-                if previous is not None:
-                    data=previous[1]
-                elif name=='visible_cells':
-                    data=encode_projection_cells(value)
-                data=encoded[identity]=canonical(value) if data is None else data
-            if previous_fields is not None and name in _FRAME_FIELDS:
-                current_fields[identity]=value,data
-            parts.append(_object_key(name)+data)
-        hashes[pid]=sha256(b'{'+b','.join(parts)+b'}').hexdigest()
+            parts.extend((_object_key(name),field(name,value,pid),b','))
+        if len(parts)>1:
+            parts[-1]=b'}'
+        else:
+            parts.append(b'}')
+        hashes[pid]=sha256(b''.join(parts)).hexdigest()
     if previous_fields is not None:
         previous_fields.clear()
         previous_fields.update(current_fields)
@@ -92,16 +173,21 @@ class _LedgerEncoding:
             size = len(previous.encoded) + len(source) - len(previous.source)
         replaced = False
         for key, entry in changed.items():
-            # Preserve the bounded encoding fallback for unusual or large data.
-            if type(entry) is str and len(entry) > 32768:
-                return None
-            if type(entry) is dict and json_preflight(entry, 2**63-1) is not JsonPreflight.ENCODE:
-                return None
             old = parts.get(key)
             if old is not None:
                 replaced = True
                 size -= len(old)
-            part = _object_key(key) + canonical(entry)
+            if changed is source and previous is not None and previous.source.get(key) is entry:
+                part = previous.parts.get(key)
+            else:
+                part = None
+            if part is None:
+                # Preserve the bounded encoding fallback for unusual or large data.
+                if type(entry) is str and len(entry) > 32768:
+                    return None
+                if type(entry) is dict and json_preflight(entry, 2**63-1) is not JsonPreflight.ENCODE:
+                    return None
+                part = _object_key(key) + _encoded_field(entry)
             size += len(part)
             if size > _SNAPSHOT_ENCODING_LIMIT:
                 return None
@@ -118,6 +204,39 @@ class _LedgerEncoding:
         return cls(source, order, parts, b'{' + b','.join(parts[key] for key in order) + b'}')
 
 
+class _QueueEncoding:
+    """Cache exact encodings of immutable rows through insertion and removal."""
+
+    def __init__(self, source, rows, encoded):
+        self.source = source
+        self.rows = rows
+        self.encoded = encoded
+
+    @classmethod
+    def record(cls, source, previous):
+        rows = {}
+        parts = [b'[']
+        size = 2 + max(0, len(source)-1)
+        old = {} if previous is None else previous.rows
+        for row in source:
+            identity = id(row)
+            part = old.get(identity)
+            if part is None:
+                if json_preflight(row, 2**63-1) is not JsonPreflight.ENCODE:
+                    return None
+                part = _encoded_field(row)
+            size += len(part)
+            if size > _SNAPSHOT_ENCODING_LIMIT:
+                return None
+            rows[identity] = part
+            parts.extend((part, b','))
+        if len(parts)>1:
+            parts[-1]=b']'
+        else:
+            parts.append(b']')
+        return cls(source, rows, b''.join(parts))
+
+
 class _SnapshotEncoding:
     """Share canonical field bytes with the preceding immutable boundary."""
 
@@ -125,12 +244,17 @@ class _SnapshotEncoding:
              ('world','state','execution','request_records'),('public_references',),('public_references','teams')}
     _CACHE=_EXPAND-{(),('world',),('public_references',)}
     _EXECUTION=('world','state','execution')
+    _STATE=('world','state')
     _LEDGERS={_EXECUTION+('seen_messages',),_EXECUTION+('round_history',)}
+    _COLLECTIONS={_STATE+('entities',),_STATE+('terrain',),_STATE+('players',)}
     _REQUESTS=_EXECUTION+('request_records',)
+    _OUTCOMES=_EXECUTION+('action_outcomes',)
+    _TASKS=_EXECUTION+('pending_tasks',)
 
     def __init__(self):
         self._fields={}
         self._ledgers={}
+        self._queues={}
         self.size=None
 
     def record(self,match):
@@ -150,7 +274,7 @@ class _SnapshotEncoding:
         return snapshot,_hash(snapshot)
 
     def _encode(self,view,compare=None):
-        fields={};ledgers={};parts=[]
+        fields={};ledgers={};queues={};parts=[]
 
         def object_parts(value,path):
             parts.append(b'{')
@@ -158,14 +282,16 @@ class _SnapshotEncoding:
                 if index:parts.append(b',')
                 parts.append(_object_key(key))
                 leaf=value[key]; field=(*path,key)
-                if field in self._EXPAND:
+                if field in self._EXPAND or (compare is not None and field==self._OUTCOMES and type(leaf) is dict):
                     if not object_parts(leaf,field):return False
-                elif path in self._CACHE:
+                elif path in self._CACHE or path==self._OUTCOMES:
                     old=self._fields.get(field)
                     ledger=self._ledgers.get(field)
+                    queue=self._queues.get(field)
                     if old is None or old[0] is not leaf:
-                        if (compare is not None and type(leaf) is dict and len(leaf)>=32 and
-                                (field in self._LEDGERS or path==self._REQUESTS)):
+                        if (compare is not None and type(leaf) is dict and
+                                ((len(leaf)>=32 and (field in self._LEDGERS or path==self._REQUESTS)) or
+                                 (len(leaf)>=8 and field in self._COLLECTIONS))):
                             try:
                                 ledger=_LedgerEncoding.record(leaf,ledger,compare)
                             except UnicodeError:
@@ -173,18 +299,29 @@ class _SnapshotEncoding:
                                 ledger=None
                         else:
                             ledger=None
+                        if (compare is not None and type(leaf) is list and len(leaf)>=16 and
+                                (path==self._OUTCOMES or field==self._TASKS)):
+                            try:
+                                queue=_QueueEncoding.record(leaf,queue)
+                            except UnicodeError:
+                                queue=None
+                        else:
+                            queue=None
                         if ledger is not None:
                             old=leaf,ledger.encoded
+                        elif queue is not None:
+                            old=leaf,queue.encoded
                         else:
                             # Large or unusual values stay on the bounded path.
                             if isinstance(leaf,(list,dict)) and json_preflight(leaf,2**63-1) is not JsonPreflight.ENCODE:
                                 return False
-                            old=leaf,canonical(leaf)
+                            old=leaf,_encoded_field(leaf)
                     fields[field]=old
                     if ledger is not None:ledgers[field]=ledger
+                    if queue is not None:queues[field]=queue
                     parts.append(old[1])
                 else:
-                    parts.append(canonical(leaf))
+                    parts.append(_encoded_field(leaf))
             parts.append(b'}')
             return True
 
@@ -193,6 +330,7 @@ class _SnapshotEncoding:
         if size>_SNAPSHOT_ENCODING_LIMIT:return None
         self._fields=fields
         self._ledgers=ledgers
+        self._queues=queues
         digest=sha256()
         for part in parts:digest.update(part)
         return size,digest.hexdigest()
@@ -425,6 +563,7 @@ class L2MatchRunner:
         self._snapshot_encoding=_SnapshotEncoding()
         self._stock_topologies={}
         self._observation_encodings={}
+        self._visible_cell_encoding=_VisibleCellEncoding()
         self.initial_events=sorted((event for value in state['execution']['seen_messages'].values()
                                     if (event:=json.loads(value))['category']=='fact'),key=lambda event:event['id'])
         self.frames=[]; self.rounds=[]; self.external_inputs=[]; self.snapshots=[]; self.failure=None
@@ -616,7 +755,8 @@ class L2MatchRunner:
                 if bound is None or bound>capture_limit:
                     fallback=_capture_packet({**packet,'requests':self._fallback(pid,round_id)},capture_limit)
                 prepared[pid]=fallback,_capture_fault_original(packet['requests'],capture_limit)
-        hashes=(_projection_hashes(observations,self._observation_encodings) if _borrowed else
+        cells_encoding=(self._visible_cell_encoding if frame is not None and frame._cell_templates is not None else None)
+        hashes=(_projection_hashes(observations,self._observation_encodings,cells_encoding=cells_encoding) if _borrowed else
                 {pid:_hash(observations[pid]) for pid in self.roster})
         entry={'observed_tick':tick,'round_id':round_id,'observation_sha256':hashes,
                'batch':encoded,'receipts':None,'replacements':[],'faults':faults}

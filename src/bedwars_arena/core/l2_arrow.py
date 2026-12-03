@@ -42,11 +42,11 @@ def complete_shoot(state,definitions,tick,player_id):
     if player['life']['kind']!='alive' or _pending_void(state,player): return None
     action=player['life']['interaction']
     if action is None or action['kind']!='shoot': return None
-    profile=definitions.profile.data; rules=profile['arrow']
+    profile=definitions.profile._data_view(); rules=profile['arrow']
     if tick<action['started_at']+rules['charge_ticks']: return None
     life=player['life']; pos=life['spatial']; start=Vec2(pos['x'],pos['z'])
     facing=Vec2(pos['facing_x'],pos['facing_z']); origin=start+facing*rules['spawn_offset']
-    terrain=Terrain.from_world(state,definitions.map.data)
+    terrain=Terrain.from_world(state,definitions.map._data_view())
     if (life['held_item']!='bow' or life['inventory'].get('arrow',0)<1 or
             not terrain.contains(origin) or not terrain.line_of_sight(start,origin) or
             any(box.min_x<origin.x<box.max_x and box.min_z<origin.z<box.max_z for _,box in terrain.iter_obstacles())):
@@ -156,12 +156,12 @@ def move_arrow(state,definitions,tick,entity_id,*,_terrain=None,_profile=None,_r
     _require_phase(state,tick,30)
     entity=state['entities'].get(entity_id)
     if entity is None or entity['kind']!='arrow' or entity['created_at']>=tick: return None
-    profile=definitions.profile.data if _profile is None else _profile
-    roster=definitions.scenario.data['players'] if _roster is None else _roster
+    profile=definitions.profile._data_view() if _profile is None else _profile
+    roster=definitions.scenario._data_view()['players'] if _roster is None else _roster
     spatial=entity['spatial']; start=Vec2(spatial['x'],spatial['z'])
     delta=Vec2(spatial['velocity_x'],spatial['velocity_z'])
     if _terrain is None:
-        _terrain=_ArrowTerrain(definitions.map.data)
+        _terrain=_ArrowTerrain(definitions.map._data_view())
     terrain_hit,bounds=_terrain.hit(state,start,delta)
     hits=[] if terrain_hit is None else [(terrain_hit,0,0,None)]
     target_hits=(_terrain.player_hit(state,start,delta,entity['source']['team_id'],roster,profile['physics'])

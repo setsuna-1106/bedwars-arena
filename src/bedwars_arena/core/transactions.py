@@ -158,6 +158,84 @@ def _transaction_tasks(execution, plan, cache, proven_order):
                                   sorted(pending.values(),key=lambda item:ScheduledTask.from_dict(item).key))
 
 
+def _instance_id_paths(field, row):
+    if type(row) is not dict:
+        raise TypeError
+    if field == 'terrain':
+        return (row['instance_id'],)
+    if field == 'generators':
+        return (row['schedule_id'],)
+    if field == 'teams':
+        traps = row['trap_queue']
+        if type(traps) is not list or any(type(trap) is not dict for trap in traps):
+            raise TypeError
+        return tuple(trap['trap_id'] for trap in traps)
+    life = row['life']
+    if type(life) is not dict or type(life['kind']) is not str:
+        raise TypeError
+    if life['kind'] != 'alive':
+        return ()
+    effects = life['effects']
+    if type(effects) is not list or any(type(effect) is not dict for effect in effects):
+        raise TypeError
+    ids = [effect['effect_id'] for effect in effects]
+    for key in ('movement','interaction','regeneration'):
+        if key == 'regeneration' and key not in life:
+            continue
+        part = life[key]
+        if part is not None or key == 'regeneration':
+            if type(part) is not dict:
+                raise TypeError
+            ids.append(part['schedule_id' if key == 'regeneration' else 'action_id'])
+    return ids
+
+
+def _changed_instance_ids(state, candidate, plan, cache, allocated):
+    """Prove new instance IDs by inspecting only the changed rows."""
+    previous = None if cache is None else cache.json_state
+    if (type(plan) is not ChangeSet or previous is None
+            or plan.base_next_id < previous['execution']['next_id']
+            or any(state[field] is not previous[field]
+                   for field in ('terrain','generators','entities','teams','players'))):
+        return None
+    introduced = set()
+    try:
+        for field in ('terrain','generators','teams','players'):
+            for key in getattr(plan,field):
+                if type(key) is not str:
+                    return None
+                row = candidate[field].get(key)
+                if row is None:
+                    continue
+                before = state[field].get(key)
+                if before is not None and field == 'players' and type(row) is dict:
+                    life, old = row['life'], before['life']
+                    if (type(life) is dict and life['kind'] is old['kind']
+                            and (life['kind'] != 'alive' or (
+                                life['effects'] is old['effects'] and life['movement'] is old['movement']
+                                and life['interaction'] is old['interaction']
+                                and life.get('regeneration') is old.get('regeneration')))):
+                        continue
+                ids = _instance_id_paths(field,row)
+                if any(type(value) is not str for value in ids):
+                    return None
+                if before is not None:
+                    introduced.update(set(ids).difference(_instance_id_paths(field,before)))
+                else:
+                    introduced.update(ids)
+        for key in plan.entities:
+            if type(key) is not str:
+                return None
+            if key not in state['entities'] and key in candidate['entities']:
+                introduced.add(key)
+    except (TypeError,KeyError):
+        # Re-run the ordinary scan at its original charge point.
+        return None
+    # A reference may have moved from another row. The full set difference
+    # distinguishes that case from an unallocated insertion.
+    return introduced if introduced <= allocated else None
+
+
 def apply_plan(state: dict, plan: ChangeSet, *, budget: dict, validate,
                _share_unmodified: bool = False, _validation_cache=None) -> tuple[dict, tuple[FactEvent, ...]]:
     """Build a candidate, validate it completely, then return it with committed facts.
@@ -329,6 +407,14 @@ def apply_plan(state: dict, plan: ChangeSet, *, budget: dict, validate,
         for value in (state,candidate):
             charge_visits('transaction_terrain_id_scans',len(value['terrain']),since=3)
             charge('transaction_entity_id_scans',len(value['entities']),since=3)
+    elif (introduced := _changed_instance_ids(state,candidate,plan,cache,allocated)) is not None:
+        for value in (state,candidate):
+            charge_visits('transaction_terrain_id_scans',len(value['terrain']),since=3)
+            charge('transaction_entity_id_scans',len(value['entities']),since=3)
+        if plan.facts:
+            commit_id = plan.facts[0].commit_id
+            if commit_id in introduced or commit_id in execution['seen_messages']:
+                raise ValueError('Commit ID collides with another instance or message')
     else:
         old_ids, new_ids = instance_ids(state), instance_ids(candidate)
         added = new_ids - old_ids

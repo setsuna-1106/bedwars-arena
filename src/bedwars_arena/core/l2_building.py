@@ -18,7 +18,7 @@ from .transactions import ChangeSet
 
 
 def _geometry(state,definitions,player,x,z,*,ignore=None):
-    terrain=Terrain.from_world(state,definitions.map.data); profile=definitions.profile.data
+    terrain=Terrain.from_world(state,definitions.map._data_view()); profile=definitions.profile._data_view()
     spatial=player['life']['spatial']; origin=Vec2(spatial['x'],spatial['z']); target=Vec2(x+0.5,z+0.5)
     if distance(origin,target)>profile['building']['range_blocks']: return 'OUT_OF_RANGE'
     if not _aim(player,target,profile['building']['facing_half_angle_degrees']): return 'BAD_FACING'
@@ -31,15 +31,15 @@ def placement_error(state,definitions,player_id,payload):
     if player['life']['kind']!='alive' or _pending_void(state,player): return 'WRONG_LIFE'
     life=player['life']; item=life['held_item']
     if item not in ('wool','wood','end_stone') or life['inventory'].get(item,0)<1: return 'ITEM_NOT_HELD'
-    x,z,layer=payload['x'],payload['z'],payload['layer']; bounds=definitions.map.data['bounds']
+    x,z,layer=payload['x'],payload['z'],payload['layer']; bounds=definitions.map._data_view()['bounds']
     if not (bounds['min_x']<=x<bounds['max_x'] and bounds['min_z']<=z<bounds['max_z']): return 'OUT_OF_BOUNDS'
-    terrain=Terrain.from_world(state,definitions.map.data)
+    terrain=Terrain.from_world(state,definitions.map._data_view())
     ignore=(x,z,'wall','') if (x,z) in terrain.walls else None
     error=_geometry(state,definitions,player,x,z,ignore=ignore)
     if error: return error
     box=AABB(x,x+1,z,z+1)
     if any(box.overlaps(AABB(r['bounds']['min_x'],r['bounds']['max_x'],r['bounds']['min_z'],r['bounds']['max_z']))
-           for r in counted(definitions.map.data['protected_regions'],'building_region_checks',since=3)): return 'PROTECTED_REGION'
+           for r in counted(definitions.map._data_view()['protected_regions'],'building_region_checks',since=3)): return 'PROTECTED_REGION'
     if any((bx,bz)==(x,z) for _,bx,bz in counted(terrain.beds,'building_bed_checks',since=3)): return 'OCCUPIED'
     if layer=='bridge':
         if terrain.ground_at(x,z): return 'OCCUPIED'
@@ -49,7 +49,7 @@ def placement_error(state,definitions,player_id,payload):
         if (x,z) in terrain.walls or any(e['kind']=='tnt' and e['cell']=={'x':x,'z':z}
                 for e in counted(state['entities'].values(),'building_entity_checks',since=3)): return 'OCCUPIED'
         if not terrain.ground_at(x,z): return 'UNSUPPORTED_BLOCK'
-        physics=definitions.profile.data['physics']
+        physics=definitions.profile._data_view()['physics']
         for other in counted(state['players'].values(),'building_player_checks',since=3):
             if other['life']['kind']!='alive': continue
             p=other['life']['spatial']
@@ -61,7 +61,7 @@ def placement_error(state,definitions,player_id,payload):
 def break_error(state,definitions,player_id,target):
     player=state['players'][player_id]
     if player['life']['kind']!='alive' or _pending_void(state,player): return 'WRONG_LIFE'
-    life=player['life']; held=life['held_item']; profile=definitions.profile.data
+    life=player['life']; held=life['held_item']; profile=definitions.profile._data_view()
     if held is not None and not profile['inventory']['items'][held]['break_allowed']: return 'ITEM_NOT_HELD'
     x,z,layer=target['x'],target['z'],target['layer']; y=-1 if layer=='bridge' else 0
     block=state['terrain'].get(f'{x},{y},{z}')
@@ -103,7 +103,7 @@ def complete_placement(state,definitions,tick,player_id):
     if player['life']['kind']!='alive' or _pending_void(state,player): return None
     action=player['life']['interaction']
     if action is None or action['kind']!='place_block': return None
-    if tick<action['started_at']+definitions.profile.data['building']['placement_duration_ticks']: return None
+    if tick<action['started_at']+definitions.profile._data_view()['building']['placement_duration_ticks']: return None
     plan=ChangeSet.from_state(state)
     if placement_error(state,definitions,player_id,action['params']):
         _finish(plan,state,player,tick,'TARGET_INVALIDATED'); return plan
@@ -119,13 +119,13 @@ def complete_placement(state,definitions,tick,player_id):
 
 
 def _support_after_removal(plan,state,definitions,tick):
-    changed=deepcopy(state)
+    changed={**state,'terrain':state['terrain'].copy()}
     for key,block in counted(plan.terrain.items(),'building_removal_checks',since=3):
         if block is None: changed['terrain'].pop(key,None)
         else: changed['terrain'][key]=deepcopy(block)
-    terrain=Terrain.from_world(changed,definitions.map.data); profile=definitions.profile.data
+    terrain=Terrain.from_world(changed,definitions.map._data_view()); profile=definitions.profile._data_view()
     physics=profile['physics']; ground=profile['ground_items']
-    for row in counted(definitions.scenario.data['players'],'building_support_player_checks',since=3):
+    for row in counted(definitions.scenario._data_view()['players'],'building_support_player_checks',since=3):
         player=state['players'][row['player_id']]
         if player['life']['kind']!='alive' or _pending_void(state,player): continue
         pos=player['life']['spatial']; point=Vec2(pos['x'],pos['z'])
@@ -148,7 +148,7 @@ def complete_break(state,definitions,tick,player_id):
     if player['life']['kind']!='alive' or _pending_void(state,player): return None
     action=player['life']['interaction']
     if action is None or action['kind']!='break_block': return None
-    rules=definitions.profile.data['building']; target=action['target']; material=target['material']
+    rules=definitions.profile._data_view()['building']; target=action['target']; material=target['material']
     held=player['life']['held_item']; durations=rules['break_base_ticks'][material]
     base=durations.get(held,durations['other'])
     if action['progress']<base*rules['work_units_per_tick']: return None
@@ -161,7 +161,7 @@ def complete_break(state,definitions,tick,player_id):
     changed=_support_after_removal(plan,state,definitions,tick)
     recovery={'received':0,'dropped':0,'destroyed':0}; ids=[]
     if held in durations and held!='other':
-        amount=rules['recovery_quantity']; bag=updated['life']['inventory']; profile=definitions.profile.data
+        amount=rules['recovery_quantity']; bag=updated['life']['inventory']; profile=definitions.profile._data_view()
         received=min(amount,capacity_for(bag,material,profile)); recovery['received']=received
         if received: bag[material]=bag.get(material,0)+received
         overflow=amount-received; pos=updated['life']['spatial']

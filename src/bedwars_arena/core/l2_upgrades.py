@@ -13,7 +13,7 @@ PRICE_KEYS={'sharpened_swords':'attack_cost','reinforced_armor':'armor_cost',
 
 def generator_period(definitions, generator, team):
     """Base streams use their team's Forge level; other streams are unchanged."""
-    profile=definitions.profile.data; kind=generator['kind']
+    profile=definitions.profile._data_view(); kind=generator['kind']
     if kind in ('base_iron','base_gold'):
         level=team['upgrades'].get('forge',0)
         key='forge_iron_periods' if kind=='base_iron' else 'forge_gold_periods'
@@ -27,7 +27,7 @@ def mining_work_rate(definitions, player, team):
     fatigued=player['life']['kind']=='alive' and any(
         e['effect_type']=='mining_fatigue' for e in player['life']['effects'])
     key='fatigue_work_rates' if fatigued else 'mining_upgrade_work_rates'
-    return definitions.profile.data['building'][key][level]
+    return definitions.profile._data_view()['building'][key][level]
 
 
 def buy_upgrade(state, definitions, tick, request):
@@ -38,8 +38,8 @@ def buy_upgrade(state, definitions, tick, request):
     plan=ChangeSet.from_state(state); player=_valid_player(state,request)
     if player is None:
         _request_finish(plan,state,request,tick,'WRONG_LIFE'); return plan
-    profile=definitions.profile.data; player_id=player['player_id']; team_id=player['team_id']
-    shop=next(t['shop'] for t in definitions.map.data['teams'] if t['team_id']==team_id)
+    profile=definitions.profile._data_view(); player_id=player['player_id']; team_id=player['team_id']
+    shop=next(t['shop'] for t in definitions.map._data_view()['teams'] if t['team_id']==team_id)
     spatial=player['life']['spatial']
     if distance(Vec2(spatial['x'],spatial['z']),Vec2(shop['x'],shop['z']))>profile['shop']['range_blocks']:
         _request_finish(plan,state,request,tick,'OUT_OF_RANGE'); return plan
@@ -65,7 +65,7 @@ def buy_upgrade(state, definitions, tick, request):
     new_team=deepcopy(team); new_team['upgrades'][upgrade]=target
     plan.players[player_id]=updated; plan.teams[team_id]=new_team
     if upgrade=='forge':
-        for order,gdef in enumerate(definitions.map.data['generators']):
+        for order,gdef in enumerate(definitions.map._data_view()['generators']):
             if gdef['team_id']!=team_id or gdef['kind'] not in ('base_iron','base_gold'): continue
             generator=deepcopy(state['generators'][gdef['generator_id']])
             generator['schedule_id']=plan.allocate()

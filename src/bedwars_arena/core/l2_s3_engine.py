@@ -201,7 +201,11 @@ class L2S3Engine(WorldEngine, L2Boundary):
             previous=self._validation_cache.json_state
             return process_motion(self._state,self.definitions,tick,
                                   _borrow_state=previous is not None and self._state['players'] is previous['players'])
-        if phase==60: return resolve_melee_and_deaths(self._state,self.definitions,tick)
+        if phase==60:
+            previous=self._validation_cache.json_state
+            return resolve_melee_and_deaths(self._state,self.definitions,tick,_borrow_state=(
+                previous is not None and self._state['players'] is previous['players']
+                and self._state['execution']['action_outcomes'] is previous['execution']['action_outcomes']))
         if phase==70: return team_eliminations(self._state,self.definitions,tick)
         if phase==90:
             active={p['team_id'] for p in self._state['players'].values() if p['life']['kind']!='eliminated'}

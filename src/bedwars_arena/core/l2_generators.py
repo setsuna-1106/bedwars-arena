@@ -22,9 +22,9 @@ def generator_attempt(state, definitions, task):
             gen['schedule_id']!=raw['schedule_id'] or gen['next_spawn_at']!=tick):
         plan.diagnostics.append({'tick':tick,'phase':25,'task_id':task.task_id,'reason':'stale_instance'})
         return plan
-    gdef=next(g for g in counted(definitions.map.data['generators'],'generator_definition_scans',since=3)
+    gdef=next(g for g in counted(definitions.map._data_view()['generators'],'generator_definition_scans',since=3)
               if g['generator_id']==gen['generator_id'])
-    profile=definitions.profile.data; rules=profile['generators'][gdef['kind']]
+    profile=definitions.profile._data_view(); rules=profile['generators'][gdef['kind']]
     item=rules['resource']; pos=gdef['position']; half=profile['generators']['accumulation_half_width']
     count=sum(e['quantity'] for e in counted(state['entities'].values(),'generator_entity_scans',since=3)
               if e['kind']=='ground_item' and

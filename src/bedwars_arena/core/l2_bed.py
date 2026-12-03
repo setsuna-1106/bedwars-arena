@@ -20,15 +20,15 @@ def bed_error(state, definitions, player_id, target_id):
     if target_id not in state['teams'] or state['teams'][target_id]['bed_state']['status']!='present':
         return 'INVALID_TARGET'
     if target_id==player['team_id']: return 'FRIENDLY_TARGET'
-    life=player['life']; item=life['held_item']; profile=definitions.profile.data
+    life=player['life']; item=life['held_item']; profile=definitions.profile._data_view()
     if item is not None and not profile['inventory']['items'][item]['break_allowed']:
         return 'ITEM_NOT_HELD'
-    definition=next(team for team in definitions.map.data['teams'] if team['team_id']==target_id)
+    definition=next(team for team in definitions.map._data_view()['teams'] if team['team_id']==target_id)
     x,z=definition['bed']['x'],definition['bed']['z']; target=Vec2(x+0.5,z+0.5)
     spatial=life['spatial']; position=Vec2(spatial['x'],spatial['z'])
     if distance(position,target)>profile['building']['range_blocks']: return 'OUT_OF_RANGE'
     if not _aim(player,target,profile['building']['facing_half_angle_degrees']): return 'BAD_FACING'
-    if not Terrain.from_world(state,definitions.map.data).line_of_sight(position,target,ignore=(x,z,'bed',target_id)):
+    if not Terrain.from_world(state,definitions.map._data_view()).line_of_sight(position,target,ignore=(x,z,'bed',target_id)):
         return 'OCCLUDED'
     return None
 
@@ -62,7 +62,7 @@ def complete_bed_break(state, definitions, tick, player_id):
     if player['life']['kind']!='alive': return None
     action=player['life']['interaction']
     if action is None or action['kind']!='break_bed': return None
-    if tick<action['started_at']+definitions.profile.data['building']['bed_break_duration_ticks']: return None
+    if tick<action['started_at']+definitions.profile._data_view()['building']['bed_break_duration_ticks']: return None
     plan=ChangeSet.from_state(state); updated=deepcopy(player); updated['life']['interaction']=None
     outcomes=deepcopy(state['execution']['action_outcomes'])
     error=bed_error(state,definitions,player_id,action['params']['team_id'])

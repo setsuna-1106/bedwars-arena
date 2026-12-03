@@ -18,8 +18,8 @@ def buy_trap(state,definitions,tick,request):
     plan=ChangeSet.from_state(state); player=_valid_player(state,request)
     if player is None:
         _request_finish(plan,state,request,tick,'WRONG_LIFE'); return plan
-    pid=player['player_id']; team_id=player['team_id']; profile=definitions.profile.data
-    shop=next(team['shop'] for team in definitions.map.data['teams'] if team['team_id']==team_id)
+    pid=player['player_id']; team_id=player['team_id']; profile=definitions.profile._data_view()
+    shop=next(team['shop'] for team in definitions.map._data_view()['teams'] if team['team_id']==team_id)
     pos=player['life']['spatial']
     if distance(Vec2(pos['x'],pos['z']),Vec2(shop['x'],shop['z']))>profile['shop']['range_blocks']:
         _request_finish(plan,state,request,tick,'OUT_OF_RANGE'); return plan
@@ -54,15 +54,15 @@ def buy_trap(state,definitions,tick,request):
 def trigger_trap(state,definitions,tick,team_id):
     """Consume one eligible queue head in roster order and publish one fact."""
     _require_phase(state,tick,80)
-    team=state['teams'][team_id]; profile=definitions.profile.data; rules=profile['traps']
+    team=state['teams'][team_id]; profile=definitions.profile._data_view(); rules=profile['traps']
     if (not team['trap_queue'] or tick<team['trap_ready_at'] or not any(
             p['team_id']==team_id and p['life']['kind']!='eliminated' for p in state['players'].values())):
         return None
-    team_def=next(row for row in definitions.map.data['teams'] if row['team_id']==team_id)
+    team_def=next(row for row in definitions.map._data_view()['teams'] if row['team_id']==team_id)
     island_id=team_def['direction']+'_base'
-    bounds=next(island['bounds'] for island in definitions.map.data['terrain']['islands'] if island['id']==island_id)
+    bounds=next(island['bounds'] for island in definitions.map._data_view()['terrain']['islands'] if island['id']==island_id)
     intruder=None
-    for row in definitions.scenario.data['players']:
+    for row in definitions.scenario._data_view()['players']:
         player=state['players'][row['player_id']]
         if player['team_id']==team_id or player['life']['kind']!='alive': continue
         pos=player['life']['spatial']

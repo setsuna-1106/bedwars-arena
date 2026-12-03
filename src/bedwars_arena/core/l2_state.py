@@ -549,6 +549,74 @@ def _revalidate_player_motion(player, previous, profile):
     return True
 
 
+def _validate_live_action(action, channel, tick, instances, next_id):
+    if action is None:
+        return
+    _fields(action,('action_id','kind','target','params','started_at','progress','phase'),'action')
+    _unique_instance(action['action_id'],instances,next_id)
+    identifier(action['kind'],'action kind'); identifier(action['phase'],'action phase')
+    integer(action['started_at'],'action start')
+    _number(action['progress'],'action progress',minimum=0)
+    if action['started_at'] > tick or not isinstance(action['params'],dict):
+        raise ValueError('Invalid action state')
+    if channel == 'movement':
+        if action['kind'] != 'move' or action['target'] is not None or set(action['params']) != {'x','z'}:
+            raise ValueError('Invalid L2 movement action')
+        for value in action['params'].values(): _number(value,'movement direction')
+    elif action['kind'] not in ('attack','break_block','break_bed','place_block','chest_transfer',
+                                 'consume','shoot','place_tnt') or not (
+                                     action['target'] is None or isinstance(action['target'],dict)):
+        raise ValueError('Invalid L2 interaction action')
+    elif action['kind'] in ('break_block','place_block'):
+        from bedwars_arena.interfaces.l2_actions import request_error
+        if request_error({'request_id':'state-check','kind':action['kind'],'payload':action['params']}) is not None:
+            raise ValueError('Invalid L2 building action parameters')
+        if action['kind']=='place_block':
+            if action['target']!=action['params']: raise ValueError('Invalid L2 placement target')
+        else:
+            target=action['target']
+            _fields(target,('x','z','layer','instance_id','material'),'L2 block target')
+            if (any(type(target[key]) is not int or abs(target[key])>MAX_SAFE_INTEGER for key in ('x','z')) or
+                    target['layer'] not in ('bridge','wall') or target['material'] not in ('wool','wood','end_stone') or
+                    not isinstance(target['instance_id'],str) or not ID_PATTERN.fullmatch(target['instance_id']) or
+                    int(target['instance_id'][1:],16)>=next_id or type(action['progress']) is not int):
+                raise ValueError('Invalid L2 block target or work progress')
+
+
+_CONTROL_FIELDS = frozenset(('spatial','held_item','movement','interaction'))
+
+
+def _revalidate_player_controls(player, proof, profile, now, instances, next_id):
+    """Reuse the lifetime proof when only the control channels may differ."""
+    previous, prior_ids, _ = proof
+    prior = previous['life']
+    if prior['kind'] != 'alive' or type(player) is not dict or player.keys() != previous.keys():
+        return None
+    if any(player[key] is not value for key,value in previous.items() if key!='life'):
+        return None
+    life = player['life']
+    if (type(life) is not dict or life.keys() != prior.keys() or
+            any(life[key] is not value for key,value in prior.items() if key not in _CONTROL_FIELDS)):
+        return None
+    channels = ('movement','interaction')
+    stable = prior_ids.difference(prior[channel]['action_id'] for channel in channels if prior[channel] is not None)
+    if not instances.isdisjoint(stable):
+        return None
+    if life['spatial'] is not prior['spatial']:
+        _validate_spatial(life['spatial'],profile)
+    if life['held_item'] is not None and life['held_item'] not in life['inventory']:
+        raise ValueError('Held item missing from inventory')
+    seen = instances.copy()
+    instances.update(stable)
+    for channel in channels:
+        action = life[channel]
+        if action is not None and action is prior[channel]:
+            _unique_instance(action['action_id'],instances,next_id)
+        else:
+            _validate_live_action(action,channel,now,instances,next_id)
+    return instances - seen
+
+
 def _validate_player(player, profile, cursor, instances, next_id):
     tick = cursor['tick']
     _fields(player, ('player_id','team_id','life_index','stats','progression','cooldowns','life'), 'player')
@@ -630,37 +698,7 @@ def _validate_player(player, profile, cursor, instances, next_id):
     if _past_due(regen['next_trigger_at'], 55, cursor): raise ValueError('Regeneration schedule has expired')
     _unique_instance(regen['schedule_id'],instances,next_id)
     for channel in ('movement','interaction'):
-        action = life[channel]
-        if action is None: continue
-        _fields(action,('action_id','kind','target','params','started_at','progress','phase'),'action')
-        _unique_instance(action['action_id'],instances,next_id)
-        identifier(action['kind'],'action kind'); identifier(action['phase'],'action phase')
-        integer(action['started_at'],'action start')
-        _number(action['progress'],'action progress',minimum=0)
-        if action['started_at'] > tick or not isinstance(action['params'],dict):
-            raise ValueError('Invalid action state')
-        if channel == 'movement':
-            if action['kind'] != 'move' or action['target'] is not None or set(action['params']) != {'x','z'}:
-                raise ValueError('Invalid L2 movement action')
-            for value in action['params'].values(): _number(value,'movement direction')
-        elif action['kind'] not in ('attack','break_block','break_bed','place_block','chest_transfer',
-                                     'consume','shoot','place_tnt') or not (
-                                         action['target'] is None or isinstance(action['target'],dict)):
-            raise ValueError('Invalid L2 interaction action')
-        elif action['kind'] in ('break_block','place_block'):
-            from bedwars_arena.interfaces.l2_actions import request_error
-            if request_error({'request_id':'state-check','kind':action['kind'],'payload':action['params']}) is not None:
-                raise ValueError('Invalid L2 building action parameters')
-            if action['kind']=='place_block':
-                if action['target']!=action['params']: raise ValueError('Invalid L2 placement target')
-            else:
-                target=action['target']
-                _fields(target,('x','z','layer','instance_id','material'),'L2 block target')
-                if (any(type(target[key]) is not int or abs(target[key])>MAX_SAFE_INTEGER for key in ('x','z')) or
-                        target['layer'] not in ('bridge','wall') or target['material'] not in ('wool','wood','end_stone') or
-                        not isinstance(target['instance_id'],str) or not ID_PATTERN.fullmatch(target['instance_id']) or
-                        int(target['instance_id'][1:],16)>=next_id or type(action['progress']) is not int):
-                    raise ValueError('Invalid L2 block target or work progress')
+        _validate_live_action(life[channel],channel,tick,instances,next_id)
     if life['last_attacker'] is not None:
         _fields(life['last_attacker'],('player_id','attacked_at'),'last attacker')
         identifier(life['last_attacker']['player_id'],'attacker')
@@ -756,6 +794,9 @@ class _ValidatedScene:
     terrain: _ValidatedTerrain
     ids: set
     players: dict
+    bodies: dict
+    teams: tuple
+    generators: tuple
     entities: _ValidatedEntities
     work: object
 
@@ -843,6 +884,7 @@ class _L2ValidationCache:
         self.obstacles = None
         self.placed = None
         self.validation_work = None
+        self.execution_work = None
         self.projectile_bounds = None
         self.cancelled_ordered = False
         self.intents_ordered = False
@@ -1047,6 +1089,111 @@ def _validate_entities(state, profile, bounds, obstacles, regions, generator_def
     return None
 
 
+_EXECUTION_TAIL_FIELDS = (
+    'version','next_id','pending_tasks','pending_intents','seen_messages','cancelled','pending_requests',
+    'request_records','round','round_history','action_outcomes','packet_errors','pending_deaths','diagnostics',
+    'rng_seed_hex','rng_states','attributed_beds',
+)
+
+
+def _reuse_execution_validation(state, previous, at, boundary, instances, terrain, cache):
+    """Replay the non-spatial checks for the same execution data within a tick."""
+    proof = cache.execution_work
+    if (proof is None or proof[0] is not previous or boundary != cache.boundary
+            or state['tick'] != previous['tick'] or state['result'] is not None or previous['result'] is not None
+            or state['match_id'] is not previous['match_id']):
+        return False
+    execution, earlier = state['execution'], previous['execution']
+    if (at[0] != earlier['cursor']['tick'] or execution['pending_intents']
+            or execution['request_records'] is not earlier['request_records']
+            or execution['seen_messages'] is not earlier['seen_messages']
+            or execution['log_cursor'] != earlier['log_cursor']
+            or any(execution[key] is not earlier[key] for key in _EXECUTION_TAIL_FIELDS)):
+        return False
+    scene = cache.scene
+    if (scene is None or terrain is not scene.terrain or instances != scene.ids
+            or any(state[key] is not previous[key] for key in ('teams','generators','entities'))):
+        return False
+    if state['players'] is not previous['players']:
+        for pid, player in state['players'].items():
+            prior = previous['players'][pid]
+            if player['life_index'] != prior['life_index']:
+                return False
+            life, old_life = player['life'], prior['life']
+            if life is old_life:
+                continue
+            kind = life['kind']
+            if kind != old_life['kind']:
+                return False
+            if kind == 'alive' and (life['effects'] is not old_life['effects'] or
+                                     life['regeneration'] is not old_life['regeneration']):
+                return False
+            if kind == 'respawning' and life['respawn_at'] != old_life['respawn_at']:
+                return False
+    if cache.tasks:
+        task = cache.tasks[0][1]
+        due = task.execute_at, task.phase
+        if due < at or boundary and due == at:
+            return False
+    pending = execution['pending_requests']
+    if pending and (pending[0]['tick'],pending[0]['phase']) < at:
+        return False
+    if at[0] == cache.definition_data[1]['schedule']['global_bed_destruction_tick']:
+        return False
+    if not replay_geometry(proof[1], allow_new_scope=True):
+        return False
+    cache.execution_work = state, proof[1]
+    return True
+
+
+def _validate_scene_teams(state, profile, entries, now, instances, next_id, prior):
+    teams, containers = state['teams'], state['containers']
+    if (prior is not None and teams is prior[0] and containers is prior[1]
+            and instances.isdisjoint(prior[2])):
+        instances.update(prior[2])
+        return prior
+    traps = set()
+    allowed = {'sharpened_swords':1,'reinforced_armor':2,'maniac_miner':2,'forge':2}
+    for team_id, raw in teams.items():
+        team = TeamState.from_dict(raw)
+        if team.team_id != team_id or any(key.value not in allowed or level > allowed[key.value]
+                                           for key,level in team.upgrades.items()):
+            raise ValueError('Unsupported team upgrade')
+        if team.bed_state.destroyed_at is not None and team.bed_state.destroyed_at > now:
+            raise ValueError('Future bed destruction')
+        if len(team.trap_queue) > profile['traps']['capacity']:
+            raise ValueError('Trap queue exceeds capacity')
+        for trap in team.trap_queue:
+            _unique_instance(trap.trap_id,instances,next_id)
+            if trap.trap_type.value not in ('miner_fatigue','reveal') or entries.get(trap.purchased_by) != team_id or trap.purchased_at > now:
+                raise ValueError('Invalid trap')
+            traps.add(trap.trap_id)
+        box = containers[team_id]
+        _fields(box,('team_id','inventory'),'team chest')
+        if box['team_id'] != team_id: raise ValueError('Team chest identity mismatch')
+        _inventory(box['inventory'],profile,profile['container']['team_chest_capacity'],chest=True)
+    return teams,containers,traps
+
+
+def _validate_scene_generators(generators, definitions, at, instances, next_id, terrain_ids, prior):
+    if (prior is not None and generators is prior[0] and at <= prior[1]
+            and instances.isdisjoint(prior[2]) and terrain_ids.isdisjoint(prior[2])):
+        instances.update(prior[2])
+        return prior
+    if set(generators) != definitions.keys(): raise ValueError('Generator set mismatch')
+    ids = set()
+    valid_through = MAX_SAFE_INTEGER,90
+    for gid,gen in generators.items():
+        _fields(gen,('generator_id','next_spawn_at','schedule_id'),'generator')
+        if gen['generator_id'] != gid: raise ValueError('Generator ID mismatch')
+        when = integer(gen['next_spawn_at'],'next spawn',1),25
+        if when < at: raise ValueError('Generator schedule expired')
+        _unique_instance(gen['schedule_id'],instances,next_id,terrain_ids)
+        ids.add(gen['schedule_id'])
+        valid_through = min(valid_through,when)
+    return generators,valid_through,ids
+
+
 def validate_l2_state(state, definitions, *, boundary=False, _cache=None, _ledger_parent=None):
     """Validate L2 values and references before a boundary or transaction is published."""
     if _cache is not None and _cache.definition_data is not None and _cache.definition_data[0] is not definitions:
@@ -1118,10 +1265,16 @@ def validate_l2_state(state, definitions, *, boundary=False, _cache=None, _ledge
         player_proofs={}
         for pid, player in state['players'].items():
             proof=proven_players.get(pid)
-            if (proof is not None and at<=proof[2] and instances.isdisjoint(proof[1])
-                    and (player is proof[0] or (plain_json and _revalidate_player_motion(player,proof[0],profile)))):
-                instances.update(proof[1])
-                player_proofs[pid]=proof if player is proof[0] else (player,proof[1],proof[2])
+            reused_ids = None
+            if proof is not None and at<=proof[2]:
+                if (instances.isdisjoint(proof[1]) and
+                        (player is proof[0] or (plain_json and _revalidate_player_motion(player,proof[0],profile)))):
+                    reused_ids = proof[1]
+                    instances.update(reused_ids)
+                elif plain_json:
+                    reused_ids = _revalidate_player_controls(player,proof,profile,now,instances,next_id)
+            if reused_ids is not None:
+                player_proofs[pid] = proof if player is proof[0] else (player,reused_ids,proof[2])
             else:
                 used=instances.copy() if _cache is not None else None
                 _validate_player(player,profile,cursor,instances,next_id)
@@ -1130,24 +1283,8 @@ def validate_l2_state(state, definitions, *, boundary=False, _cache=None, _ledge
                 if attacker is not None and attacker['player_id'] not in entries: raise ValueError('Unknown attacker')
                 if used is not None:
                     player_proofs[pid]=(player,instances-used,_next_player_deadline(player['life']))
-        allowed_upgrades = {'sharpened_swords':1,'reinforced_armor':2,'maniac_miner':2,'forge':2}
-        for team_id, raw in state['teams'].items():
-            team = TeamState.from_dict(raw)
-            if team.team_id != team_id or any(key.value not in allowed_upgrades or level > allowed_upgrades[key.value]
-                                               for key,level in team.upgrades.items()):
-                raise ValueError('Unsupported team upgrade')
-            if team.bed_state.destroyed_at is not None and team.bed_state.destroyed_at > now:
-                raise ValueError('Future bed destruction')
-            if len(team.trap_queue) > profile['traps']['capacity']:
-                raise ValueError('Trap queue exceeds capacity')
-            for trap in team.trap_queue:
-                _unique_instance(trap.trap_id,instances,next_id)
-                if trap.trap_type.value not in ('miner_fatigue','reveal') or entries.get(trap.purchased_by) != team_id or trap.purchased_at > now:
-                    raise ValueError('Invalid trap')
-            box = state['containers'][team_id]
-            _fields(box,('team_id','inventory'),'team chest')
-            if box['team_id'] != team_id: raise ValueError('Team chest identity mismatch')
-            _inventory(box['inventory'],profile,profile['container']['team_chest_capacity'],chest=True)
+        team_proof = _validate_scene_teams(state, profile, entries, now, instances, next_id,
+                                           scene.teams if forward and scene is not None else None)
         terrain = _validate_terrain(state['terrain'],map_data,bounds,instances,next_id,
                                     None if _cache is None else _cache.terrain,plain_json=plain_json)
         beds = tuple((team['bed']['x'],team['bed']['x']+1,team['bed']['z'],team['bed']['z']+1)
@@ -1168,27 +1305,41 @@ def validate_l2_state(state, definitions, *, boundary=False, _cache=None, _ledge
                     raise ValueError('Wall has no supporting ground')
             if _cache is not None:_cache.placed=obstacles,geometry_delta(placement_start)
         ground = terrain.ground
-        for player in state['players'].values():
+        pending = execution['pending_intents']
+        store_bodies = _cache is not None and plain_json and not pending
+        bodies = {}
+        proven_bodies = (scene.bodies if store_bodies and scene is not None and
+                         scene.entities.obstacles is obstacles else {})
+        subjects = (state['players'].items() if plain_json else
+                    ((None, player) for player in state['players'].values()))
+        for pid,player in subjects:
             life = player['life']
             if life['kind'] != 'alive': continue
             spatial = life['spatial']
+            proof = proven_bodies.get(pid)
+            if proof is not None and spatial['x'] is proof[0] and spatial['z'] is proof[1]:
+                # Only supported bodies with an empty void-intent queue are
+                # cached. They visited every obstacle and this support prefix.
+                charge_visits('validation_obstacle_checks',len(obstacles.boxes))
+                charge_visits('validation_support_cells',proof[2])
+                bodies[pid] = proof
+                continue
             body = _center_box(spatial,profile['physics']['player_width'],profile['physics']['player_depth'])
             if not _inside(body,bounds) or obstacles.overlaps(body):
                 raise ValueError('Player body is outside map or intersects an obstacle')
-            pending_void = any(isinstance(intent,dict) and intent.get('kind')=='void_death_candidate' and
-                               isinstance(intent.get('payload'),dict) and
-                               intent['payload'].get('player_id')==player['player_id'] and
-                               intent['payload'].get('life_index')==player['life_index']
-                               for intent in counted(execution['pending_intents'],'validation_void_intent_scans',since=3))
-            if not _ground_supported(body,ground) and not pending_void:
+            pending_void = (not plain_json or bool(pending)) and any(isinstance(intent,dict) and intent.get('kind')=='void_death_candidate' and
+                                isinstance(intent.get('payload'),dict) and
+                                intent['payload'].get('player_id')==player['player_id'] and
+                                intent['payload'].get('life_index')==player['life_index']
+                                for intent in counted(pending,'validation_void_intent_scans',since=3))
+            support = _ground_support_visits(body,ground)
+            if not support and not pending_void:
                 raise ValueError('Alive player has no ground support')
-        if set(state['generators']) != set(generator_defs): raise ValueError('Generator set mismatch')
-        for gid,gen in state['generators'].items():
-            _fields(gen,('generator_id','next_spawn_at','schedule_id'),'generator')
-            if gen['generator_id'] != gid: raise ValueError('Generator ID mismatch')
-            integer(gen['next_spawn_at'],'next spawn',1)
-            if _past_due(gen['next_spawn_at'],25,cursor): raise ValueError('Generator schedule expired')
-            _unique_instance(gen['schedule_id'],instances,next_id,terrain.ids)
+            if store_bodies:
+                bodies[pid] = spatial['x'],spatial['z'],support
+        generator_proof = _validate_scene_generators(state['generators'], generator_defs, at, instances,
+                                                     next_id, terrain.ids,
+                                                     scene.generators if forward and scene is not None else None)
         prior = scene.entities if forward and scene is not None else None
         entity_proof = _validate_entities(state, profile, bounds, obstacles, regions,
                                           generator_defs, entries, limits, instances, next_id, prior,
@@ -1196,10 +1347,21 @@ def validate_l2_state(state, definitions, *, boundary=False, _cache=None, _ledge
         if entity_proof is not None:
             valid_through = min(entity_proof.valid_through,
                                 min((proof[2] for proof in player_proofs.values()), default=(MAX_SAFE_INTEGER,90)),
-                                min(((gen['next_spawn_at'],25) for gen in state['generators'].values()),
-                                    default=(MAX_SAFE_INTEGER,90)))
+                                generator_proof[1])
             scene = _ValidatedScene(scene_inputs, at, next_id, valid_through, bounds, beds, terrain,
-                                    instances, player_proofs, entity_proof, geometry_delta(scene_start))
+                                    instances, player_proofs, bodies, team_proof, generator_proof,
+                                    entity_proof, geometry_delta(scene_start))
+    if (not boundary and same_limits and plain_json and forward
+            and _reuse_execution_validation(state, previous, at, boundary, instances, terrain, _cache)):
+        _cache.json_state = state
+        _cache.terrain = terrain
+        _cache.players = player_proofs
+        _cache.scene = scene
+        _cache.projectile_bounds = bounds,beds
+        _cache.validation_work = geometry_delta(start)
+        return
+    record_execution = _cache is not None and plain_json and not boundary and not execution['pending_intents']
+    execution_start = geometry_snapshot() if record_execution else None
     for key in ('pending_tasks','pending_intents','cancelled','pending_requests','pending_deaths','diagnostics'):
         if not isinstance(execution[key],list): raise ValueError('Invalid execution collection')
     for key in ('seen_messages','request_records','round_history','action_outcomes','packet_errors','attributed_beds'):
@@ -1500,6 +1662,7 @@ def validate_l2_state(state, definitions, *, boundary=False, _cache=None, _ledge
         _cache.players = player_proofs if plain_json else {}
         _cache.scene = scene if plain_json else None
         _cache.validation_work=geometry_delta(start) if plain_json else None
+        _cache.execution_work=(state, geometry_delta(execution_start)) if record_execution else None
         _cache.projectile_bounds=(bounds,beds) if plain_json else None
         _cache.cancelled_ordered=plain_json and all(a<=b for a,b in zip(execution['cancelled'],execution['cancelled'][1:]))
         keys=[(item['target_phase'],item['id']) for item in execution['pending_intents']]

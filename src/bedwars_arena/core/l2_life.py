@@ -12,7 +12,7 @@ from .transactions import ChangeSet
 
 
 def _order(definitions, player_id):
-    return next(i for i, row in enumerate(definitions.scenario.data['players'])
+    return next(i for i, row in enumerate(definitions.scenario._data_view()['players'])
                 if row['player_id'] == player_id)
 
 
@@ -51,7 +51,7 @@ def natural_regeneration(state, definitions, task):
     regeneration=player['life']['regeneration']
     if regeneration['schedule_id'] != raw['schedule_id'] or regeneration['next_trigger_at'] != tick:
         return _stale(plan,task,'stale_instance')
-    updated=deepcopy(player); life=updated['life']; profile=definitions.profile.data
+    updated=deepcopy(player); life=updated['life']; profile=definitions.profile._data_view()
     before=life['vitality']['health']
     life['vitality']['health']=min(profile['combat']['max_hp'],before+profile['life']['regeneration_amount'])
     due=tick+profile['life']['regeneration_interval_ticks']
@@ -69,7 +69,7 @@ def natural_regeneration(state, definitions, task):
 def reset_regeneration(plan, definitions, player, tick):
     """Replace the schedule after a strictly positive ordinary/absorption hit."""
     life=player['life']; pid=player['player_id']
-    schedule_id=plan.allocate(); due=tick+definitions.profile.data['life']['regeneration_interval_ticks']
+    schedule_id=plan.allocate(); due=tick+definitions.profile._data_view()['life']['regeneration_interval_ticks']
     life['regeneration']={'schedule_id':schedule_id,'next_trigger_at':due}
     _task(plan,kind='natural_regeneration',tick=tick,due=due,phase=55,
           order=_order(definitions,pid),payload={'player_id':pid,'life_index':player['life_index'],
@@ -146,7 +146,7 @@ def complete_consumption(state, definitions, tick, player_id):
         interrupt_interaction(state,updated,tick,'HELD_ITEM_CHANGED',outcomes)
         plan.players[player_id]=updated; plan.execution_updates['action_outcomes']=outcomes
         return plan
-    profile=definitions.profile.data; rules=profile['consumables']
+    profile=definitions.profile._data_view(); rules=profile['consumables']
     if tick < action['started_at']+rules['use_duration_ticks']: return None
     life['inventory'][item]-=1
     if life['inventory'][item]==0:
@@ -193,10 +193,10 @@ def respawn(state, definitions, task):
             player['life']['kind']!='respawning' or player['life_index']!=raw['life_index'] or
             player['life']['respawn_at']!=tick or raw['respawn_at']!=tick):
         return _stale(plan,task,'stale_life')
-    profile=definitions.profile.data; pid=player['player_id']; updated=deepcopy(player)
+    profile=definitions.profile._data_view(); pid=player['player_id']; updated=deepcopy(player)
     updated['life_index']+=1; updated['cooldowns']={}
-    team=next(t for t in definitions.map.data['teams'] if t['team_id']==player['team_id'])
-    inventory=deepcopy(profile['inventory']['initial_items'])
+    team=next(t for t in definitions.map._data_view()['teams'] if t['team_id']==player['team_id'])
+    inventory=dict(profile['inventory']['initial_items'])
     for tool in ('axe','pickaxe'):
         tier=updated['progression'][f'{tool}_tier']
         if tier is not None:

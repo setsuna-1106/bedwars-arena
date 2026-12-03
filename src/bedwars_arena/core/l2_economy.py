@@ -41,7 +41,7 @@ def buy_item(state, definitions, tick, request):
     plan=ChangeSet.from_state(state); player=_valid_player(state,request)
     if player is None:
         _request_finish(plan,state,request,tick,'WRONG_LIFE'); return plan
-    profile=definitions.profile.data; shop=next(t['shop'] for t in definitions.map.data['teams']
+    profile=definitions.profile._data_view(); shop=next(t['shop'] for t in definitions.map._data_view()['teams']
                                                if t['team_id']==player['team_id'])
     pos=player['life']['spatial']
     if distance(Vec2(pos['x'],pos['z']),Vec2(shop['x'],shop['z']))>profile['shop']['range_blocks']:
@@ -102,7 +102,7 @@ def drop_resource(state, definitions, tick, request):
     if bag[item]==0: del bag[item]
     _clear_lost_held(state,plan,updated,tick); plan.players[player['player_id']]=updated
     ids=create_ground(plan,state,definitions,tick=tick,item=item,quantity=quantity,x=pos['x'],z=pos['z'],
-                      delay=definitions.profile.data['ground_items']['drop_pickup_delay_ticks'],
+                      delay=definitions.profile._data_view()['ground_items']['drop_pickup_delay_ticks'],
                       source={'kind':'player_drop','source_id':player['player_id']})
     _request_finish(plan,state,request,tick,'OK')
     plan.emit(kind='resource_dropped',tick=tick,phase=45,
@@ -119,10 +119,10 @@ def chest_error(state, definitions, player_id, owner):
     owner_active=any(p['team_id']==owner and p['life']['kind']!='eliminated'
                      for p in state['players'].values())
     if owner!=player['team_id'] and owner_active: return 'INVALID_TARGET'
-    target=next(t['chest'] for t in definitions.map.data['teams'] if t['team_id']==owner)
+    target=next(t['chest'] for t in definitions.map._data_view()['teams'] if t['team_id']==owner)
     spatial=player['life']['spatial']; point=Vec2(spatial['x'],spatial['z']); end=Vec2(target['x'],target['z'])
-    if distance(point,end)>definitions.profile.data['container']['range_blocks']: return 'OUT_OF_RANGE'
-    if not Terrain.from_world(state,definitions.map.data).line_of_sight(point,end): return 'OCCLUDED'
+    if distance(point,end)>definitions.profile._data_view()['container']['range_blocks']: return 'OUT_OF_RANGE'
+    if not Terrain.from_world(state,definitions.map._data_view()).line_of_sight(point,end): return 'OCCLUDED'
     return None
 
 
@@ -141,7 +141,7 @@ def complete_chest_transfer(state, definitions, tick, player_id):
     else:
         box=deepcopy(state['containers'][owner]); bag=updated['life']['inventory']; contents=box['inventory']
         source,dest=(bag,contents) if payload['direction']=='deposit' else (contents,bag)
-        item=payload['item']; profile=definitions.profile.data
+        item=payload['item']; profile=definitions.profile._data_view()
         capacity=profile['container']['team_chest_capacity'] if payload['direction']=='deposit' else profile['inventory']['stack_capacity']
         amount=min(payload['quantity'],source.get(item,0),capacity_for(dest,item,profile,capacity=capacity))
         if amount:

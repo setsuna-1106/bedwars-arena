@@ -15,12 +15,12 @@ from .transactions import ChangeSet
 def placement_error(state,definitions,player_id,x,z):
     player=state['players'][player_id]
     if player['life']['kind']!='alive' or _pending_void(state,player): return 'WRONG_LIFE'
-    life=player['life']; profile=definitions.profile.data
+    life=player['life']; profile=definitions.profile._data_view()
     if life['held_item']!='tnt' or life['inventory'].get('tnt',0)<1: return 'ITEM_NOT_HELD'
-    bounds=definitions.map.data['bounds']
+    bounds=definitions.map._data_view()['bounds']
     if not (bounds['min_x']<=x<bounds['max_x'] and bounds['min_z']<=z<bounds['max_z']):
         return 'OUT_OF_BOUNDS'
-    terrain=Terrain.from_world(state,definitions.map.data)
+    terrain=Terrain.from_world(state,definitions.map._data_view())
     target=Vec2(x+0.5,z+0.5); spatial=life['spatial']; origin=Vec2(spatial['x'],spatial['z'])
     if distance(origin,target)>profile['building']['range_blocks']: return 'OUT_OF_RANGE'
     if not _aim(player,target,profile['building']['facing_half_angle_degrees']): return 'BAD_FACING'
@@ -28,7 +28,7 @@ def placement_error(state,definitions,player_id,x,z):
     box=AABB(x,x+1,z,z+1)
     if any(box.overlaps(AABB(r['bounds']['min_x'],r['bounds']['max_x'],
                              r['bounds']['min_z'],r['bounds']['max_z']))
-           for r in counted(definitions.map.data['protected_regions'],'tnt_region_checks',since=3)): return 'PROTECTED_REGION'
+           for r in counted(definitions.map._data_view()['protected_regions'],'tnt_region_checks',since=3)): return 'PROTECTED_REGION'
     if not terrain.ground_at(x,z): return 'UNSUPPORTED_BLOCK'
     if ((x,z) in terrain.walls or any((bx,bz)==(x,z) for _,bx,bz in counted(terrain.beds,'tnt_bed_checks',since=3)) or
             any(e['kind']=='tnt' and e['cell']=={'x':x,'z':z}
@@ -64,7 +64,7 @@ def complete_placement(state,definitions,tick,player_id):
     if player['life']['kind']!='alive' or _pending_void(state,player): return None
     action=player['life']['interaction']
     if action is None or action['kind']!='place_tnt': return None
-    profile=definitions.profile.data; rules=profile['tnt']
+    profile=definitions.profile._data_view(); rules=profile['tnt']
     if tick<action['started_at']+rules['placement_ticks']: return None
     x,z=action['params']['x'],action['params']['z']
     if placement_error(state,definitions,player_id,x,z) is not None:
@@ -98,8 +98,8 @@ def explode_tnt(state,definitions,task):
             entity['detonate_at']!=tick):
         plan.diagnostics.append({'tick':tick,'phase':45,'task_id':task.task_id,'reason':'stale_instance'})
         return plan
-    profile=definitions.profile.data; rules=profile['tnt']; cell=entity['cell']
-    center=Vec2(cell['x']+0.5,cell['z']+0.5); terrain=Terrain.from_world(state,definitions.map.data)
+    profile=definitions.profile._data_view(); rules=profile['tnt']; cell=entity['cell']
+    center=Vec2(cell['x']+0.5,cell['z']+0.5); terrain=Terrain.from_world(state,definitions.map._data_view())
     radius=max(rules['wool_radius'],rules['wood_radius']); low_x=math.floor(center.x-radius)-1
     high_x=math.ceil(center.x+radius)+1; low_z=math.floor(center.z-radius)-1; high_z=math.ceil(center.z+radius)+1
     for x in range(low_x,high_x+1):
@@ -117,7 +117,7 @@ def explode_tnt(state,definitions,task):
             plan.terrain[f'{x},0,{z}']=None
     plan.entities[entity['entity_id']]=None
     source=entity['source']; excluded=set()
-    for row in counted(definitions.scenario.data['players'],'tnt_damage_player_checks',since=3):
+    for row in counted(definitions.scenario._data_view()['players'],'tnt_damage_player_checks',since=3):
         pid=row['player_id']; player=state['players'][pid]
         if player['life']['kind']!='alive' or _pending_void(state,player): continue
         if player['team_id']==source['team_id'] and pid!=source['player_id']: continue
@@ -131,10 +131,10 @@ def explode_tnt(state,definitions,task):
                  'amount':rules['max_damage']*scale,'knockback_x':impulse.x,'knockback_z':impulse.z}
         plan.add_intents.append(Intent.create(intent_id=plan.allocate(),kind='damage_candidate',created_at=tick,
                                              target_phase=60,payload=payload,caused_by={'category':'task','id':task.task_id}))
-    changed=deepcopy(state)
+    changed={**state,'terrain':state['terrain'].copy()}
     for key in counted(plan.terrain,'tnt_apply_removals',since=3): changed['terrain'].pop(key,None)
-    after=Terrain.from_world(changed,definitions.map.data); physics=profile['physics']; ground=profile['ground_items']
-    for row in counted(definitions.scenario.data['players'],'tnt_support_player_checks',since=3):
+    after=Terrain.from_world(changed,definitions.map._data_view()); physics=profile['physics']; ground=profile['ground_items']
+    for row in counted(definitions.scenario._data_view()['players'],'tnt_support_player_checks',since=3):
         pid=row['player_id']; player=state['players'][pid]
         if player['life']['kind']!='alive' or _pending_void(state,player): continue
         pos=player['life']['spatial']; point=Vec2(pos['x'],pos['z'])

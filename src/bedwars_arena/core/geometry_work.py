@@ -78,7 +78,7 @@ def geometry_budget_allows(count,*,since=1):
 def geometry_snapshot():
     """Mark the start of repeatable work charged to the geometry pool."""
     meter=_current.get()
-    return None if meter is None else (meter,meter.counts.copy(),meter.zero_charges.copy(),meter.extra_total)
+    return None if meter is None else (meter,dict.copy(meter.counts),dict.copy(meter.zero_charges),meter.extra_total)
 
 
 def geometry_delta(snapshot,*,omit=()):
@@ -89,7 +89,7 @@ def geometry_delta(snapshot,*,omit=()):
     if extra and omit:return None
     return meter,{key:value-before.get(key,0) for key,value in meter.counts.items()
                   if key not in omit and (key not in before or before[key]!=value or
-                                          meter.zero_charges[key]!=zeros[key])},extra
+                                          meter.zero_charges.get(key,0)!=zeros.get(key,0))},extra
 
 
 def replay_geometry(delta,*,allow_new_scope=False):
